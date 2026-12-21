@@ -8,12 +8,18 @@
 pub mod backup;
 pub mod candidate_verdict;
 pub mod candidate_verdict_op;
+// JoinLib21 — U1 (`u1cap2`), two new modules in alphabetical position.
+pub mod capture_store;
+pub mod capture_store_op;
 pub mod cli_route;
 pub mod consent_plan;
 pub mod consent_plan_op;
 pub mod context;
+// JoinLib21 — U9 (`u9u10b`), between `context` and `diagnostics` as asked.
 pub mod convert_progress;
 pub mod convert_progress_op;
+pub mod credential_gate;
+pub mod credential_gate_op;
 pub mod diagnostics;
 pub mod downgrade_plan;
 pub mod events;
@@ -32,6 +38,14 @@ pub mod isolation;
 pub mod isolation_op;
 pub mod ownership;
 pub mod ownership_op;
+// JoinLib21 — U18 (`u18ctx`), immediately before `precheck`, as asked.
+pub mod project_context;
+pub mod project_context_op;
+// JoinLib21 — U17 (`u17mem2`), the **kernel only**: the unit is a three-file
+// delta and `memory_query_op.rs` lives in `out/u17mem/`, which is not staged.
+// Declared so the kernel is compiled and its invariants are checked; it has no
+// arm and no pin, because without the op there is nothing to route to.
+pub mod memory_query;
 pub mod precheck;
 pub mod project_plan;
 pub mod project_plan_op;
@@ -92,6 +106,8 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "echo" => Ok(echo(payload)),
         "diagnose" => diagnostics::dispatch(op, payload),
         "context" => context::dispatch(op, payload),
+        // JoinLib21 — U18.
+        "project-context" => project_context_op::dispatch(op, payload),
         "snapshot" | "receipt" => snapshot::dispatch(op, payload),
         "audit" => gates::dispatch(op, payload),
         "ready" => tasks::dispatch(op, payload),
@@ -108,6 +124,8 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // answer from either never means the action it describes happened.
         "provider-result" => provider::dispatch(payload),
         "session-check" => session_check::dispatch(payload),
+        // JoinLib21 — U9.
+        "credential-gate" => credential_gate_op::dispatch(payload),
         "downgrade-decide" => downgrade_plan::dispatch(payload),
         // U2 — REC02 step 3's progress record. Unlike every other arm here,
         // this one **writes to disk**: it is deliberately absent from the
@@ -134,6 +152,9 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "proof-report" => proof_report_op::dispatch(op, payload),
         "setup-flow" => setup_flow_op::dispatch(op, payload),
         "status-checks" => status_checks_op::dispatch(op, payload),
+        // JoinLib21 — U1. A rendering: it authorises, starts, contacts and
+        // stops nothing, and an answer from it never means anything happened.
+        "capture-inventory" => capture_store_op::dispatch(op, payload),
         // The three decision ops of this join, each exactly as its own
         // `<unit>-lib.patch` writes it. **An engine arm is not a CLI verb**:
         // `root-resolve` is on the generic route because roots_op's review is

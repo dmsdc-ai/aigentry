@@ -1223,3 +1223,91 @@ fn wave30b_a_lost_answer_whose_departure_mark_fails_refuses_and_does_not_settle(
         "nothing is settled by a phase that refused"
     );
 }
+
+// ------------------------------------------------- Wave32b, the owed case
+//
+// **What the reviewer asked for, and what is reachable.** Wave32b: the
+// re-pointed c6g case is refused in phase 1 by `row_gate`
+// (`no_stop_to_confirm`) and never reaches the kernel, so `StopNotRequested`
+// is unreachable from this boundary and a **mis-keyed injection** would fail
+// no case here. The literal form — one attempt reserving A's row and settling
+// about B — cannot be built: the create receipt is write-once, so a single
+// attempt is refused `not_owned` for any second target before the injection is
+// reached (`a_stop_of_another_session_is_refused_not_owned`). What is
+// reachable, and is the same defect one layer out, is below: the row the
+// injection reads must be keyed to **this** task, attempt, kind and slot, and
+// nobody else's reserved stop may vouch for a confirmation.
+
+/// A second attempt of the same task, owning session **B** by its own receipt.
+fn own_session_b(root: &std::path::Path) {
+    let journal = journal(root);
+    journal.reserve(TASK, "a-2", "create").expect("reserved");
+    journal.complete(TASK, "a-2", "create").expect("completed");
+    journal
+        .write_receipt(
+            TASK,
+            "a-2",
+            &aigentry_runtime::attempt_store::Receipt {
+                host: "provider.invalid".to_string(),
+                machine: "m-1".to_string(),
+                session: "sess-B".to_string(),
+                generation: 7,
+            },
+        )
+        .expect("receipt written");
+}
+
+/// **Wave32b's owed case.** `(t-1, a-1)` reserves a real stop row for session
+/// A. `(t-1, a-2)` then asks to *confirm* a stop of session **B**, which it
+/// owns and has never stopped. A's reserved row must vouch for nothing here:
+/// the answer is `no_stop_to_confirm` and **no row is written for B**.
+///
+/// This is the pin the F7 injection needs. `observed_with_the_engines_own_request`
+/// reads `status_slot(task, attempt, "stop", slot)`; drop any one of those four
+/// keys and A's row answers for B's confirmation, which is how an engine ends
+/// up confirming a stop nobody asked for — c6g's own refusal, read from the
+/// wrong row.
+#[test]
+fn wave32b_another_attempts_stop_row_vouches_for_no_confirmation() {
+    let root = journal_root("w32b-foreign-row");
+    own_the_session(&root);
+    own_session_b(&root);
+
+    // A's stop is named and its row is reserved, for real.
+    let mut stop_a = request(&root, "stop");
+    stop_a["requery"] = matching_receipt();
+    assert_eq!(ask(&stop_a)["phase"], "action");
+    assert_eq!(stop_row(&root), Stage::Pending);
+
+    // B's confirmation, asked by the attempt that owns B and stopped nothing.
+    let mut confirm_b = request(&root, "confirm_stop");
+    confirm_b["identity"]["attempt"] = json!("a-2");
+    confirm_b["identity"]["session_id"] = json!("sess-B");
+    confirm_b["link"] = json!([
+        { "kind": "link_opened" },
+        { "kind": "stop_confirmed" }
+    ]);
+    let answer = ask(&confirm_b);
+
+    assert_eq!(answer["phase"], "refused", "{answer}");
+    assert_eq!(answer["reason"], "no_stop_to_confirm", "{answer}");
+
+    // And nothing was written for B, under either kind.
+    let slot_b = aigentry_runtime::session_wind_down_op::wind_down_slot(
+        "provider.invalid",
+        "m-1",
+        "sess-B",
+        7,
+    );
+    for kind in ["stop", "confirm_stop"] {
+        assert_eq!(
+            journal(&root)
+                .status_slot(TASK, "a-2", kind, &slot_b)
+                .expect("readable"),
+            Stage::Absent,
+            "a refused confirmation writes no {kind} row"
+        );
+    }
+    // A's own row is untouched by a question about B.
+    assert_eq!(stop_row(&root), Stage::Pending);
+}

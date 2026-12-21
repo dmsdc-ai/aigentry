@@ -15,6 +15,10 @@ const PINNED_OPS: &[&str] = &[
     "echo",
     "diagnose",
     "context",
+    // **JoinLib21 — U18 (`u18ctx`), engine-only.** Its request offers "after
+    // `memory-query`, or after `context`"; U17's op is not in this tree
+    // (below), so it goes after `context`.
+    "project-context",
     "snapshot",
     "receipt",
     "audit",
@@ -48,6 +52,9 @@ const PINNED_OPS: &[&str] = &[
     "backup-state",
     "provider-result",
     "session-check",
+    // **JoinLib21 — U9 (`u9u10b`), engine-only**, between `"session-check"`
+    // and `"downgrade-decide"` where its request puts it.
+    "credential-gate",
     // Host12: G7's downgrade-plan kernel from `../in/g7`, added exactly as
     // `g7-lib.patch` proposes and in the position the patch puts it — after
     // `session-check`, last before the unknown arm. Old expectation: the list
@@ -83,6 +90,10 @@ const PINNED_OPS: &[&str] = &[
     "proof-report",
     "setup-flow",
     "status-checks",
+    // **JoinLib21 — U1 (`u1cap2`), engine-only.** Beside `"status-checks"`, as
+    // the unit's request line says and as the route order demands: appended at
+    // the end this list fails with `the op table changed`.
+    "capture-inventory",
     // **JoinLib16 adds four arms**, and the surface each one gained is named
     // here because the assertion message demands it:
     //
@@ -119,10 +130,15 @@ const PINNED_OPS: &[&str] = &[
 /// joinlib16's 30; merged they are two arms on 32. Neither request is wrong and
 /// neither number could be taken literally, which is the same arithmetic the
 /// eight merged patches needed in JoinLib17.
+/// JoinLib21: 32 → 35 — three accepted units, one arm each: `capture-inventory`
+/// (U1), `credential-gate` (U9) and `project-context` (U18). Each unit's own
+/// request named a number against its own base (31, 31, 32); merged they are
+/// three arms on 32, the same arithmetic the eight merged patches needed in
+/// JoinLib17.
 /// JoinLib20: 34 → 32 — **two arms removed**, `session-deliver` and
 /// `session-observe`, withdrawn until the deliver slice is re-cut. The only
 /// count in this file that goes down, and this is why.
-const PINNED_ARM_COUNT: usize = 32;
+const PINNED_ARM_COUNT: usize = 35;
 
 fn lib_source() -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
@@ -749,6 +765,13 @@ const ENGINE_ONLY_OPS: &[&str] = &[
     // JoinLib16 Part B: the wind-down slice (detach, release, stop,
     // confirm_stop). Also never on the generic route — amendment 12.
     "session-wind-down",
+    // **JoinLib21: three accepted units, arms only.** Each is engine-only by
+    // its own request: U1 asks for the route arm now and the generic-route
+    // name later, after the engine reviewer accepts the module, and U9 and U18
+    // say the same in their own words. Nothing joined `ALLOWED_OPS` here.
+    "capture-inventory",
+    "credential-gate",
+    "project-context",
     // **JoinLib20: the delivery slice is not here either.** An engine-only op
     // is still an op; these two are not reachable at all, which is a stronger
     // statement and belongs in its own case rather than in this list.

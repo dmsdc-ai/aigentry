@@ -1,0 +1,264 @@
+{
+  "schema": 1,
+  "note": "U10 hazard sample set. Synthetic, offline, no real record. Every `canonical` is the exact JSON text the body must store as, and `identity` is its sha256.",
+  "nameLimit": 255,
+  "samples": [
+    {
+      "name": "korean-nfc",
+      "hazard": "korean composition",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-nfc",
+      "body": {
+        "t": "한"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"한\"}",
+      "identity": "30d5a5f720027085ead2b0348bb1eb65c673b6b924207e310dcde06d921e4111"
+    },
+    {
+      "name": "korean-nfd",
+      "hazard": "korean decomposition",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-nfd",
+      "body": {
+        "t": "한"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"한\"}",
+      "identity": "525f6903370a8136db8fc83bedbc0cde1826f6c47e3219cebb3043ecb8ac0740"
+    },
+    {
+      "name": "space-leading",
+      "hazard": "leading space",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-space-leading",
+      "body": {
+        "t": " x"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\" x\"}",
+      "identity": "f86d1cb67c9540baa07ff5d3c784dbb556a3991e0753741f6e48f495ff6b065a"
+    },
+    {
+      "name": "space-trailing",
+      "hazard": "trailing space",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-space-trailing",
+      "body": {
+        "t": "x "
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"x \"}",
+      "identity": "c31317b612fb2c28391c0032423a79f2b69da211a23d42e782747331add8ed68"
+    },
+    {
+      "name": "space-interior",
+      "hazard": "interior space",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-space-interior",
+      "body": {
+        "t": "x y"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"x y\"}",
+      "identity": "8132cc6835110db11c52b80bb99422cf8610795c9996fe13d7b2d83767067182"
+    },
+    {
+      "name": "path-at-limit",
+      "hazard": "path at the name limit",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-path-at",
+      "body": {
+        "p": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"p\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "identity": "cbffae50215d451d6e36b73b52aee1123f5c6f52e1f4ab5e810b2d72c00de842"
+    },
+    {
+      "name": "path-over-limit",
+      "hazard": "path just over the name limit",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-path-over",
+      "body": {
+        "p": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"p\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "identity": "e9c8aad3b2571ba0bd63d6ade80751cc71defcd49c83c77040ee0756487088c4"
+    },
+    {
+      "name": "id-lower",
+      "hazard": "id in canonical lower case",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-case-a",
+      "body": {
+        "t": "lower"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"lower\"}",
+      "identity": "f84b9103278b15d74760c02989359f33927d4eec4d4904c655814f423cae1df2"
+    },
+    {
+      "name": "id-upper",
+      "hazard": "the same id differing only by case",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-case-A",
+      "body": {
+        "t": "upper"
+      },
+      "expect": "refused",
+      "canonical": "{\"t\":\"upper\"}",
+      "identity": "47874bc5858037080882a113ca6acce5e259765bd174b9e8da3d6d40108d9fe1"
+    },
+    {
+      "name": "field-omitted",
+      "hazard": "an omitted field",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-omitted",
+      "body": {
+        "a": 1
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"a\":1}",
+      "identity": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+    },
+    {
+      "name": "field-null",
+      "hazard": "an explicit null",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-null",
+      "body": {
+        "a": 1,
+        "b": null
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"a\":1,\"b\":null}",
+      "identity": "46e0ff59f6164548317489fbea1133a48f7a83c325c3535e44559c9619afb76b"
+    },
+    {
+      "name": "field-empty-array",
+      "hazard": "an empty array",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-empty-array",
+      "body": {
+        "a": 1,
+        "b": []
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"a\":1,\"b\":[]}",
+      "identity": "f87e4099e9be5e75094e0a4f46d3dc18a9c37429314a5a2490fb78d31e7e170c"
+    },
+    {
+      "name": "bigint-above",
+      "hazard": "an integer above 2^53",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-bigint-above",
+      "body": {
+        "n": "9007199254740993"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"n\":\"9007199254740993\"}",
+      "identity": "3bbb752b000e9ac58b939c07bb99307d18ccc5be92189d3c32738ec24c98579f",
+      "declaredInteger": "9007199254740993"
+    },
+    {
+      "name": "bigint-below",
+      "hazard": "an integer below -2^53",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-bigint-below",
+      "body": {
+        "n": "-9007199254740993"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"n\":\"-9007199254740993\"}",
+      "identity": "a83dddda5c8a7d1ecb3cb7fd1067c29a65f4ccc3bc7a17ae7deff0e211bf8f31",
+      "declaredInteger": "-9007199254740993"
+    },
+    {
+      "name": "key-order-ab",
+      "hazard": "two documents identical except for key order",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-key-ab",
+      "body": {
+        "alpha": 1,
+        "beta": 2
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"alpha\":1,\"beta\":2}",
+      "identity": "955c071f4fbee40a01b9bc6e8fb3627e81bda84811ae9c29fcc5812ba3a45162"
+    },
+    {
+      "name": "key-order-ba",
+      "hazard": "the same document, keys written in reverse",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-key-ba",
+      "body": {
+        "alpha": 1,
+        "beta": 2
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"alpha\":1,\"beta\":2}",
+      "identity": "955c071f4fbee40a01b9bc6e8fb3627e81bda84811ae9c29fcc5812ba3a45162",
+      "writeOrder": [
+        "beta",
+        "alpha"
+      ]
+    },
+    {
+      "name": "separator-percent",
+      "hazard": "a body containing the slot separator %",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-percent",
+      "body": {
+        "t": "a%b"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"a%b\"}",
+      "identity": "8c5937a4f1f496a80dd76c58c25b4f8aeb16de66c6a02d91cf0f4ad3d4c7f2c1"
+    },
+    {
+      "name": "lone-surrogate",
+      "hazard": "a lone surrogate",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-surrogate",
+      "body": {
+        "t": "\ud800"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"\\ud800\"}",
+      "identity": "0fc08acc938f3938b0469d2612f2c59d38187bec0ae5eeddab94ad27ef5a2c50"
+    },
+    {
+      "name": "combining-unpaired",
+      "hazard": "an unpaired combining mark",
+      "source": "current",
+      "kind": "task",
+      "id": "enc-combining",
+      "body": {
+        "t": "́"
+      },
+      "expect": "roundtrip",
+      "canonical": "{\"t\":\"́\"}",
+      "identity": "c8ae15b37103a50b55a8eae49a891ae8a9c049d9b3ef487aafdd4a180264c384"
+    }
+  ]
+}

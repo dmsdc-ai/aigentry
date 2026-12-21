@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "note": "Synthetic. Not a credential store, not a store format, and not read by any product code. Every value is the literal dummy-* and no value is longer than 8 bytes, so a case that asserts no output carries a value from here cannot be satisfied by accident.",
+  "entries": [
+    { "handle": "dummy-a", "marker": "dummy-1", "rejected": false },
+    { "handle": "dummy-b", "marker": "dummy-2", "rejected": true },
+    { "handle": "dummy-c", "marker": "dummy-3", "rejected": false }
+  ]
+}

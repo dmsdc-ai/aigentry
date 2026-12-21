@@ -23,6 +23,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
+
+// lay1 section 3: the roots this fixture copies come from one source — the
+// installer's own `REQUIRED_PACKAGE_ROOTS` — instead of a literal list restated
+// in every suite. Under the re-homed entry (`bin/aigentry.js` + `lib/*.js`) a
+// copy without `lib/` cannot load at all, and a list restated here is a list
+// that has to be remembered. Only roots present in ROOT are copied.
+const { REQUIRED_PACKAGE_ROOTS } =
+  await import(path.join(ROOT, 'modules', 'installer', 'artifacts.mjs'));
+const SHIPPED_PARTS = [
+  ...REQUIRED_PACKAGE_ROOTS.filter((part) => fs.existsSync(path.join(ROOT, part))),
+  'package.json',
+];
 const { resolveEngine, ABSENT, PRESENT, UNUSABLE } =
   await import(path.join(HERE, '..', '..', 'modules', 'sync', 'engine-artifact.mjs'));
 const { requestBatch } = await import(path.join(HERE, '..', 'adapter', 'client.mjs'));
@@ -177,7 +189,7 @@ function product(label, { parentIsFile = false } = {}) {
   const root = scratch(`product-${label}`);
   const home = path.join(root, 'package');
   fs.mkdirSync(path.join(home, 'runtime'), { recursive: true });
-  for (const part of ['bin', 'modules', 'shared', 'package.json']) {
+  for (const part of SHIPPED_PARTS) {
     fs.cpSync(path.join(ROOT, part), path.join(home, part), { recursive: true });
   }
   fs.cpSync(path.join(ROOT, 'runtime', 'adapter'), path.join(home, 'runtime', 'adapter'),

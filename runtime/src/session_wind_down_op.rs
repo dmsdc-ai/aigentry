@@ -108,22 +108,15 @@ impl Verb {
         }
     }
 
-    /// The slot this verb's row lives in, if any.
+    /// Does this verb's action leave this process at the hand-back?
     ///
-    /// A **release** is the one verb whose action leaves this process, so its
-    /// row needs store12's write-ahead promise — and store12 takes a binding
-    /// with the promise only on the slot calls
-    /// ([`reserve_write_ahead_slot`](crate::attempt_store::Journal::reserve_write_ahead_slot),
-    /// `attempt_store.rs:1096`); the gate-wide `reserve_write_ahead` passes
-    /// `None` and would leave the row `Unbound`, which settles nothing. The
-    /// release therefore takes one fixed slot of its gate. This is a shape
-    /// note, not a semantic one: `out/host18-store-request.md` asks for the
-    /// binding on the gate-wide call so the slot can go away.
-    fn slot(self) -> Option<&'static str> {
-        match self {
-            Verb::Release => Some("release"),
-            _ => None,
-        }
+    /// A **release** does: it tells the service to give up the link, and the
+    /// action leaves this op's hands the moment phase 1 answers. A **stop**
+    /// does not — its departure is the adapter's, and phase 2 is where this op
+    /// learns whether it happened, which is exactly what F2 turns on. A detach
+    /// closes a viewer on this side only.
+    fn departs_at_handback(self) -> bool {
+        matches!(self, Verb::Release)
     }
 
     /// The journal kind this verb's row is written under.
@@ -140,19 +133,60 @@ impl Verb {
             Verb::ConfirmStop => "confirm_stop",
         }
     }
+}
 
-    /// Does this verb's action leave this process?
-    ///
-    /// A **release** does: it tells the service to give up the link, so a
-    /// fresh process must be able to tell not-sent from sent, and its row
-    /// carries store9's write-ahead promise (restored and fixed in store12).
-    /// A detach closes a viewer on this side only. A stop's departure is the
-    /// adapter's to mark, not the engine's — under split-phase the engine has
-    /// no departure moment, so a stop row carries no promise and is covered by
-    /// amendment 8 rather than by `NotSent`.
-    fn departs(self) -> bool {
-        matches!(self, Verb::Release)
+/// The slot a verb's row lives in: **the target it is about**.
+///
+/// Wave26b F3. The row used to be keyed `(task, attempt, kind)` with no target,
+/// so one attempt's completed stop of session A answered `already_completed`
+/// for session B — a session nobody had stopped. Amendment 9's binding already
+/// separated the two requests; nothing keyed by it was ever read. The slot is
+/// sixteen hex characters of a length-prefixed digest over the same four
+/// identity fields the receipt holds, so it is always a valid identifier
+/// whatever the caller's session id contains.
+fn target_slot(identity: &Identity) -> String {
+    wind_down_slot(
+        &identity.host,
+        &identity.machine,
+        &identity.session_id,
+        identity.generation,
+    )
+}
+
+/// The same slot, for a caller that holds the four identity fields.
+///
+/// Public because a **recovering adapter needs it**: after a crash it has the
+/// identity but no answer from phase 1, and reading the row for a target is how
+/// it finds out whether the action left. It is a key, not a permission — it
+/// authorises nothing, and the row it names is still gated by the binding.
+pub fn wind_down_slot(host: &str, machine: &str, session_id: &str, generation: u64) -> String {
+    let generation = generation.to_string();
+    fnv_chain(&[host, machine, session_id, &generation])[..16].to_string()
+}
+
+/// A plain FNV-1a chain over length-prefixed fields, widened to 32 bytes by
+/// four independently-seeded passes, as 64 lowercase hex characters. Length
+/// prefixes matter: without them `("ab","c")` and `("a","bc")` would collide,
+/// and session ids are caller data.
+fn fnv_chain(parts: &[&str]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for seed in [
+        0xcbf2_9ce4_8422_2325_u64,
+        0x9e37_79b9_7f4a_7c15,
+        0x517c_c1b7_2722_0a95,
+        0xff51_afd7_ed55_8ccd,
+    ] {
+        let mut hash = seed;
+        for part in parts {
+            for byte in part.len().to_le_bytes().iter().chain(part.as_bytes()) {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        let _ = write!(out, "{hash:016x}");
     }
+    out
 }
 
 // ===========================================================================
@@ -375,9 +409,11 @@ fn plan_phase(
     seen: &[crate::session_link::Observation],
     journal: &crate::attempt_store::Journal,
 ) -> Result<Value, &'static str> {
-    // ---- check 1: the stop row, read before anything else (D04-R, am. 8).
+    // ---- check 1: the stop row **for this target**, read before anything
+    // else (D04-R, am. 8, and Wave26b F3 for the slot).
+    let slot = target_slot(identity);
     let stop_stage = journal
-        .status(&identity.task, &identity.attempt, "stop")
+        .status_slot(&identity.task, &identity.attempt, "stop", &slot)
         .map_err(|_| INVALID)?;
     if let Some(answer) = row_gate(identity, verb, stop_stage) {
         return Ok(answer);
@@ -391,7 +427,7 @@ fn plan_phase(
     }
 
     // ---- check 3: the kernel's plan, and the Condition it attaches.
-    let condition = match link_plan(identity, verb, seen) {
+    let condition = match link_plan(identity, verb, seen, journal) {
         Ok(condition) => condition,
         Err(refusal) => {
             return Ok(json!({
@@ -423,6 +459,19 @@ fn plan_phase(
 /// it is for.
 fn row_gate(identity: &Identity, verb: Verb, stage: crate::attempt_store::Stage) -> Option<Value> {
     use crate::attempt_store::Stage;
+    // **An open row for this target still answers `confirm_only`, even when the
+    // journal says NotSent.** My first cut of F2 exempted NotSent here, on the
+    // reasoning that nothing left so naming the action again sends no second
+    // stop. Measured, that was wrong twice over: the store cannot re-open a
+    // reserved row (`reserve_write_ahead_slot` answers `AlreadyCompleted` /
+    // `gate_unavailable`), so the exemption turned an informative
+    // `confirm_only` into a bare `gate_unavailable`; and for *this* target
+    // nothing has changed, so `confirm_stop` really is the verb that can move
+    // it. F2 is answered by the keying and the durable record instead — a
+    // not-sent row no longer locks the attempt for **other** targets, and
+    // `dispatch_slot` tells not-sent from a lost answer. Re-opening a
+    // demonstrably not-sent row needs a store call that does not exist; it is
+    // asked for in `out/host19-store-request.md`.
     let open = matches!(stage, Stage::Pending | Stage::Unresolved);
     match verb {
         // A stop that already has an open row is **never re-sent**. The answer
@@ -491,20 +540,28 @@ fn ownership_gate(
     // The receipt names a session. If it is not the one being named here, this
     // attempt is winding down something it did not create — the case the row
     // alone could never see.
-    if receipt.host != identity.host
-        || receipt.session != identity.session_id
-        || receipt.generation != identity.generation
-    {
+    // **The field, never the value (Wave26b).** My JoinLib17 cut printed the
+    // receipt back — host, machine, session and generation — which hands a
+    // caller asking about a session it does not own the identity of one it
+    // does. The store itself is careful about exactly this
+    // (`ReceiptDiffers(field)`, `attempt_store.rs:582-598`, naming the field
+    // and printing neither value) and this boundary was undoing that care.
+    // Measured by `the_receipt_refuses_a_stop_of_a_session_this_attempt_never_created`.
+    let differing = if receipt.host != identity.host {
+        Some("host")
+    } else if receipt.session != identity.session_id {
+        Some("session")
+    } else if receipt.generation != identity.generation {
+        Some("generation")
+    } else {
+        None
+    };
+    if let Some(field) = differing {
         return Ok(Some(not_owned(
             identity,
             verb,
             "receipt_names_another_session",
-            Some(json!({
-                "host": receipt.host,
-                "machine": receipt.machine,
-                "session": receipt.session,
-                "generation": receipt.generation,
-            })),
+            Some(field),
         )));
     }
     // The machine is checked separately, and reported separately: a receipt for
@@ -516,14 +573,17 @@ fn ownership_gate(
             identity,
             verb,
             "receipt_names_another_machine",
-            Some(json!({ "machine": receipt.machine })),
+            Some("machine"),
         )));
     }
     Ok(None)
 }
 
 /// One shape for every not-owned answer: a reason, and the record that says so.
-fn not_owned(identity: &Identity, verb: Verb, reason: &str, created: Option<Value>) -> Value {
+/// One shape for every not-owned answer: a reason, the field that differed, and
+/// **no value from the receipt**. Which field is enough to act on; what it holds
+/// is not this caller's to learn.
+fn not_owned(identity: &Identity, verb: Verb, reason: &str, field: Option<&str>) -> Value {
     let mut out = json!({
         "phase": "refused",
         "verb": verb.name(),
@@ -531,8 +591,8 @@ fn not_owned(identity: &Identity, verb: Verb, reason: &str, created: Option<Valu
         "evidence": { "rule": reason },
         "attempt": attempt_json(identity),
     });
-    if let Some(created) = created {
-        out["evidence"]["created"] = created;
+    if let Some(field) = field {
+        out["evidence"]["field"] = json!(field);
     }
     out
 }
@@ -541,12 +601,54 @@ fn not_owned(identity: &Identity, verb: Verb, reason: &str, created: Option<Valu
 /// rather than merely its yes or no. A plan whose condition is thrown away is
 /// a condition nobody enforces — the defect Host16 (f) fixed in the entry, and
 /// this slice does not reintroduce it.
+/// The ownership evidence the kernel is given, read from the store's create
+/// receipt (store12) and from nothing else.
+///
+/// **link1.** Both sites used to state `OwnedBy` whenever the caller's `link`
+/// array was non-empty, so C06's ownership question was answered by the
+/// caller: a completed `create` row for session A let an honest adapter get
+/// `stop B` named and reserved. The three distinctions the unit asks for are
+/// all here, and the third is the one that is easy to lose: **"could not
+/// look" is `Unstated`, not `NotOwned`** — both refuse, and they refuse for
+/// different reasons.
+fn ownership_from_receipt(
+    identity: &Identity,
+    journal: &crate::attempt_store::Journal,
+    asker: &crate::session_link::AttemptRef,
+    target: &crate::session_link::Target,
+) -> crate::session_link::Ownership {
+    use crate::session_link::Ownership;
+    match journal.receipt(&identity.task, &identity.attempt) {
+        Ok(Some(receipt))
+            if receipt.host == identity.host
+                && receipt.machine == identity.machine
+                && receipt.session == identity.session_id
+                && receipt.generation == identity.generation =>
+        {
+            Ownership::OwnedBy {
+                attempt: asker.clone(),
+                // Equal to the receipt's identity by the arm above, field for
+                // field: the kernel is handed what was proven, not what was
+                // asked.
+                identity: target.clone(),
+            }
+        }
+        // A receipt, for another session — looked, and this is not it.
+        Ok(Some(_)) => Ownership::NotOwned,
+        // Looked, nothing there.
+        Ok(None) => Ownership::NotOwned,
+        // Could not look: hold, never assume.
+        Err(_) => Ownership::Unstated,
+    }
+}
+
 fn link_plan(
     identity: &Identity,
     verb: Verb,
     seen: &[crate::session_link::Observation],
+    journal: &crate::attempt_store::Journal,
 ) -> Result<Option<crate::session_link::Condition>, &'static str> {
-    use crate::session_link::{AttemptRef, Intent, LinkRequest, Ownership, Planned, Target};
+    use crate::session_link::{AttemptRef, Intent, LinkRequest, Planned, Target};
 
     let target = Target {
         // The machine, not the provider endpoint: see `host.rs::link_target`.
@@ -562,13 +664,11 @@ fn link_plan(
         asker: asker.clone(),
         approved_host: identity.machine.clone(),
         current: target.clone(),
-        // Stated only from observations this attempt actually made. With none,
-        // the kernel holds — and holding is correct.
-        ownership: if seen.is_empty() {
-            Ownership::Unstated
-        } else {
-            Ownership::OwnedBy(asker)
-        },
+        // **link1: from the store's create receipt, never from `link`.** The
+        // caller's observations do not reach this expression at all; what the
+        // kernel is given is the identity the receipt was written for, so the
+        // two can never drift.
+        ownership: ownership_from_receipt(identity, journal, &asker, &target),
         observations: seen.to_vec(),
     };
     let intent = match verb {
@@ -605,11 +705,29 @@ fn link_refusal_name(refusal: crate::session_link::Refusal) -> &'static str {
 /// premise of asking. Here it is the answer, and the whole point of the check
 /// — a row must not complete on the strength of a bare string when nothing
 /// observed says the session stopped.
+/// **Wave28b F7: the engine supplies `StopRequested` itself.**
+///
+/// `confirmable` used to pass only the caller's `seen`, so an honest adapter
+/// reporting `observed: "stopped"` with `link: [{"kind": "stop_confirmed"}]` was
+/// refused `stop_not_requested` and a **correct stop settled as a refusal**.
+/// Measured on joinlib18 + sessionops4 before this change
+/// (`joinlib19-logs/010-f7-red.log`): the fix in JoinLib17 taught
+/// `host.rs::stop` to record the request, which is the in-process path; the
+/// split-phase op had no equivalent, because here the *adapter* never requests
+/// anything — **this engine did**, in phase 1.
+///
+/// So the fact comes from the engine's own journalled row and from nowhere
+/// else: a `stop` row for this target exists only because this attempt's phase
+/// 1 reserved it. It is **not** taken from the caller — a caller stating
+/// `stop_requested` with no row still gets nothing from this function, and a
+/// row with no caller statement is enough. That is the difference between a
+/// fact the engine can vouch for and a claim it cannot.
 fn confirmable(
     identity: &Identity,
     seen: &[crate::session_link::Observation],
+    journal: &crate::attempt_store::Journal,
 ) -> Result<(), &'static str> {
-    use crate::session_link::{AttemptRef, Intent, LinkRequest, Ownership, Target};
+    use crate::session_link::{AttemptRef, Intent, LinkRequest, Target};
 
     let target = Target {
         host: identity.machine.clone(),
@@ -624,16 +742,57 @@ fn confirmable(
         asker: asker.clone(),
         approved_host: identity.machine.clone(),
         current: target.clone(),
-        ownership: if seen.is_empty() {
-            Ownership::Unstated
-        } else {
-            Ownership::OwnedBy(asker)
-        },
-        observations: seen.to_vec(),
+        // link1, as above: the receipt is the evidence, not the `link` array.
+        ownership: ownership_from_receipt(identity, journal, &asker, &target),
+        observations: observed_with_the_engines_own_request(identity, seen, journal, &target),
     };
     crate::session_link::decide_intent(&request, &Intent::ConfirmStop { target })
         .map(|_| ())
         .map_err(link_refusal_name)
+}
+
+/// The caller's observations, plus `StopRequested` **if this attempt's own stop
+/// row says so** — read from the journal, never from the request.
+fn observed_with_the_engines_own_request(
+    identity: &Identity,
+    seen: &[crate::session_link::Observation],
+    journal: &crate::attempt_store::Journal,
+    target: &crate::session_link::Target,
+) -> Vec<crate::session_link::Observation> {
+    use crate::attempt_store::Stage;
+    use crate::session_link::Observation;
+
+    let mut observations = seen.to_vec();
+    let already = observations
+        .iter()
+        .any(|o| matches!(o, Observation::StopRequested { .. }));
+    if already {
+        return observations;
+    }
+    let reserved = journal
+        .status_slot(
+            &identity.task,
+            &identity.attempt,
+            Verb::Stop.kind(),
+            &target_slot(identity),
+        )
+        .map(|stage| stage != Stage::Absent)
+        .unwrap_or(false);
+    if reserved {
+        // **At the front, not the end.** The request precedes the answer in
+        // fact, and the kernel reads the sequence as a sequence: appended after
+        // a `stop_confirmed` that has already ended the link, the observation
+        // is quarantined as arriving on an ended link and `view.stop_requested`
+        // stays false. Measured — the first cut of this fix pushed and the
+        // reviewer's input was still refused `stop_not_requested`.
+        observations.insert(
+            0,
+            Observation::StopRequested {
+                target: target.clone(),
+            },
+        );
+    }
+    observations
 }
 
 /// Discharge the `Condition` the kernel attached, **before any action is
@@ -708,43 +867,43 @@ fn reserve_and_name(
     observed: &Observations,
     journal: &crate::attempt_store::Journal,
 ) -> Result<Value, &'static str> {
-    // `confirm_stop` never reserves: it settles the stop row that already
-    // exists. It is its own verb, not a second attempt at the first one, and
-    // the action it names is a *question* to the service.
-    // **Every verb reserves now.** store10 had no kind for detach, release or
-    // confirm_stop, so those three answered `unjournalled_action` — an honest
-    // answer then, and a hole: three actions could be named with nothing
-    // durable saying so. store12 adds all three kinds
-    // (`attempt_store.rs:381`), so those branches are gone, not left as dead
-    // paths. A confirmation reserves too: the question being asked is itself a
-    // fact worth a row, and without one a second process cannot tell a
-    // confirmation in flight from one never sent.
+    // **Every verb reserves, on the slot of the target it is about.** store10
+    // had no kind for detach, release or confirm_stop, so those three answered
+    // `unjournalled_action`; store12 adds all three (`attempt_store.rs:381`),
+    // so those branches are gone, not left as dead paths. A confirmation
+    // reserves too: the question being asked is a fact worth a row, and without
+    // one a second process cannot tell a confirmation in flight from one never
+    // sent.
+    //
+    // **Every** row carries store12's write-ahead promise now, which is what
+    // makes `NotSent` readable at all (`attempt_store.rs:490-497`: a row
+    // without it answers Unknown, never NotSent). JoinLib17 gave the promise
+    // only to the release, reasoning that the engine has no departure moment
+    // for a stop — true, but it is the *adapter's* departure the row records,
+    // and phase 2 is where this op learns of it. That reasoning cost F2: a
+    // known not-sent had nowhere durable to be written. The promise is written
+    // **with** the reservation in one call (Wave26b F2) — it is what makes `NotSent` readable later. The
+    // departure is marked here only for a verb whose action leaves at the
+    // hand-back; a stop's departure is the adapter's, and phase 2 marks it on
+    // the evidence.
     let kind = verb.kind();
-    let binding = binding_for(identity, verb, kind, None);
-    let reserved = if verb.departs() {
-        // The release's departure pair: the promise is written **with** the
-        // reservation, before any of it is handed back, and the departure is
-        // marked at the hand-back — that *is* the moment the action leaves this
-        // op's hands (store12 fix (a) refuses a mark without the promise).
-        journal
-            .reserve_write_ahead_slot(
-                &identity.task,
-                &identity.attempt,
-                kind,
-                verb.slot().unwrap_or(kind),
-                Some(&binding),
-            )
-            .and_then(|()| {
-                journal.mark_dispatched_slot(
-                    &identity.task,
-                    &identity.attempt,
-                    kind,
-                    verb.slot().unwrap_or(kind),
-                )
-            })
-    } else {
-        journal.reserve_bound(&identity.task, &identity.attempt, kind, &binding)
-    };
+    let slot = target_slot(identity);
+    let binding = binding_for(identity, verb, kind, Some(&slot));
+    let reserved = journal
+        .reserve_write_ahead_slot(
+            &identity.task,
+            &identity.attempt,
+            kind,
+            &slot,
+            Some(&binding),
+        )
+        .and_then(|()| {
+            if verb.departs_at_handback() {
+                journal.mark_dispatched_slot(&identity.task, &identity.attempt, kind, &slot)
+            } else {
+                Ok(())
+            }
+        });
     if reserved.is_err() {
         return Ok(json!({
             "phase": "refused",
@@ -761,28 +920,46 @@ fn reserve_and_name(
         "verb": verb.name(),
         "action": { "verb": verb.name(), "expected": expected_json(identity) },
         "settlement": "awaits_service",
-        "gate": { "kind": kind, "reserved": true, "departed": verb.departs() },
+        "gate": {
+            "kind": kind,
+            "slot": slot,
+            "reserved": true,
+            "departed": verb.departs_at_handback(),
+        },
         "binding": hex32(&binding),
         "attempt": attempt_json(identity),
     });
     if let Some(also) = verb.also_settles() {
+        // **The adapter's §3.** A confirmation names the stop row it will
+        // settle **and that row's own digest**, derived here from the
+        // journalled target — never from a caller-stated identity, and never
+        // from something the adapter had to keep across the crash that is the
+        // whole reason `confirm_stop` exists. Before this a fresh process had
+        // no way to state it and carried `binding_missing` through.
+        out["settles"] = json!({
+            "kind": also.kind(),
+            "slot": slot,
+            "binding": hex32(&binding_for(identity, also, also.kind(), Some(&slot))),
+        });
         out["gate"]["settles"] = json!(also.kind());
     }
     Ok(out)
 }
 
-/// Read what binding this verb's own row carries, on its slot if it has one.
+/// Read what binding this verb's row carries, on the target's slot.
 fn row_binding(
     journal: &crate::attempt_store::Journal,
     identity: &Identity,
     verb: Verb,
     expected: &[u8; 32],
 ) -> Result<crate::attempt_store::Binding, crate::attempt_store::JournalError> {
-    let kind = verb.kind();
-    match verb.slot() {
-        Some(slot) => journal.binding_slot(&identity.task, &identity.attempt, kind, slot, expected),
-        None => journal.binding(&identity.task, &identity.attempt, kind, expected),
-    }
+    journal.binding_slot(
+        &identity.task,
+        &identity.attempt,
+        verb.kind(),
+        &target_slot(identity),
+        expected,
+    )
 }
 
 /// Settle this verb's own row, and the row its answer also settles.
@@ -797,22 +974,52 @@ fn settle_rows(
     verb: Verb,
     completed: bool,
 ) -> Result<(), crate::attempt_store::JournalError> {
+    let slot = target_slot(identity);
     let mut verbs = vec![verb];
     verbs.extend(verb.also_settles());
     for each in verbs {
         let kind = each.kind();
-        match (each.slot(), completed) {
-            (Some(slot), true) => {
-                journal.complete_slot(&identity.task, &identity.attempt, kind, slot)?;
-            }
-            (Some(slot), false) => {
-                journal.record_unresolved_slot(&identity.task, &identity.attempt, kind, slot)?;
-            }
-            (None, true) => journal.complete(&identity.task, &identity.attempt, kind)?,
-            (None, false) => journal.record_unresolved(&identity.task, &identity.attempt, kind)?,
+        if completed {
+            journal.complete_slot(&identity.task, &identity.attempt, kind, &slot)?;
+        } else {
+            journal.record_unresolved_slot(&identity.task, &identity.attempt, kind, &slot)?;
         }
     }
     Ok(())
+}
+
+/// Record the departure of this verb's action on its own row.
+///
+/// **Wave30b (b).** Both phase-2 sites used to discard this error with
+/// `let _ =`. A refused mark is not a detail: the row would then settle with a
+/// promise and no mark, which the journal reads as `NotSent` — "it never left"
+/// stated about an action that may well have left, which is the one reading
+/// amendment 7's distinction exists to prevent. There is no honest settlement
+/// available once the mark is refused, so the phase refuses instead and
+/// changes nothing. `Err` carries the refusal the caller returns as-is.
+///
+/// The refusal names the rule, never the store's error: what went wrong with
+/// the record is the store's business and not a caller's to read.
+fn mark_departure(
+    journal: &crate::attempt_store::Journal,
+    identity: &Identity,
+    verb: Verb,
+) -> Result<(), Value> {
+    journal
+        .mark_dispatched_slot(
+            &identity.task,
+            &identity.attempt,
+            verb.kind(),
+            &target_slot(identity),
+        )
+        .map_err(|_| {
+            json!({
+                "phase": "refused",
+                "verb": verb.name(),
+                "reason": "departure_not_recorded",
+                "attempt": attempt_json(identity),
+            })
+        })
 }
 
 /// The binding as the 64 lowercase hex characters the journal speaks.
@@ -853,7 +1060,8 @@ fn settle_phase(
     // against **what phase 1 recorded on the row** — not merely against this
     // phase's own recomputation, which would prove nothing (amendment 1). A
     // caller holding a digest from another reservation settles nothing here.
-    let expected = binding_for(identity, verb, kind, None);
+    // The slot is part of the key, so it is part of the digest (amendment 9).
+    let expected = binding_for(identity, verb, kind, Some(&target_slot(identity)));
     match text(object, "binding") {
         Ok(stated) if stated == hex32(&expected) => {
             use crate::attempt_store::Binding;
@@ -903,13 +1111,21 @@ fn settle_phase(
             // own `stop_confirmed` observation is what the kernel was missing.
             // Without it in `link`, the row is not completed on the strength
             // of a bare string.
-            if let Err(refusal) = confirmable(identity, seen) {
+            if let Err(refusal) = confirmable(identity, seen, journal) {
                 return Ok(json!({
                     "phase": "refused",
                     "verb": verb.name(),
                     "reason": refusal,
                     "attempt": attempt_json(identity),
                 }));
+            }
+            // It was performed: mark the departure before completing, so a
+            // reader of this row never sees a completed stop that reads
+            // `NotSent`. **Wave30b (b): the mark is checked.** It used to be
+            // `let _ =`, and a refused mark then completed the row anyway —
+            // leaving exactly the reading the sentence above forbids.
+            if let Err(refusal) = mark_departure(journal, identity, verb) {
+                return Ok(refusal);
             }
             settle_rows(journal, identity, verb, true).map_err(|_| INVALID)?;
             Ok(json!({
@@ -924,11 +1140,19 @@ fn settle_phase(
         // it performed nothing. The row is settled as not sent and the answer
         // names what it saw instead.
         Some(Some("identity_differs")) => {
+            // **Wave26b F2: a KNOWN not-sent, recorded as one.** The adapter
+            // re-queried, saw another identity and performed nothing. The
+            // departure is therefore **not** marked, and because phase 1 wrote
+            // the promise the journal now answers `NotSent` for this row — a
+            // durable fact a fresh process can read, not a JSON string. Before
+            // this the row took the same `record_unresolved` as the
+            // no-observation case, and every later stop for the attempt was
+            // answered `confirm_only` for good, including the correct one.
             settle_rows(journal, identity, verb, false).map_err(|_| INVALID)?;
             Ok(json!({
                 "phase": "settled",
                 "verb": verb.name(),
-                "gate": "unresolved",
+                "gate": "not_sent",
                 "observed": "not_performed_identity_differs",
                 "attempt": attempt_json(identity),
             }))
@@ -937,6 +1161,16 @@ fn settle_phase(
         // unresolved rather than staying Pending (amendment 8), and a stop can
         // then only be confirmed.
         _ => {
+            // No observation at all: adapter absent, or a timeout. **The
+            // departure is marked here**, before the row is settled, because
+            // "we do not know" must read as *possibly sent* and never as not
+            // sent — the opposite of the case above, and the distinction F2
+            // exists to make durable. **Wave30b (b): the mark is checked**, for
+            // the same reason and with more force here — settling an
+            // unmarked row makes "we do not know" read as "it never left".
+            if let Err(refusal) = mark_departure(journal, identity, verb) {
+                return Ok(refusal);
+            }
             settle_rows(journal, identity, verb, false).map_err(|_| INVALID)?;
             Ok(json!({
                 "phase": "not_observed",

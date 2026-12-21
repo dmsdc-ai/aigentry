@@ -61,15 +61,24 @@ export const ALLOWED_OPS = Object.freeze([
   // arm exists. Both sets are pinned by one test
   // (`tests/op_surface.rs::the_two_allowed_ops_sets_are_exactly_as_the_review_decided`).
   //
-  // **Removed here, deliberately**: 'project-plan', 'status-checks',
-  // 'setup-flow', 'install-steps' and 'consent-plan'. Their findings are
-  // accepted but their modules are FIX and no fixed cut is staged; they were
-  // on this list before the review and come off it now. Their names and arms
-  // are unchanged, so restoring them is one line each once the fixes land.
+  // **Four names come back in JoinLib18**, each on its own Wave26b verdict and
+  // no other: 'project-plan' (a5op2), 'status-checks' (a7op2), 'setup-flow'
+  // (f2op2) and 'consent-plan' (f3op3) are ACCEPT, both halves of each closed
+  // and nothing else in the boundary defaulting comfortably. They came off this
+  // list at JoinLib16 when their modules were FIX; the fixed cuts are placed
+  // and accepted, so they go back on.
   //
-  // 'init-diagnosis' stays only because f6c and f6op2 — the fixed cut — are
-  // placed in this join. 'root-resolve' is new here: roots_op is ACCEPT.
-  'init-diagnosis', 'candidate-verdict', 'isolation', 'root-resolve'
+  // **'install-steps' joins in JoinLib20, and that is the one line.** Wave29b
+  // accepts f4op3 with both halves closed — an absent *and* an empty `steps`
+  // list is an error, and a zero-step run is refused `NoStepsStated` with
+  // `local_usable: false` — and Wave30b confirms plat2 carries that same fix
+  // and is the cut that lands here. No other name moved.
+  //
+  // 'init-diagnosis' stays because f6d — the accepted cut — is placed here.
+  // 'root-resolve' is roots_op, ACCEPT.
+  'init-diagnosis', 'candidate-verdict', 'isolation', 'root-resolve',
+  'project-plan', 'status-checks', 'setup-flow', 'consent-plan',
+  'install-steps'
 ]);
 
 /** Wire version spoken here. One request, one terminal, no retry. */

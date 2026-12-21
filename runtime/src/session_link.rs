@@ -99,8 +99,25 @@ pub struct AttemptRef {
 pub enum Ownership {
     /// Nobody said. Holds.
     Unstated,
-    /// Created by this attempt, as the caller states it.
-    OwnedBy(AttemptRef),
+    /// **Evidence**, not a conclusion: the store's create receipt says this
+    /// attempt created exactly this identity.
+    ///
+    /// `identity` is the session the evidence is *about*, and the kernel
+    /// refuses unless it is the session being asked about. Before link1 this
+    /// variant carried only the attempt, so a completed create row for one
+    /// session answered for every session that attempt asked about — the
+    /// second reviewer's reachable attack (`session_wind_down_op.rs:505-509`
+    /// turned a non-empty `link` array into `OwnedBy(asker)`). Ownership is
+    /// never derived from what a caller says it saw; `link` observations
+    /// cannot produce this variant, because they do not carry a receipt.
+    OwnedBy {
+        attempt: AttemptRef,
+        identity: Target,
+    },
+    /// **Evidence**: the store has no create row for this attempt and this
+    /// identity, so it is not this attempt's to release. Distinct from
+    /// `Unstated`: somebody looked.
+    NotOwned,
     /// Someone else's, or the controller's / an ancestor's.
     Protected,
 }
@@ -360,6 +377,14 @@ pub enum Refusal {
     GenerationUnstated,
     /// Ownership was not stated, so nothing may be released.
     OwnershipUnstated,
+    /// The store was asked and has no create row for this attempt and this
+    /// identity. Nothing may be released. Its own name, so "nobody looked" and
+    /// "looked, and it is not yours" are never one answer.
+    SessionNotOwned,
+    /// The ownership evidence presented was observed for a *different*
+    /// session. Not this session's authority, however honest the caller
+    /// (link1).
+    OwnershipForAnotherSession,
     /// There is no link to cancel through: nothing opened one, or none was ever
     /// observed. Ownership is not in question — it was validated first.
     NotLinked,
@@ -408,6 +433,8 @@ impl Refusal {
             Refusal::ForeignTask => "foreign_task",
             Refusal::GenerationUnstated => "generation_unstated",
             Refusal::OwnershipUnstated => "ownership_unstated",
+            Refusal::SessionNotOwned => "session_not_owned",
+            Refusal::OwnershipForAnotherSession => "ownership_for_another_session",
             Refusal::NotLinked => "not_linked",
             Refusal::LinkDetached => "link_detached",
             Refusal::CancelHeld => "cancel_held",
@@ -552,15 +579,24 @@ fn check_labels(request: &LinkRequest) -> Option<Refusal> {
         return bad(LabelField::SessionId);
     }
     match &request.ownership {
-        Ownership::OwnedBy(owner) => {
-            if !is_label(&owner.task) {
+        Ownership::OwnedBy { attempt, identity } => {
+            if !is_label(&attempt.task) {
                 return bad(LabelField::Owner);
             }
-            if !is_label(&owner.attempt) {
+            if !is_label(&attempt.attempt) {
                 return bad(LabelField::Owner);
+            }
+            // The identity the evidence is about is checked as a label too:
+            // it is compared with the session being asked about, and an
+            // unlabelled one would compare as something.
+            if !is_label(&identity.host) {
+                return bad(LabelField::Host);
+            }
+            if !is_label(&identity.session_id) {
+                return bad(LabelField::SessionId);
             }
         }
-        Ownership::Unstated | Ownership::Protected => {}
+        Ownership::Unstated | Ownership::NotOwned | Ownership::Protected => {}
     }
     for observation in &request.observations {
         if let Observation::ResultSeen { result, .. } = observation {
@@ -753,7 +789,11 @@ fn next_actions(
     holds: &BTreeSet<Refusal>,
 ) -> Vec<NextAction> {
     let mut next = BTreeSet::new();
-    let owned = matches!(&request.ownership, Ownership::OwnedBy(owner) if *owner == request.asker);
+    let owned = matches!(
+        &request.ownership,
+        Ownership::OwnedBy { attempt, identity }
+            if *attempt == request.asker && *identity == request.current
+    );
     match connection {
         Connection::Unlinked => {
             next.insert(NextAction::OpenLink);
@@ -907,10 +947,17 @@ pub fn decide_intent(request: &LinkRequest, intent: &Intent) -> Result<Planned, 
     match &request.ownership {
         Ownership::Protected => return Err(Refusal::ProtectedSession),
         Ownership::Unstated => return Err(Refusal::OwnershipUnstated),
-        Ownership::OwnedBy(owner) => {
+        Ownership::NotOwned => return Err(Refusal::SessionNotOwned),
+        Ownership::OwnedBy { attempt, identity } => {
             // One task's intent is never carried into another task's session.
-            if *owner != request.asker {
+            if *attempt != request.asker {
                 return Err(Refusal::ForeignTask);
+            }
+            // And one session's evidence is never carried into another
+            // session. Checked here rather than trusted: the whole point of
+            // link1 is that the kernel does not conclude ownership.
+            if *identity != request.current {
+                return Err(Refusal::OwnershipForAnotherSession);
             }
         }
     }

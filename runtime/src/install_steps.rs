@@ -97,8 +97,15 @@ pub enum Child {
     NotStarted { missing_tool: String },
     /// The child ran to completion with this status.
     Exited { status: i32 },
-    /// The child was killed by this signal.
+    /// The child was killed by this signal. A POSIX fact: a platform without
+    /// signals never produces this, and says [`Child::Terminated`] instead.
     Signalled { signal: String },
+    /// The child was ended by another process, on a platform that does not
+    /// report *how*. Stated by whoever collected the result, never inferred
+    /// from the exit status: `TerminateProcess` sets the code its caller
+    /// passes, so a killed child can report zero and would otherwise be
+    /// indistinguishable from a clean exit.
+    Terminated,
     /// The child was still running when its budget ran out.
     TimedOut,
 }
@@ -266,6 +273,8 @@ pub enum FailureReason {
     ChildExitedNonZero,
     /// The child was killed by a signal.
     ChildSignalled,
+    /// The child was ended by another process; the platform did not say how.
+    ChildTerminated,
     /// A required step ran out of its budget.
     TimedOut,
     /// The child reported success and left no artefact.
@@ -439,6 +448,11 @@ pub enum RunRefusal {
     /// Whether another install is running was never checked, so a second one
     /// cannot be ruled out.
     ConcurrencyNotObserved,
+    /// The run names no steps at all. An install with nothing in it is not a
+    /// finished install: with no step to fail, every "every required step
+    /// succeeded" test is vacuously true, and the answer came out `Exit::Ok`
+    /// with a success line and a usable local install (f4op3, Wave26bReview).
+    NoStepsStated,
 }
 
 /// What the whole run amounts to.
@@ -561,6 +575,10 @@ fn outcome_of(facts: &StepFacts, step: &str) -> StepOutcome {
             reason: FailureReason::ChildSignalled,
             recovery: recovery(step, RetryAction::RerunStep, None),
         },
+        Child::Terminated => StepOutcome::Failed {
+            reason: FailureReason::ChildTerminated,
+            recovery: recovery(step, RetryAction::RerunStep, None),
+        },
         Child::TimedOut => match facts.necessity {
             // An optional wait that ran out is not a failure: it may still be
             // completed later, and the local part stands.
@@ -663,6 +681,9 @@ pub fn judge_run(facts: &RunFacts) -> RunVerdict {
     let refusal = match facts.concurrent {
         Concurrent::SameVersionInProgress => Some(RunRefusal::ConcurrentSameVersionInstall),
         Concurrent::NotObserved => Some(RunRefusal::ConcurrencyNotObserved),
+        // Asked after concurrency, which is the stronger fact: a second
+        // install running is worth saying even about an empty run.
+        Concurrent::NoneInProgress if facts.steps.is_empty() => Some(RunRefusal::NoStepsStated),
         Concurrent::NoneInProgress => None,
     };
     if let Some(refusal) = refusal {

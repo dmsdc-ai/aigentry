@@ -38,8 +38,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Map, Value};
 
 use crate::ownership::{
-    ActorCapability, ActorId, Attempt, Capacity, DeferReason, IsolationProof, ModelId, Normalizer,
-    ReservationRequest, ResourceKey, Role, ScheduleOutcome, Scheduler,
+    ActorCapability, ActorId, AliasFault, Attempt, Capacity, DeferReason, IsolationProof, ModelId,
+    Normalizer, PathPlatform, ReservationRequest, ResourceKey, Role, ScheduleOutcome, Scheduler,
 };
 
 /// The single entry point. Only `"schedule-decide"` is owned here.
@@ -59,11 +59,13 @@ fn schedule_decide(payload: &Value) -> Result<Value, &'static str> {
     let obj = payload
         .as_object()
         .ok_or("schedule-decide/payload-must-be-object")?;
-    let normalizer = read_aliases(obj.get("aliases"))?;
+    let normalizer =
+        read_aliases(obj.get("aliases"))?.with_platform(read_platform(obj.get("platform"))?);
+    let normalizer = read_case_sensitive_roots(obj.get("case_sensitive_roots"), normalizer)?;
     let capacity = read_capacities(obj.get("capacities"))?;
     let capabilities = read_capabilities(obj.get("capabilities"))?;
     let described: BTreeSet<String> = capabilities.iter().map(|c| c.actor.0.clone()).collect();
-    let ready = read_ready(obj.get("ready"), &described)?;
+    let ready = read_ready(obj.get("ready"), &described, &normalizer)?;
 
     let mut scheduler = Scheduler::new(normalizer, capacity);
     for capability in capabilities {
@@ -93,6 +95,57 @@ fn flag(value: Option<&Value>, error: &'static str) -> Result<bool, &'static str
         Some(Value::Bool(flag)) => Ok(*flag),
         Some(_) | None => Err(error),
     }
+}
+
+/// The platform whose separators the stated paths are spelled with.
+///
+/// Absent, null or an unknown name is `NotObserved`, which folds **both**
+/// separators: the controller's rule for this kernel is that two writers never
+/// reach one file on any platform, and an unstated platform must not be read as
+/// "POSIX, surely". The over-refusal that follows is named in the answer.
+fn read_platform(value: Option<&Value>) -> Result<PathPlatform, &'static str> {
+    match value {
+        None | Some(Value::Null) => Ok(PathPlatform::NotObserved),
+        Some(Value::String(word)) => match word.as_str() {
+            "not_observed" => Ok(PathPlatform::NotObserved),
+            "unix" | "macos" | "linux" => Ok(PathPlatform::Unix),
+            "windows" => Ok(PathPlatform::Windows),
+            _ => Err("schedule-decide/invalid-platform"),
+        },
+        Some(_) => Err("schedule-decide/invalid-platform"),
+    }
+}
+
+/// Roots the caller says it **observed** to be case-sensitive.
+///
+/// Each row states the root and whether it was observed; `observed: false` is
+/// "we looked and it is not" or "we did not look", and both fold. Only a
+/// stated observation lifts the fold, and only under that root.
+fn read_case_sensitive_roots(
+    value: Option<&Value>,
+    mut normalizer: Normalizer,
+) -> Result<Normalizer, &'static str> {
+    let rows = match value {
+        None | Some(Value::Null) => return Ok(normalizer),
+        Some(Value::Array(rows)) => rows,
+        Some(_) => return Err("schedule-decide/invalid-case-sensitive-roots"),
+    };
+    for row in rows {
+        let row = row
+            .as_object()
+            .ok_or("schedule-decide/invalid-case-sensitive-root")?;
+        let root = text(
+            row.get("root"),
+            "schedule-decide/invalid-case-sensitive-root",
+        )?;
+        if flag(
+            row.get("observed"),
+            "schedule-decide/invalid-case-sensitive-root",
+        )? {
+            normalizer = normalizer.with_case_sensitive_root(&root);
+        }
+    }
+    Ok(normalizer)
 }
 
 fn read_aliases(value: Option<&Value>) -> Result<Normalizer, &'static str> {
@@ -222,9 +275,23 @@ fn keys(value: Option<&Value>, error: &'static str) -> Result<Vec<String>, &'sta
     }
 }
 
+/// own2 (Wave24Review): every declared write is checked here, against the
+/// alias table it will be resolved with, and a row whose claim cannot be made
+/// comparable is refused by name instead of being scheduled.
+///
+/// Three named reasons, one per finding:
+///
+/// * `schedule-decide/alias-cycle` — the table rewrites forever (`a -> b`,
+///   `b -> a`). Not a loop and not a silent stop at some depth.
+/// * `schedule-decide/invalid-write-path` — the path holds `..`, so it is not
+///   pre-resolved: `b/x` and `a/../b/x` are one file written two ways, and
+///   comparing them segment-wise made them two claims.
+/// * a **case** difference is not refused — it conflicts
+///   ([`PathKey::overlaps`]), because on macOS and Windows those are one file.
 fn read_ready(
     value: Option<&Value>,
     described: &BTreeSet<String>,
+    normalizer: &Normalizer,
 ) -> Result<Vec<ReservationRequest>, &'static str> {
     let items = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
@@ -264,12 +331,28 @@ fn read_ready(
             writer: ActorId(writer),
             reviewer: ActorId(reviewer),
             model: ModelId(text(row.get("model"), "schedule-decide/invalid-model")?),
-            writes: keys(row.get("writes"), "schedule-decide/invalid-write")?,
+            writes: checked_writes(row.get("writes"), normalizer)?,
             services: keys(row.get("services"), "schedule-decide/invalid-service")?,
             isolation: isolation(row.get("isolation"))?,
         });
     }
     Ok(out)
+}
+
+/// The row's declared writes, each one resolvable under the stated aliases.
+fn checked_writes(
+    value: Option<&Value>,
+    normalizer: &Normalizer,
+) -> Result<Vec<String>, &'static str> {
+    let writes = keys(value, "schedule-decide/invalid-write")?;
+    for write in &writes {
+        match normalizer.normalize(write) {
+            Ok(_) => {}
+            Err(AliasFault::Cycle) => return Err("schedule-decide/alias-cycle"),
+            Err(AliasFault::NotNormalised) => return Err("schedule-decide/invalid-write-path"),
+        }
+    }
+    Ok(writes)
 }
 
 // ----------------------------------------------------------------- rendering
@@ -307,10 +390,23 @@ fn role_name(role: Role) -> &'static str {
 fn reason_json(reason: &DeferReason, ready: &[ReservationRequest]) -> Value {
     let mut out = Map::new();
     let name = match reason {
-        DeferReason::ResourceHeld { key, holder_task } => {
+        DeferReason::ResourceHeld {
+            key,
+            holder_task,
+            only_under_fold,
+        } => {
             out.insert("key".to_string(), key_json(key));
             out.insert("holder".to_string(), json!(position_of(holder_task, ready)));
-            "resource_held"
+            // own3: the over-refusal has its own name. Two spellings that are
+            // one file only under the case fold are deferred — the controller's
+            // rule — and the answer says that is why, so a user can tell it
+            // from a real overlap and can state an observed case-sensitive
+            // root if the fold is wrong here.
+            if *only_under_fold {
+                "resource_held_only_under_fold"
+            } else {
+                "resource_held"
+            }
         }
         DeferReason::IsolationNotProven { detail } => {
             out.insert("detail".to_string(), json!(detail));

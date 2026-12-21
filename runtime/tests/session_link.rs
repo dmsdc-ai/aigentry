@@ -44,7 +44,12 @@ fn owned(observations: Vec<Observation>) -> LinkRequest {
         asker: asker(),
         approved_host: HOST.to_string(),
         current: target(2),
-        ownership: Ownership::OwnedBy(asker()),
+        // link1: the evidence names the session it was observed for, and this
+        // fixture's evidence is about the session it asks about.
+        ownership: Ownership::OwnedBy {
+            attempt: asker(),
+            identity: target(2),
+        },
         observations,
     }
 }
@@ -263,10 +268,13 @@ fn c06_x_a_cancel_for_another_generation_is_refused_as_remote() {
 #[test]
 fn c06_x_another_tasks_intent_is_refused() {
     let request = LinkRequest {
-        ownership: Ownership::OwnedBy(AttemptRef {
-            task: "9999".to_string(),
-            attempt: "attempt-z".to_string(),
-        }),
+        ownership: Ownership::OwnedBy {
+            attempt: AttemptRef {
+                task: "9999".to_string(),
+                attempt: "attempt-z".to_string(),
+            },
+            identity: target(2),
+        },
         ..owned(vec![Observation::LinkOpened { target: target(2) }])
     };
     // The view is no longer an input to the decision: `decide_intent`
@@ -586,10 +594,13 @@ fn every_label_field_is_checked() {
         ),
         (
             LinkRequest {
-                ownership: Ownership::OwnedBy(AttemptRef {
-                    attempt: bad.clone(),
-                    ..asker()
-                }),
+                ownership: Ownership::OwnedBy {
+                    attempt: AttemptRef {
+                        attempt: bad.clone(),
+                        ..asker()
+                    },
+                    identity: target(2),
+                },
                 ..owned(vec![])
             },
             LabelField::Owner,
@@ -1453,4 +1464,73 @@ fn c6f_what_next_actions_withdrew_is_never_plannable() {
             view.next
         );
     }
+}
+
+/// The second reviewer's reachable attack, at the kernel level.
+///
+/// An attempt holds ownership evidence for session A — a completed create row
+/// for `sess-a` — and asks about session B. The wind-down boundary turned the
+/// caller's `link` array into an ownership value that said "mine" and named no
+/// session, so A's evidence answered for B. It is now refused by name, and
+/// nothing is released.
+#[test]
+fn c06_ownership_evidence_names_the_session_it_was_observed_for() {
+    let other = Target {
+        host: HOST.to_string(),
+        session_id: "sess-b".to_string(),
+        generation: 2,
+    };
+    let request = LinkRequest {
+        asker: asker(),
+        approved_host: HOST.to_string(),
+        current: other.clone(),
+        ownership: Ownership::OwnedBy {
+            attempt: asker(),
+            // Observed for sess-a, presented while asking about sess-b: the
+            // value the wind-down boundary produced had no identity at all,
+            // and this is the same input in the vocabulary that replaced it.
+            identity: target(2),
+        },
+        observations: vec![Observation::LinkOpened {
+            target: other.clone(),
+        }],
+    };
+    assert_eq!(
+        decide_intent(
+            &request,
+            &Intent::Close {
+                target: other.clone()
+            }
+        ),
+        Err(Refusal::OwnershipForAnotherSession)
+    );
+    let view = observe(&request).expect("well-formed");
+    assert!(
+        !view.next.contains(&NextAction::Cancel),
+        "nothing may be released on another session's evidence: {:?}",
+        view.next
+    );
+}
+
+/// Evidence that says "not this attempt's" refuses under its own name, and is
+/// not the same answer as nobody having said anything.
+#[test]
+fn c06_not_owned_and_unknown_are_two_refusals() {
+    let base = owned(vec![Observation::LinkOpened { target: target(2) }]);
+    let not_owned = LinkRequest {
+        ownership: Ownership::NotOwned,
+        ..base.clone()
+    };
+    assert_eq!(
+        decide_intent(&not_owned, &Intent::Close { target: target(2) }),
+        Err(Refusal::SessionNotOwned)
+    );
+    let unknown = LinkRequest {
+        ownership: Ownership::Unstated,
+        ..base
+    };
+    assert_eq!(
+        decide_intent(&unknown, &Intent::Close { target: target(2) }),
+        Err(Refusal::OwnershipUnstated)
+    );
 }

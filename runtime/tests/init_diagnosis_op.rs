@@ -17,7 +17,10 @@ fn sound() -> Value {
         "root_components": ["home"],
         "private_root": {
             "label": "home/.aigentry", "kind": "directory", "owner": "own",
-            "other_writable": false, "mode_0700": true
+            "other_writable": false, "mode_0700": true,
+            // The walk that saw this root saw a one-component path, which is
+            // what `root_components` above states.
+            "root_components_observed": 1
         },
         "same_target_as_checked": true
     })
@@ -90,6 +93,17 @@ fn f06_op_a_missing_fact_is_not_observed_never_a_convenient_default() {
     // its kind is unobserved and the diagnosis stops there.
     let mut payload = sound();
     payload.as_object_mut().unwrap().remove("private_root");
+    let answer = ok(payload);
+    assert_eq!(answer["diagnosis"], "undetermined");
+    // With no private root stated, the first thing nobody stated is how deep
+    // the observed root is, and the chain cannot be checked against it.
+    assert_eq!(answer["step"], "ancestor_chain");
+    assert_eq!(answer["missing_fact"], "root_components_observed");
+
+    // And with that one fact stated and nothing else, the root's own kind is
+    // still unobserved and the diagnosis stops there, exactly as before.
+    let mut payload = sound();
+    payload["private_root"] = json!({"label": "home/.aigentry", "root_components_observed": 1});
     let answer = ok(payload);
     assert_eq!(answer["diagnosis"], "undetermined");
     assert_eq!(answer["step"], "private_root");
@@ -220,6 +234,7 @@ fn f06_op_an_unstated_path_holds_and_a_stated_one_is_checked() {
     // Wave21's case through the boundary: one sound entry, two components.
     let mut payload = sound();
     payload["root_components"] = json!(["home", "home/work"]);
+    payload["private_root"]["root_components_observed"] = json!(2);
     let answer = ok(payload);
     assert_eq!(answer["diagnosis"], "blocked");
     assert_eq!(answer["step"], "component");
@@ -229,6 +244,7 @@ fn f06_op_an_unstated_path_holds_and_a_stated_one_is_checked() {
     // And every other way the chain can fail, each under its own name.
     let mut payload = sound();
     payload["root_components"] = json!(["home", "home/work"]);
+    payload["private_root"]["root_components_observed"] = json!(2);
     payload["ancestors"] = json!([ancestor(), ancestor()]);
     assert_eq!(ok(payload)["problem"], "chain_duplicated");
 
@@ -240,8 +256,73 @@ fn f06_op_an_unstated_path_holds_and_a_stated_one_is_checked() {
 
     let mut payload = sound();
     payload["root_components"] = json!(["home", "home/work"]);
+    payload["private_root"]["root_components_observed"] = json!(2);
     let mut second = ancestor();
     second["component"] = json!(1);
     payload["ancestors"] = json!([second, ancestor()]);
     assert_eq!(ok(payload)["problem"], "chain_out_of_order");
+}
+
+// --- Wave34 f6d: the component list is tied to the private root fact. ---
+
+/// A path of `depth` components, of which the chain covers `covered`, with the
+/// private root observed at `observed` components.
+fn stated(depth: usize, covered: usize, observed: Option<usize>) -> Value {
+    let components: Vec<Value> = (0..depth).map(|i| json!(format!("c{i}"))).collect();
+    let ancestors: Vec<Value> = (0..covered)
+        .map(|i| {
+            json!({"label": format!("c{i}"), "component": i, "kind": "directory",
+                   "owner": "own", "other_writable": false})
+        })
+        .collect();
+    let mut root = json!({
+        "label": "mine/.aigentry", "kind": "directory", "owner": "own",
+        "other_writable": false, "mode_0700": true
+    });
+    if let Some(n) = observed {
+        root["root_components_observed"] = json!(n);
+    }
+    json!({
+        "ancestors": ancestors,
+        "root_components": components,
+        "private_root": root,
+        "same_target_as_checked": true
+    })
+}
+
+/// Understating the path must not reach ready: the one-component list and the
+/// single ancestor agree with each other, and disagree with the private root
+/// the walk actually observed.
+#[test]
+fn f06_op_an_understated_path_cannot_be_ready() {
+    // Old code: ready, for a chain that is not this root's.
+    let answer = ok(stated(1, 1, Some(3)));
+    assert_eq!(answer["diagnosis"], "blocked", "{answer}");
+    assert_eq!(answer["step"], "ancestor_chain", "{answer}");
+    assert_eq!(answer["problem"], "root_components_disagree", "{answer}");
+    assert_eq!(answer["remedy"], "check_the_whole_chain", "{answer}");
+    assert_eq!(answer["ready"], false, "{answer}");
+
+    // Overstating it is the same disagreement, not a different one.
+    let answer = ok(stated(3, 3, Some(1)));
+    assert_eq!(answer["problem"], "root_components_disagree", "{answer}");
+
+    // Near miss: the list, the entries and the observation agree. Still ready.
+    let answer = ok(stated(3, 3, Some(3)));
+    assert_eq!(answer["diagnosis"], "ready", "{answer}");
+    assert_eq!(answer["ready"], true, "{answer}");
+}
+
+/// How many components the private root was observed with is a fact the
+/// adapter states, never one the kernel assumes from the list it was handed.
+#[test]
+fn f06_op_the_observed_component_count_is_required() {
+    let answer = ok(stated(1, 1, None));
+    assert_eq!(answer["diagnosis"], "undetermined", "{answer}");
+    assert_eq!(answer["step"], "ancestor_chain", "{answer}");
+    assert_eq!(
+        answer["missing_fact"], "root_components_observed",
+        "{answer}"
+    );
+    assert_eq!(answer["ready"], false, "{answer}");
 }

@@ -21,6 +21,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -28,6 +29,18 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(HERE, '..', '..');            // the product package root
+
+// lay1 section 3: the roots this fixture copies come from one source — the
+// installer's own `REQUIRED_PACKAGE_ROOTS` — instead of a literal list restated
+// in every suite. Under the re-homed entry (`bin/aigentry.js` + `lib/*.js`) a
+// copy without `lib/` cannot load at all, and a list restated here is a list
+// that has to be remembered. Only roots present in PKG are copied.
+const { REQUIRED_PACKAGE_ROOTS } =
+  await import(path.join(PKG, 'modules', 'installer', 'artifacts.mjs'));
+const SHIPPED_PARTS = [
+  ...REQUIRED_PACKAGE_ROOTS.filter((part) => fs.existsSync(path.join(PKG, part))),
+  'package.json',
+];
 const ENGINE_NAME = process.platform === 'win32' ? 'aigentry-runtime.exe' : 'aigentry-runtime';
 // The CLI has ONE fixed package-local engine path and no caller override; this
 // variable only says where the test *sources* a build to stage there.
@@ -44,7 +57,7 @@ test('the engine under test is named by an absolute path', () => {
 async function scratchPackage(t, { engine = 'real' } = {}) {
   const dir = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'aigentry-p3-'));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  for (const part of ['bin', 'shared', 'package.json']) {
+  for (const part of SHIPPED_PARTS) {
     await fsp.cp(path.join(PKG, part), path.join(dir, part), { recursive: true });
   }
   await fsp.cp(path.join(PKG, 'runtime', 'adapter'),

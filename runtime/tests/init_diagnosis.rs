@@ -25,6 +25,9 @@ fn private_root() -> PrivateRootFacts {
         owner: Owner::Own,
         other_writable: Bit::No,
         mode_0700: Bit::Yes,
+        // The walk that observed this root saw a two-component path, which is
+        // what `components()` states.
+        root_components_observed: Some(2),
     }
 }
 
@@ -69,6 +72,9 @@ fn f06_a_missing_private_root_is_not_a_problem_to_fix_first() {
         owner: Owner::NotObserved,
         other_writable: Bit::NotObserved,
         mode_0700: Bit::NotObserved,
+        // The path it would be created at was still observed, and is the one
+        // `components()` states.
+        root_components_observed: Some(2),
     };
     assert_eq!(diagnose(&facts), Diagnosis::Ready);
 }

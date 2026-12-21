@@ -105,6 +105,147 @@ fn err(payload: Value) -> &'static str {
     dispatch("schedule-decide", &payload).expect_err("refused")
 }
 
+/// Wave24Review (a): alias resolution applied the first match **once**, so a
+/// chain of declarations did not close. `a -> b` and `b -> c` with rows writing
+/// `a/f` and `b/f` is one file by the caller's own declaration, but the keys
+/// came out `[b,f]` and `[c,f]` and both rows were granted. own2 resolves to
+/// closure.
+#[test]
+fn c04_op_an_alias_chain_is_one_file() {
+    let chained = |writes_a: &str, writes_b: &str| {
+        let mut payload = sound();
+        payload["aliases"] = json!([{"alias": "a", "canon": "b"}, {"alias": "b", "canon": "c"}]);
+        payload["ready"] = json!([
+            row("t-1", "act-w", json!([writes_a])),
+            row("t-2", "act-w2", json!([writes_b]))
+        ]);
+        payload
+    };
+
+    // The reviewer's input: one file reached through two hops.
+    let answer = ok(chained("a/f", "b/f"));
+    assert_eq!(
+        answer["granted"].as_array().unwrap().len(),
+        1,
+        "two writers on one file, through the alias chain: {answer}"
+    );
+    assert_eq!(answer["deferred"].as_array().unwrap().len(), 1);
+
+    // The near miss: two different files under the same chain, still both
+    // schedulable. Closure must not make everything conflict.
+    let answer = ok(chained("a/f", "b/g"));
+    assert_eq!(
+        answer["granted"].as_array().unwrap().len(),
+        2,
+        "different files are still two claims: {answer}"
+    );
+    assert_eq!(answer["deferred"].as_array().unwrap().len(), 0);
+}
+
+/// An alias cycle is a **malformed declaration**: named, not a loop, and not a
+/// silent stop at whatever depth the old code happened to reach.
+#[test]
+fn c04_op_an_alias_cycle_is_a_named_refusal() {
+    let mut payload = sound();
+    payload["aliases"] = json!([{"alias": "a", "canon": "b"}, {"alias": "b", "canon": "a"}]);
+    payload["ready"] = json!([row("t-1", "act-w", json!(["a/f"]))]);
+    assert_eq!(err(payload), "schedule-decide/alias-cycle");
+
+    // A longer cycle is the same answer, not a deeper search.
+    let mut payload = sound();
+    payload["aliases"] = json!([
+        {"alias": "a", "canon": "b"},
+        {"alias": "b", "canon": "c"},
+        {"alias": "c", "canon": "a"}
+    ]);
+    payload["ready"] = json!([row("t-1", "act-w", json!(["a/f"]))]);
+    assert_eq!(err(payload), "schedule-decide/alias-cycle");
+
+    // The near miss: a three-hop chain that terminates is not a cycle.
+    let mut payload = sound();
+    payload["aliases"] = json!([
+        {"alias": "a", "canon": "b"},
+        {"alias": "b", "canon": "c"},
+        {"alias": "c", "canon": "d"}
+    ]);
+    payload["ready"] = json!([
+        row("t-1", "act-w", json!(["a/f"])),
+        row("t-2", "act-w2", json!(["x/g"]))
+    ]);
+    assert_eq!(ok(payload)["granted"].as_array().unwrap().len(), 2);
+}
+
+/// Wave24Review (b): `..` was kept as a segment, so `b/x` and `a/../b/x` — one
+/// file written two ways — compared as different keys and both were granted. A
+/// path holding `..` is not a normalised claim, so the row is refused by name
+/// rather than resolved here.
+#[test]
+fn c04_op_a_traversing_path_is_not_a_claim() {
+    let mut payload = sound();
+    payload["ready"] = json!([
+        row("t-1", "act-w", json!(["b/x"])),
+        row("t-2", "act-w2", json!(["a/../b/x"]))
+    ]);
+    assert_eq!(err(payload), "schedule-decide/invalid-write-path");
+
+    // Wherever it sits, and in a single-row request too.
+    for path in ["../b/x", "b/../x", "b/x/..", "a/b/../../c"] {
+        let mut payload = sound();
+        payload["ready"] = json!([row("t-1", "act-w", json!([path]))]);
+        assert_eq!(err(payload), "schedule-decide/invalid-write-path", "{path}");
+    }
+
+    // The near miss: `.` and empty segments were always droppable — they
+    // cannot name a different file — so these stay schedulable, and the two
+    // rows below are still two different files.
+    let mut payload = sound();
+    payload["ready"] = json!([
+        row("t-1", "act-w", json!(["./b/x"])),
+        row("t-2", "act-w2", json!(["b//y"]))
+    ]);
+    assert_eq!(ok(payload)["granted"].as_array().unwrap().len(), 2);
+    // And a name that merely *contains* two dots is an ordinary name.
+    let mut payload = sound();
+    payload["ready"] = json!([row("t-1", "act-w", json!(["b/..hidden/x"]))]);
+    assert_eq!(ok(payload)["granted"].as_array().unwrap().len(), 1);
+}
+
+/// Wave24Review (c): paths differing only in letter case are one file on macOS
+/// and on Windows, which are among the systems this product runs on, so they
+/// conflict. Said in the comparison rather than guessed per host: calling two
+/// files one defers a row that could have run; calling one file two lets both
+/// writers in, and only the second is a correctness failure.
+#[test]
+fn c04_op_paths_differing_only_in_case_conflict() {
+    let mut payload = sound();
+    payload["ready"] = json!([
+        row("t-1", "act-w", json!(["work/One.txt"])),
+        row("t-2", "act-w2", json!(["work/one.txt"]))
+    ]);
+    let answer = ok(payload);
+    assert_eq!(
+        answer["granted"].as_array().unwrap().len(),
+        1,
+        "same file under a case-insensitive filesystem: {answer}"
+    );
+
+    // A directory segment differing only in case is the same nesting.
+    let mut payload = sound();
+    payload["ready"] = json!([
+        row("t-1", "act-w", json!(["Work"])),
+        row("t-2", "act-w2", json!(["work/one.txt"]))
+    ]);
+    assert_eq!(ok(payload)["granted"].as_array().unwrap().len(), 1);
+
+    // The near miss: two names that differ by more than case are two files.
+    let mut payload = sound();
+    payload["ready"] = json!([
+        row("t-1", "act-w", json!(["work/One.txt"])),
+        row("t-2", "act-w2", json!(["work/one2.txt"]))
+    ]);
+    assert_eq!(ok(payload)["granted"].as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn c04_op_the_route_reaches_the_kernel_and_answers_its_own_names() {
     let answer = route("schedule-decide", &sound()).expect("routed");
@@ -367,4 +508,102 @@ fn c04_op_no_caller_string_is_echoed_back() {
     let held = answer["deferred"][0]["key"]["tag"].clone();
     assert_eq!(answer["granted"][0]["scope"][0]["tag"], held);
     assert_ne!(held, Value::Null);
+}
+
+// --- Wave36 own3: one fold for the alias prefix, the separators and the case.
+
+/// Two rows, one payload, with aliases and an optional platform fact.
+fn two(writes_a: &str, writes_b: &str, extra: Option<(&str, Value)>) -> Value {
+    let mut payload = sound();
+    payload["aliases"] = json!([{"alias": "a", "canon": "b"}]);
+    payload["ready"] = json!([
+        row("t-1", "act-w", json!([writes_a])),
+        row("t-2", "act-w2", json!([writes_b]))
+    ]);
+    if let Some((key, value)) = extra {
+        payload[key] = value;
+    }
+    payload
+}
+
+fn counts(answer: &Value) -> (usize, usize) {
+    (
+        answer["granted"].as_array().unwrap().len(),
+        answer["deferred"].as_array().unwrap().len(),
+    )
+}
+
+/// **The second reviewer's input.** The alias prefix was matched
+/// case-sensitively while `overlaps` folded case, so `A/f` matched no alias,
+/// kept the key `[A,f]`, and did not overlap `[b,f]`.
+#[test]
+fn c04_op_the_alias_prefix_is_matched_under_the_same_fold() {
+    let answer = ok(two("b/f", "A/f", None));
+    assert_eq!(
+        counts(&answer),
+        (1, 1),
+        "two writers on one file through the alias prefix: {answer}"
+    );
+    // The two keys are *identical* once the prefix is folded, so this is a
+    // real overlap and says so — the fold happened in the alias prefix, not in
+    // the comparison.
+    assert_eq!(answer["deferred"][0]["reason"], "resource_held", "{answer}");
+    assert_eq!(
+        answer["deferred"][0]["key"]["tag"], answer["granted"][0]["scope"][0]["tag"],
+        "one file, one key: {answer}"
+    );
+
+    // Near miss: a different file under the same alias, still schedulable.
+    assert_eq!(counts(&ok(two("b/f", "A/g", None))), (2, 0));
+}
+
+/// A stated Windows platform folds both separators, so the two spellings of
+/// one path are one key — and a traversing path is still refused.
+#[test]
+fn c04_op_separators_are_normalised_from_the_stated_platform() {
+    let win = || Some(("platform", json!("windows")));
+    let answer = ok(two("dir/f", "dir\\f", win()));
+    assert_eq!(counts(&answer), (1, 1), "{answer}");
+
+    // `a\..\b` is a traversing path on Windows too.
+    let mut payload = two("dir/f", "dir\\..\\dir\\f", win());
+    payload["aliases"] = json!([]);
+    assert_eq!(err(payload), "schedule-decide/invalid-write-path");
+
+    // Unstated folds as well: over-refusal is the safe direction, and it is
+    // named.
+    let answer = ok(two("dir/f", "dir\\f", None));
+    assert_eq!(counts(&answer), (1, 1), "{answer}");
+}
+
+/// An observed case-sensitive filesystem lifts the fold for that root, and
+/// only for it.
+#[test]
+fn c04_op_an_observed_case_sensitive_root_lifts_the_fold() {
+    let fact = || {
+        Some((
+            "case_sensitive_roots",
+            json!([{"root": "b", "observed": true}]),
+        ))
+    };
+    // Under the stated root the two spellings are two files.
+    assert_eq!(counts(&ok(two("b/f", "b/F", fact()))), (2, 0));
+    // Elsewhere the fold still holds.
+    let mut payload = two("other/f", "other/F", fact());
+    payload["aliases"] = json!([]);
+    let answer = ok(payload);
+    assert_eq!(counts(&answer), (1, 1));
+    // And *this* is the over-refusal the controller allowed: one file only
+    // because case was folded, named so a user can tell it from a real
+    // overlap.
+    assert_eq!(
+        answer["deferred"][0]["reason"], "resource_held_only_under_fold",
+        "{answer}"
+    );
+    // And an unknown observation folds.
+    let unknown = Some((
+        "case_sensitive_roots",
+        json!([{"root": "b", "observed": false}]),
+    ));
+    assert_eq!(counts(&ok(two("b/f", "b/F", unknown))), (1, 1));
 }

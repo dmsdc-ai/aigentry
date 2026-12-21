@@ -3,6 +3,16 @@
 //! Nothing here starts a process, opens a socket or touches a live session.
 //! Every case goes through `route`, which is the only way a user command
 //! reaches this op.
+//!
+//! **plat2 §1: the whole suite is Unix-only, stated at the top.** Every case
+//! here reaches `attempt_store::Journal`, which `lib.rs` declares under
+//! `#[cfg(unix)]`; ungated, a Windows job got a compile error for the binary —
+//! the suite neither passing nor failing and `cargo test` stopping — instead
+//! of an honest absence. The three sibling journal suites
+//! (`host_attempt.rs`, `journal_recovery.rs`, `restart_acceptance.rs`) already
+//! say it this way. Nothing is split out: a wind-down phase without its row is
+//! not this op, so there is no kernel-only remainder to keep running.
+#![cfg(unix)]
 
 mod support;
 
@@ -86,16 +96,20 @@ fn journal(root: &std::path::Path) -> aigentry_runtime::attempt_store::Journal {
     aigentry_runtime::attempt_store::Journal::open(root).expect("journal opens")
 }
 
-/// The stage of one verb's own row.
+/// The slot every row of this attempt's default target lives in (Wave26b F3).
+fn slot() -> String {
+    aigentry_runtime::session_wind_down_op::wind_down_slot("provider.invalid", "m-1", "sess-1", 7)
+}
+
+/// The stage of one verb's own row, for the default target.
 fn row(root: &std::path::Path, kind: &str) -> Stage {
-    journal(root).status(TASK, ATTEMPT, kind).expect("readable")
+    journal(root)
+        .status_slot(TASK, ATTEMPT, kind, &slot())
+        .expect("readable")
 }
 
 fn stop_row(root: &std::path::Path) -> aigentry_runtime::attempt_store::Stage {
-    aigentry_runtime::attempt_store::Journal::open(root)
-        .expect("journal opens")
-        .status(TASK, ATTEMPT, "stop")
-        .expect("readable")
+    row(root, "stop")
 }
 
 /// Another owner: this attempt holds no durable create receipt, so amendment
@@ -160,6 +174,316 @@ fn d04x_a_stop_whose_requery_shows_another_host_names_no_action() {
     );
 }
 
+// ===========================================================================
+// Wave26b Group 1 (c): the three rejections, each the reviewer's own input
+// ===========================================================================
+
+/// **F2 — a KNOWN not-sent must settle as not sent, never as Unresolved.**
+///
+/// The reviewer's input, verbatim: a stop reserved at generation 7; the adapter
+/// re-queries, sees another identity and performs **nothing**; phase 2 states
+/// `observed: "identity_differs"`. Before this cut that wrote the *same* record
+/// as the no-observation case, so every later phase 1 `stop` for the attempt —
+/// including the correct one — was answered `confirm_only` forever, and the
+/// distinction survived only in a JSON string.
+#[test]
+fn f2_a_known_not_sent_does_not_block_the_correct_stop() {
+    let root = journal_root("f2-known-not-sent");
+    own_the_session(&root);
+
+    let mut payload = request(&root, "stop");
+    released(&mut payload);
+    payload["requery"] = matching_receipt();
+    let first = ask(&payload);
+    assert_eq!(first["phase"], "action", "{first}");
+
+    // The adapter re-queried, saw another identity, and sent nothing.
+    let mut settle = request(&root, "stop");
+    settle["settle"] = json!({
+        "binding": first["binding"],
+        "observed": "identity_differs"
+    });
+    let settled = ask(&settle);
+    assert_eq!(settled["phase"], "settled", "{settled}");
+    assert_eq!(settled["observed"], "not_performed_identity_differs");
+
+    // **The claim: nothing was sent, and the journal says so durably** — not
+    // "unknown", which is what `Unresolved` alone means.
+    assert_eq!(
+        settled["gate"], "not_sent",
+        "a known not-sent is its own answer, not the no-observation one"
+    );
+
+    // And **the correct stop is nameable**: the re-query saw another
+    // generation, so the session that is actually there is the next one, and a
+    // stop naming it is a different target with a row of its own. Before this
+    // cut the attempt was answered `confirm_only` for every later stop, that one
+    // included, because the row was keyed without the target at all.
+    // The attempt that **owns** the re-issued session is the one that created
+    // it — not this one, which created generation 7 and has the receipt to
+    // prove it. So the correct stop is named by that attempt, on its own row.
+    // (This attempt asking for generation 8 is refused `not_owned`, which is
+    // amendment 10 doing its job and is asserted below.)
+    let mut again = request(&root, "stop");
+    again["identity"]["attempt"] = json!("a-2");
+    again["identity"]["generation"] = json!(8);
+    released(&mut again);
+    again["requery"] = json!({ "host": "m-1", "session_id": "sess-1", "generation": 8 });
+    {
+        let journal = journal(&root);
+        journal.reserve("t-1", "a-2", "create").expect("reserved");
+        journal.complete("t-1", "a-2", "create").expect("completed");
+        journal
+            .write_receipt(
+                "t-1",
+                "a-2",
+                &aigentry_runtime::attempt_store::Receipt {
+                    host: "provider.invalid".to_string(),
+                    machine: "m-1".to_string(),
+                    session: "sess-1".to_string(),
+                    generation: 8,
+                },
+            )
+            .expect("receipt written");
+    }
+    let retry = ask(&again);
+    assert_eq!(
+        retry["phase"], "action",
+        "a stop that was never sent must leave the correct one nameable: {retry}"
+    );
+
+    // And this attempt cannot name it: it created generation 7, not 8.
+    let mut wrong = request(&root, "stop");
+    wrong["identity"]["generation"] = json!(8);
+    released(&mut wrong);
+    wrong["requery"] = json!({ "host": "m-1", "session_id": "sess-1", "generation": 8 });
+    let refused = ask(&wrong);
+    assert_eq!(refused["reason"], "not_owned", "{refused}");
+}
+
+/// **F3 — the stop row must be keyed to the target it stopped.**
+///
+/// The reviewer's input: `(t1,a1)` stops session A and settles it; the same
+/// attempt asks to stop session **B** with a valid receipt. Before this cut the
+/// row was keyed `(task, attempt, "stop")` with no target, so B was answered
+/// `already_completed` for a session nobody ever stopped — while amendment 9's
+/// digest already separated the two requests and nothing keyed by it was read.
+#[test]
+fn f3_a_completed_stop_of_one_session_does_not_answer_for_another() {
+    let root = journal_root("f3-row-key");
+    own_the_session(&root);
+
+    // Stop A, and settle it with the service's own answer.
+    let mut payload = request(&root, "stop");
+    released(&mut payload);
+    payload["requery"] = matching_receipt();
+    let first = ask(&payload);
+    assert_eq!(first["phase"], "action", "{first}");
+    let mut settle = request(&root, "stop");
+    settle["link"] = json!([
+        { "kind": "link_opened" },
+        { "kind": "stop_requested" },
+        { "kind": "stop_confirmed" }
+    ]);
+    settle["settle"] = json!({ "binding": first["binding"], "observed": "stopped" });
+    assert_eq!(ask(&settle)["phase"], "settled");
+
+    // Now the same attempt asks about **B**, with a receipt that matches B.
+    let mut other = request(&root, "stop");
+    other["identity"]["session_id"] = json!("sess-B");
+    released(&mut other);
+    other["requery"] = json!({ "host": "m-1", "session_id": "sess-B", "generation": 7 });
+    let answer = ask(&other);
+
+    assert_ne!(
+        answer["phase"], "already_completed",
+        "A's completed row must not answer for B: {answer}"
+    );
+}
+
+/// **The reachable ownership attack**, as the reviewer set it up: a completed
+/// create row for A, `verb: "stop"`, `identity.session_id: "B"`, a non-empty
+/// `link` and an honest `requery` that matches B.
+///
+/// The boundary must refuse **before the kernel is asked**, from the store's
+/// own create receipt, and name the field — never the value.
+#[test]
+fn the_receipt_refuses_a_stop_of_a_session_this_attempt_never_created() {
+    let root = journal_root("attack-own-other");
+    // The receipt this attempt really holds names A.
+    receipt_for(&root, "provider.invalid", "m-1", "sess-A", 7);
+
+    let mut payload = request(&root, "stop");
+    payload["identity"]["session_id"] = json!("sess-B");
+    payload["link"] = json!([{ "kind": "link_opened" }]);
+    payload["requery"] = json!({ "host": "m-1", "session_id": "sess-B", "generation": 7 });
+    let answer = ask(&payload);
+
+    assert_eq!(answer["phase"], "refused", "{answer}");
+    assert_eq!(answer["reason"], "not_owned");
+    assert_eq!(answer["evidence"]["rule"], "receipt_names_another_session");
+    assert!(answer.get("action").is_none(), "no action may be named");
+    // The field is named; neither identity is printed back as a value the
+    // caller could learn something from.
+    let printed = answer.to_string();
+    assert!(
+        !printed.contains("sess-A"),
+        "the refusal must not print the other identity: {printed}"
+    );
+}
+
+/// **The adapter's §3**: after a crash a fresh process has no stop binding in
+/// memory, so `confirm_stop`'s phase 1 must hand it the stop row's own digest.
+#[test]
+fn sessad1_confirm_stop_phase_one_names_the_stop_rows_binding() {
+    let root = journal_root("sessad1-confirm-binding");
+    lose_a_stop(&root);
+
+    // A fresh process: nothing is carried from the stop's phase 1 but the
+    // request itself.
+    let mut payload = request(&root, "confirm_stop");
+    payload["requery"] = matching_receipt();
+    let answer = ask(&payload);
+
+    assert_eq!(answer["phase"], "action", "{answer}");
+    let settles = &answer["settles"];
+    assert_eq!(settles["kind"], "stop", "{answer}");
+    let stop_binding = settles["binding"].as_str().expect("the stop row's binding");
+    assert_eq!(stop_binding.len(), 64, "64 lowercase hex characters");
+
+    // And it is the digest the stop row really carries: settling with it works.
+    let mut settle = request(&root, "confirm_stop");
+    settle["link"] = json!([
+        { "kind": "link_opened" },
+        { "kind": "stop_requested" },
+        { "kind": "stop_confirmed" }
+    ]);
+    settle["settle"] = json!({ "binding": answer["binding"], "observed": "stopped" });
+    assert_eq!(ask(&settle)["phase"], "settled");
+    assert_eq!(stop_row(&root), Stage::Completed);
+}
+
+// -------------------------------------------- Wave26b F4: the kind, both ends
+//
+// The reviewer's integration finding, pinned end to end: once c6g lands,
+// `confirmable()` can never satisfy `session_link.rs:994` unless the
+// observation readers carry `stop_requested`. **Both readers carry it in this
+// cut** — `session_wind_down_op::link_observations:325` and `lib.rs:465` — and
+// the case below walks the whole journey rather than asserting either reader
+// in isolation: a reader that parses a kind nobody acts on proves nothing.
+
+/// A stop whose answer is lost, confirmed afterwards, **completes its row**.
+/// This is the case that would have failed for every `confirm_stop` if only one
+/// of the two readers had been taught the kind.
+#[test]
+fn f4_a_stop_row_completes_after_c6g_end_to_end() {
+    let root = journal_root("f4-end-to-end");
+    // phase 1 stop, then a phase 2 with no observation: the answer was lost.
+    lose_a_stop(&root);
+    assert_eq!(stop_row(&root), Stage::Unresolved);
+
+    // phase 1 confirm_stop, then phase 2 with the service's own answer.
+    let binding = confirm_phase_one(&root);
+    let mut settle = request(&root, "confirm_stop");
+    settle["link"] = json!([
+        { "kind": "link_opened" },
+        { "kind": "stop_requested" },
+        { "kind": "stop_confirmed" }
+    ]);
+    settle["settle"] = json!({ "binding": binding, "observed": "stopped" });
+    let answer = ask(&settle);
+
+    assert_eq!(answer["phase"], "settled", "{answer}");
+    assert_eq!(
+        stop_row(&root),
+        Stage::Completed,
+        "the stop row completes, which is what F4 says c6g would otherwise block"
+    );
+    assert_eq!(row(&root, "confirm_stop"), Stage::Completed);
+}
+
+/// And the **other** reader, over the same kind, through the route it serves.
+///
+/// The second reader is `lib.rs`'s own, behind the `session-link` arm — not the
+/// plan op, as my first cut of this case assumed; that mistake cost one
+/// `invalid_request` and is why the case names the op it actually exercises.
+#[test]
+fn f4_the_link_routes_reader_also_takes_the_kind() {
+    let target = json!({ "host": "m-1", "session_id": "sess-1", "generation": 7 });
+    let payload = json!({
+        "asker": { "task": TASK, "attempt": ATTEMPT },
+        "approved_host": "m-1",
+        "current": target,
+        // link1: the evidence names the session it was observed for, and the
+        // reader requires it — `ownership_identity_is_required` otherwise.
+        "ownership": {
+            "kind": "owned_by",
+            "attempt": { "task": TASK, "attempt": ATTEMPT },
+            "identity": target
+        },
+        "observations": [
+            { "kind": "link_opened", "target": target },
+            { "kind": "stop_requested", "target": target }
+        ],
+        "intent": { "kind": "confirm_stop", "target": target }
+    });
+    let answer = aigentry_runtime::route("session-link", &payload).expect("the link route answers");
+    assert_eq!(
+        answer["stop_requested"], true,
+        "the link route's reader must take `stop_requested` too: {answer}"
+    );
+}
+
+/// **Wave28b F7, the reviewer's input run verbatim.** An honest adapter reports
+/// `observed: "stopped"` with `link: [{"kind":"stop_confirmed"}]` and **no**
+/// `stop_requested` — because the adapter never requested the stop; this engine
+/// did, in phase 1, and recorded it in a row of its own.
+///
+/// Run on joinlib18 + sessionops4 **before** any change, to answer the question
+/// as asked: it was **still Red** — `refused` / `stop_not_requested`, the stop
+/// row left `Unresolved`, a correct stop settling as a refusal
+/// (`joinlib19-logs/010-f7-red.log`). SessionOps4 did not close it; JoinLib17's
+/// fix was in `host.rs::stop`, the in-process path, and the split-phase op had
+/// no equivalent.
+#[test]
+fn f7_a_confirmation_from_an_adapter_that_did_not_itself_request_the_stop() {
+    let root = journal_root("f7-adapter-honest");
+    lose_a_stop(&root);
+    let binding = confirm_phase_one(&root);
+
+    let mut settle = request(&root, "confirm_stop");
+    // Exactly the reviewer's link array: the service's answer and nothing else.
+    settle["link"] = json!([{ "kind": "stop_confirmed" }]);
+    settle["settle"] = json!({ "binding": binding, "observed": "stopped" });
+    let answer = ask(&settle);
+
+    assert_eq!(answer["phase"], "settled", "{answer}");
+    assert_eq!(
+        stop_row(&root),
+        Stage::Completed,
+        "the engine reserved the stop, so it supplies that fact itself"
+    );
+}
+
+/// And the fact is the **journal's**, not the caller's: stating
+/// `stop_requested` with no row of this attempt's own earns nothing.
+#[test]
+fn f7_a_caller_stating_the_request_without_a_row_is_still_refused() {
+    let root = journal_root("f7-caller-claim");
+    own_the_session(&root);
+
+    // No phase 1 for this target, so no stop row — only the caller's word.
+    let mut payload = request(&root, "confirm_stop");
+    payload["link"] = json!([
+        { "kind": "link_opened" },
+        { "kind": "stop_requested" },
+        { "kind": "stop_confirmed" }
+    ]);
+    let answer = ask(&payload);
+    assert_eq!(answer["phase"], "refused", "{answer}");
+    assert_eq!(answer["reason"], "no_stop_to_confirm");
+}
+
 // ------------------------------------------------- ownership, from the receipt
 //
 // The three cases `out/host17-store-request.md` left waiting. Each needed a
@@ -205,7 +529,9 @@ fn a_receipt_for_another_session_owns_nothing() {
     let answer = ask(&payload);
     assert_eq!(answer["reason"], "not_owned", "{answer}");
     assert_eq!(answer["evidence"]["rule"], "receipt_names_another_session");
-    assert_eq!(answer["evidence"]["created"]["session"], "sess-other");
+    // The field is named; the value it holds is not printed back.
+    assert_eq!(answer["evidence"]["field"], "session");
+    assert!(!answer.to_string().contains("sess-other"));
     assert!(answer.get("action").is_none());
     assert_eq!(stop_row(&root), Stage::Absent);
 }
@@ -223,7 +549,8 @@ fn a_receipt_from_another_machine_owns_nothing() {
     let answer = ask(&payload);
     assert_eq!(answer["reason"], "not_owned", "{answer}");
     assert_eq!(answer["evidence"]["rule"], "receipt_names_another_machine");
-    assert_eq!(answer["evidence"]["created"]["machine"], "m-elsewhere");
+    assert_eq!(answer["evidence"]["field"], "machine");
+    assert!(!answer.to_string().contains("m-elsewhere"));
     assert_eq!(stop_row(&root), Stage::Absent);
 }
 
@@ -238,17 +565,29 @@ fn a_receipt_for_another_generation_owns_nothing() {
     payload["requery"] = matching_receipt();
     let answer = ask(&payload);
     assert_eq!(answer["reason"], "not_owned", "{answer}");
-    assert_eq!(answer["evidence"]["created"]["generation"], 6);
+    assert_eq!(answer["evidence"]["field"], "generation");
     assert_eq!(stop_row(&root), Stage::Absent);
 }
 
-/// A detach is **not** gated on the receipt: it closes this entry's own viewer
-/// and destroys nothing on the other side.
+/// **link1 narrows this, and the case records the narrowing rather than
+/// hiding it.** Until link1 a detach was not gated on the receipt at all: it
+/// closes this entry's own viewer and destroys nothing on the other side, and
+/// this boundary still exempts `Detach` from its own ownership gate
+/// (`ownership_gate`, first line). The *kernel* does not: `decide_intent`
+/// refuses `Ownership::NotOwned` before it looks at the intent
+/// (`session_link.rs:950`), so `Intent::Close` is refused too, and the
+/// boundary may not invent ownership to get past it.
+///
+/// **Open with the policy owner** (named in `JoinLib20.md`): whether `Close`
+/// should be reachable without a create receipt, so a viewer can let go of a
+/// session it never made. Nothing here is weakened in the meantime — the
+/// answer is a refusal either way, and this is which refusal.
 #[test]
-fn a_detach_needs_no_receipt() {
+fn a_detach_without_a_receipt_is_refused_by_the_kernel() {
     let root = journal_root("own-detach");
     let answer = ask(&request(&root, "detach"));
-    assert_eq!(answer["phase"], "action", "{answer}");
+    assert_eq!(answer["phase"], "refused", "{answer}");
+    assert_eq!(answer["reason"], "session_not_owned", "{answer}");
 }
 
 // ----------------------------------------------------------- the Condition
@@ -599,6 +938,10 @@ fn the_stops_binding_does_not_settle_a_confirmation() {
 #[test]
 fn detach_names_its_action_and_writes_its_own_row() {
     let root = journal_root("detach");
+    // link1: the kernel asks ownership of every intent, `Close` included, so
+    // the fixture now owns what it detaches from. What this case is about —
+    // the action named and the row written — is unchanged.
+    own_the_session(&root);
     let answer = ask(&request(&root, "detach"));
     // **Changed in JoinLib17.** This used to assert `unjournalled_action` and a
     // `waiting_for.journal_kind` — store10 had no `detach` kind, so the op said
@@ -641,7 +984,7 @@ fn release_of_an_owned_link_names_its_action_and_departs_under_a_promise() {
     let journal = journal(&root);
     assert_eq!(
         journal
-            .dispatch_slot(TASK, ATTEMPT, "release", "release")
+            .dispatch_slot(TASK, ATTEMPT, "release", &slot())
             .expect("readable"),
         aigentry_runtime::attempt_store::Dispatch::Sent
     );
@@ -726,7 +1069,7 @@ fn the_reservation_carries_the_binding_on_the_row() {
     let journal = Journal::open(&root).expect("journal opens");
     assert_eq!(
         journal
-            .binding(TASK, ATTEMPT, "stop", &bytes)
+            .binding_slot(TASK, ATTEMPT, "stop", &slot(), &bytes)
             .expect("readable"),
         Binding::Matches
     );
@@ -734,36 +1077,149 @@ fn the_reservation_carries_the_binding_on_the_row() {
     bytes[0] ^= 0xff;
     assert_eq!(
         journal
-            .binding(TASK, ATTEMPT, "stop", &bytes)
+            .binding_slot(TASK, ATTEMPT, "stop", &slot(), &bytes)
             .expect("readable"),
         Binding::Differs
     );
 }
 
-/// **c6g, measured as a Red on this join.** A settle that states only
-/// `stop_confirmed` — a confirmation with nothing saying a stop was ever asked
-/// for — is refused with the kernel's own `stop_not_requested`, and the row
-/// does not complete.
+/// **c6g, re-pointed by Wave28b F7.** The rule still holds — a confirmation
+/// must be about a stop that was actually asked for — but **this attempt's own
+/// journalled row is now the proof that it was**. So the case that used to pin
+/// it cannot exist any more: its fixture called `lose_a_stop`, which reserves a
+/// stop row, and under F7 the engine supplies `StopRequested` from exactly that
+/// row. Refusing there was the defect, not the rule.
 ///
-/// Before c6g this case *passed*: `a_confirmed_stop_completes_the_row` stated
-/// only `stop_confirmed` and settled, which is the confirmation standing in
-/// for the act it is supposed to be about. That test now states both, and this
-/// one pins the half it used to get away with.
+/// Where c6g still bites is where it should: a confirmation about a session
+/// **this attempt never asked to stop**. The row is keyed to the target
+/// (Wave26b F3), so a stop row for one session says nothing about another, and
+/// the refusal arrives in phase 1, before anything is named.
 #[test]
-fn c6g_a_confirmation_of_a_stop_nobody_asked_for_is_refused() {
+fn c6g_a_confirmation_about_a_session_this_attempt_never_stopped_is_refused() {
     let root = journal_root("confirm-unrequested");
+    // A stop asked for, and lost, about `sess-1`.
     lose_a_stop(&root);
 
-    let mut settle = request(&root, "confirm_stop");
-    settle["link"] = json!([{ "kind": "link_opened" }, { "kind": "stop_confirmed" }]);
-    settle["settle"] = json!({ "binding": confirm_phase_one(&root), "observed": "stopped" });
+    // Now a confirmation about a different session entirely.
+    let mut payload = request(&root, "confirm_stop");
+    payload["identity"]["session_id"] = json!("sess-B");
+    payload["link"] = json!([{ "kind": "link_opened" }, { "kind": "stop_confirmed" }]);
+    let answer = ask(&payload);
 
-    let answer = ask(&settle);
-    assert_eq!(answer["phase"], "refused");
-    assert_eq!(answer["reason"], "stop_not_requested");
+    assert_eq!(answer["phase"], "refused", "{answer}");
+    assert_eq!(answer["reason"], "no_stop_to_confirm");
     assert_eq!(
         stop_row(&root),
-        aigentry_runtime::attempt_store::Stage::Unresolved,
-        "and the row is left for a confirmation that can show the request"
+        Stage::Unresolved,
+        "and `sess-1`'s own row is untouched by a question about another session"
+    );
+}
+
+// ------------------------------------------------------- Wave30b (b)
+//
+// **The departure mark was written as `let _ =` at both phase-2 sites.** A
+// store that refuses the mark left the row settled anyway, and the journal
+// then answered about a departure that was never recorded. Both cases arrange
+// the failure out of real store state — nothing is faked and no double is
+// installed; the store itself is asked to refuse, and the op must refuse too.
+
+/// The write-ahead promise of this attempt's own stop row, for the default
+/// target. Removing it is how a partial copy or tampering reaches the store:
+/// `mark_dispatched_slot` answers `PromiseMissing`, while
+/// `record_unresolved_slot` is still happy to settle the row.
+fn promise_record(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(format!("{TASK}%{ATTEMPT}%stop%{}.writeahead", slot()))
+}
+
+fn departure(root: &std::path::Path) -> aigentry_runtime::attempt_store::Dispatch {
+    journal(root)
+        .dispatch_slot(TASK, ATTEMPT, "stop", &slot())
+        .expect("readable")
+}
+
+/// **Red 1 — the `stopped` arm (`session_wind_down_op.rs:992`).** The row was
+/// marked unresolved by a reconciler between the two phases, so the store
+/// refuses the departure mark (`AlreadyUnresolved`). The old code discarded
+/// that error and completed the row, and the journal then read **NotSent** for
+/// a stop the service itself confirmed — exactly what the comment above the
+/// mark says must never happen.
+#[test]
+fn wave30b_a_confirmed_stop_whose_departure_mark_fails_refuses_and_does_not_settle() {
+    let root = journal_root("w30b-mark-fails-stopped");
+    own_the_session(&root);
+    let mut payload = request(&root, "stop");
+    payload["requery"] = matching_receipt();
+    let named = ask(&payload);
+    assert_eq!(named["phase"], "action", "{named}");
+    let binding = named["binding"].as_str().expect("the binding is returned");
+
+    // A reconciler adjudicated the row as undeterminable. It is a label, not
+    // an exit — but the departure mark can no longer be written over it.
+    journal(&root)
+        .record_unresolved_slot(TASK, ATTEMPT, "stop", &slot())
+        .expect("the reconciler's label is recorded");
+
+    let mut settle = request(&root, "stop");
+    settle["link"] = json!([
+        { "kind": "link_opened" },
+        { "kind": "stop_requested" },
+        { "kind": "stop_confirmed" }
+    ]);
+    settle["settle"] = json!({ "binding": binding, "observed": "stopped" });
+    let answer = ask(&settle);
+
+    assert_eq!(
+        answer["phase"], "refused",
+        "a departure that could not be recorded must refuse, not settle: {answer}"
+    );
+    assert_eq!(answer["reason"], "departure_not_recorded", "{answer}");
+    // The invariant is a pair, and this is the half the store can keep: **no
+    // row reads `Completed` while its departure reads `NotSent`.** The row
+    // here still reads `NotSent`, because the store has no mark to show and
+    // will not invent one — but it is not completed, so nothing claims a
+    // confirmed stop that never left. Refusing is the only honest answer left
+    // once the mark is refused.
+    assert_ne!(
+        stop_row(&root),
+        Stage::Completed,
+        "a phase that refused completes nothing"
+    );
+    assert_eq!(
+        departure(&root),
+        aigentry_runtime::attempt_store::Dispatch::NotSent,
+        "and the unmarked row keeps saying so rather than being dressed up"
+    );
+}
+
+/// **Red 2 — the no-observation arm (`session_wind_down_op.rs:1037`).** Here
+/// the promise record is gone, so the mark answers `PromiseMissing` while the
+/// unresolved record still writes. The old code settled the row and answered
+/// `not_observed`; "we do not know" may not be recorded by a row whose
+/// departure mark failed.
+#[test]
+fn wave30b_a_lost_answer_whose_departure_mark_fails_refuses_and_does_not_settle() {
+    let root = journal_root("w30b-mark-fails-lost");
+    own_the_session(&root);
+    let mut payload = request(&root, "stop");
+    payload["requery"] = matching_receipt();
+    let named = ask(&payload);
+    assert_eq!(named["phase"], "action", "{named}");
+    let binding = named["binding"].as_str().expect("the binding is returned");
+
+    std::fs::remove_file(promise_record(&root)).expect("the promise record is removed");
+
+    let mut settle = request(&root, "stop");
+    settle["settle"] = json!({ "binding": binding });
+    let answer = ask(&settle);
+
+    assert_eq!(
+        answer["phase"], "refused",
+        "a lost answer may not be settled when its departure mark failed: {answer}"
+    );
+    assert_eq!(answer["reason"], "departure_not_recorded", "{answer}");
+    assert_ne!(
+        stop_row(&root),
+        Stage::Unresolved,
+        "nothing is settled by a phase that refused"
     );
 }

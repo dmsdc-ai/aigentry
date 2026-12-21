@@ -138,6 +138,33 @@ impl From<io::Error> for JournalError {
 /// different binding (store10).
 pub const BINDING_BYTES: usize = 32;
 
+/// Whether the identity a caller would act through is the identity recorded at
+/// creation (store13 c).
+///
+/// The comparison is performed **here**, not by the caller: the session
+/// adapter hands over the identity it is about to use and receives one of
+/// these three answers. It never reads the recorded values, so it cannot
+/// accidentally put them on the wire, and it cannot get the comparison subtly
+/// wrong in one of several call sites.
+///
+/// `Differs` names the **field** and never either value — not the recorded one
+/// and not the offered one — so a refusal can say "not performed: identity
+/// differs" and name what changed without disclosing a host, a machine or a
+/// session id (amendment 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    /// Every field of the offered identity is the recorded one.
+    Matches,
+    /// They disagree. The first differing field, in the receipt's own fixed
+    /// order: host, machine, session, generation.
+    Differs(&'static str),
+    /// There is no create receipt for this attempt. Its own answer, and never
+    /// read as agreement: nothing was recorded, so nothing is owned
+    /// (amendment 10). Damage is never reported here — an unreadable receipt
+    /// is `Corrupt`, as everywhere else.
+    Unbound,
+}
+
 /// Whether this row was taken for the binding the caller is holding (store10).
 ///
 /// The digest itself is opaque to this journal: the entry computes it over
@@ -581,6 +608,29 @@ fn receipt_body(r: &Receipt) -> Vec<u8> {
 
 /// The first field in which two receipts differ, by name only. Fixed order,
 /// so the answer does not depend on which write happened first.
+/// One entry name from the journal root, as text — or damage (store13 a).
+///
+/// Wave25Review Group 2 found `unsettled_slots` skipping a name it could not
+/// read (`let Some(name) = name.to_str() else { continue }`): a row called
+/// `t%a%deliver%sl\xffot.reserved` — a legal filename on ext4 that no caller
+/// of this journal can name, since `identifier()` admits only
+/// `[A-Za-z0-9._-]` — was never listed, never validated, and the delivery
+/// read settled. A list that silently omits an unreadable row is read as
+/// "nothing is open", which is the one thing that answer must never say.
+///
+/// So an unreadable name fails the whole answer. It is **not** dismissed as
+/// belonging to some other gate either: deciding that would mean matching a
+/// prefix against the very name this function has just said it cannot read.
+///
+/// Extracted as a function because the decision must be testable without a
+/// filesystem that accepts such a name — APFS, where this is built, rejects
+/// one with `EPERM`, so the integration case cannot always create it.
+fn readable_name(raw: &std::ffi::OsStr) -> Result<&str, JournalError> {
+    raw.to_str().ok_or(JournalError::Corrupt(
+        "a name in the journal root cannot be read",
+    ))
+}
+
 fn differing_field(existing: &Receipt, offered: &Receipt) -> Option<&'static str> {
     if existing.host != offered.host {
         return Some("host");
@@ -1065,6 +1115,30 @@ impl Journal {
         read_receipt(&self.receipt_path(task, attempt)?)
     }
 
+    /// Compare the identity a caller would act through with the one recorded
+    /// at creation (store13 c, amendment 7).
+    ///
+    /// This exists so the session adapter does not do the comparison itself.
+    /// It hands over what it is about to use and gets [`Identity`] back: the
+    /// recorded values never leave this journal, and `Differs` names the field
+    /// only. No receipt is [`Identity::Unbound`] — its own answer, never
+    /// agreement. An unreadable receipt is damage, as it is for
+    /// [`receipt`](Self::receipt).
+    pub fn identity(
+        &self,
+        task: &str,
+        attempt: &str,
+        offered: &Receipt,
+    ) -> Result<Identity, JournalError> {
+        match self.receipt(task, attempt)? {
+            None => Ok(Identity::Unbound),
+            Some(recorded) => match differing_field(&recorded, offered) {
+                None => Ok(Identity::Matches),
+                Some(field) => Ok(Identity::Differs(field)),
+            },
+        }
+    }
+
     /// Take this gate exactly as [`reserve`](Self::reserve) does, and promise
     /// that a departure will be recorded before the action is performed
     /// (store9, from `in/Host15.md`).
@@ -1310,8 +1384,8 @@ impl Journal {
         let prefix = format!("{task}{SEPARATOR}{attempt}{SEPARATOR}{gate}{SEPARATOR}");
         let mut slots: Vec<String> = Vec::new();
         for entry in fs::read_dir(&self.root)? {
-            let name = entry?.file_name();
-            let Some(name) = name.to_str() else { continue };
+            let raw = entry?.file_name();
+            let name = readable_name(&raw)?;
             let Some(rest) = name.strip_prefix(&prefix) else {
                 continue;
             };
@@ -1356,5 +1430,38 @@ impl Journal {
             return Ok(Stage::Pending);
         }
         Ok(Stage::Absent)
+    }
+}
+
+#[cfg(test)]
+mod store13_name_tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    /// The reviewer's exact input, decided without a filesystem.
+    #[test]
+    fn a_name_that_is_not_utf8_is_damage_not_a_skip() {
+        let raw = OsStr::from_bytes(b"t%a%deliver%sl\xffot.reserved");
+        assert_eq!(
+            readable_name(raw),
+            Err(JournalError::Corrupt(
+                "a name in the journal root cannot be read"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_name_unrelated_to_any_gate_is_damage_too_when_unreadable() {
+        // It cannot be ruled out as another gate's: that would mean reading it.
+        assert!(readable_name(OsStr::from_bytes(b"\xfe\xff")).is_err());
+    }
+
+    #[test]
+    fn a_readable_name_is_returned_unchanged() {
+        assert_eq!(
+            readable_name(OsStr::new("t%a%deliver%s1.reserved")),
+            Ok("t%a%deliver%s1.reserved")
+        );
     }
 }

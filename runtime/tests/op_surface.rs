@@ -53,6 +53,13 @@ const PINNED_OPS: &[&str] = &[
     // `session-check`, last before the unknown arm. Old expectation: the list
     // ended at `"session-check"` and there was no `downgrade-decide` op.
     "downgrade-decide",
+    // U2 (`../in/gapd1/U2-convert-progress.md`): the conversion progress
+    // record, added exactly as its request names it and in the position that
+    // request puts it — immediately after `downgrade-decide`. Old expectation:
+    // the list went straight on and `convert-progress` was no op at all. The
+    // arm is engine-only on purpose: **the op writes to disk**, so it is not on
+    // the generic CLI route's allow-list.
+    "convert-progress",
     // JoinLib15: Wave29's **eight** boundary ops, each added exactly as its
     // `<unit>-lib.patch` names it, in alphabetical order after
     // `downgrade-decide` and before the unknown arm. Old expectation: the list
@@ -70,6 +77,10 @@ const PINNED_OPS: &[&str] = &[
     "install-steps",
     "isolation",
     "project-plan",
+    // U13 proof-report: the first-use proof report, read-only and storing
+    // nothing of its own. **Not on the generic CLI route** — a name joins that
+    // list only on the engine reviewer's ACCEPT, and the product verb is held.
+    "proof-report",
     "setup-flow",
     "status-checks",
     // **JoinLib16 adds four arms**, and the surface each one gained is named
@@ -92,12 +103,10 @@ const PINNED_OPS: &[&str] = &[
     // JoinLib16 Part B: the wind-down slice (detach, release, stop,
     // confirm_stop). Also never on the generic route — amendment 12.
     "session-wind-down",
-    // SessionOps3: the delivery slice. `session-observe` is a **read** and
-    // takes no journal kind of its own, which is exactly why it still needs an
-    // arm and still must not be on the generic route — a read of somebody's
-    // session is not a generic CLI verb either (amendment 12).
-    "session-deliver",
-    "session-observe",
+    // **JoinLib20: `session-deliver` and `session-observe` are gone from this
+    // list, because they are gone from the route.** Not "not allow-listed" —
+    // not arms at all, until the slice is re-cut. The case that says so is
+    // `the_delivery_slice_is_not_reachable_under_either_of_its_names`.
 ];
 
 /// The arm count itself, pinned separately from the names. A second name added
@@ -105,6 +114,14 @@ const PINNED_OPS: &[&str] = &[
 /// count stayed put; pinning both says which of the two changed.
 /// JoinLib16: 25 → 30 — four arms in Part A, plus `session-wind-down` in B.
 /// JoinLib17: 30 → 32 — `session-deliver` and `session-observe`.
+/// JoinLib19: 32 → 34 — `convert-progress` (U2) and `proof-report` (U13).
+/// **Both requests independently asked for 31**, each counting one arm against
+/// joinlib16's 30; merged they are two arms on 32. Neither request is wrong and
+/// neither number could be taken literally, which is the same arithmetic the
+/// eight merged patches needed in JoinLib17.
+/// JoinLib20: 34 → 32 — **two arms removed**, `session-deliver` and
+/// `session-observe`, withdrawn until the deliver slice is re-cut. The only
+/// count in this file that goes down, and this is why.
 const PINNED_ARM_COUNT: usize = 32;
 
 fn lib_source() -> String {
@@ -244,6 +261,32 @@ fn every_pinned_op_is_answered_and_anything_else_is_unknown() {
             aigentry_runtime::route(stranger, &json!({})).err(),
             Some("unknown_op"),
             "{stranger:?} must not be routed"
+        );
+    }
+}
+
+/// **JoinLib20: the delivery slice leaves the reachable surface.**
+///
+/// Wave29b holds four findings against `session_deliver_op.rs` — F8 (a
+/// delivery into a session no receipt names), F9 (a row completed from a
+/// caller-stated field), F10 (no amendment-7 arm, so `identity_differs`
+/// records unresolved and then refuses every later attempt) and F11 — and
+/// Wave30b records that the module is byte-identical to joinlib17, so those
+/// findings rode along unchanged while the two arms stayed routed. Until the
+/// slice is re-cut, **neither name is reachable at all**: not on the generic
+/// route, not through an engine-only arm. `unknown_op` is the whole answer.
+///
+/// This is deliberately *not* in the stranger list above: those names were
+/// never arms. These two were, and this case is what says they stopped being
+/// arms by decision rather than by drift.
+#[test]
+fn the_delivery_slice_is_not_reachable_under_either_of_its_names() {
+    for withdrawn in ["session-deliver", "session-observe"] {
+        assert_eq!(
+            aigentry_runtime::route(withdrawn, &json!({})).err(),
+            Some("unknown_op"),
+            "{withdrawn:?} is withdrawn until the deliver slice is re-cut \
+             (Wave29b F8/F9/F10) and must answer unknown_op"
         );
     }
 }
@@ -416,7 +459,10 @@ fn the_session_link_route_returns_the_kernels_own_view() {
         asker: asker.clone(),
         approved_host: "host-a".to_string(),
         current: target.clone(),
-        ownership: Ownership::OwnedBy(asker),
+        ownership: Ownership::OwnedBy {
+            attempt: asker,
+            identity: target.clone(),
+        },
         observations: vec![Observation::LinkOpened {
             target: target.clone(),
         }],
@@ -429,7 +475,8 @@ fn the_session_link_route_returns_the_kernels_own_view() {
             "asker": { "task": "t-1", "attempt": "a-1" },
             "approved_host": "host-a",
             "current": { "host": "host-a", "session_id": "sess-1", "generation": 7 },
-            "ownership": { "kind": "owned_by", "attempt": { "task": "t-1", "attempt": "a-1" } },
+            "ownership": { "kind": "owned_by", "attempt": { "task": "t-1", "attempt": "a-1" },
+                           "identity": { "host": "host-a", "session_id": "sess-1", "generation": 7 } },
             "observations": [
                 { "kind": "link_opened",
                   "target": { "host": "host-a", "session_id": "sess-1", "generation": 7 } }
@@ -601,7 +648,8 @@ fn the_session_link_connection_names_are_pinned_for_every_variant() {
                 "approved_host": "host-a",
                 "current": link_target(),
                 "ownership": { "kind": "owned_by",
-                               "attempt": { "task": "t-1", "attempt": "a-1" } },
+                               "attempt": { "task": "t-1", "attempt": "a-1" },
+                               "identity": { "host": "host-a", "session_id": "sess-1", "generation": 7 } },
                 "observations": observations,
             }),
         )
@@ -619,15 +667,54 @@ fn link_target() -> serde_json::Value {
 
 // ------------------------------- the two ALLOWED_OPS sets, pinned together
 
-/// On the generic CLI route: the reviewer's verdict on the module is ACCEPT,
-/// or its fixed version is placed in this join.
+/// **Every name on the generic CLI route, and nothing else.**
+///
+/// Wave26b F1: this list used to hold only the reviewed *decision* ops, and the
+/// test below only ever asked `ROUTE_OPS ⊆ allowed`. The reviewer's input —
+/// add `'sync-decide'` to `ALLOWED_OPS` — left the suite green, with an op no
+/// verdict covers on the generic route: exactly the drift this file says it
+/// exists to stop. So the list is now the **whole** allow-list and the test
+/// asserts set **equality**, which is the only shape under which a name added
+/// on either side has to be added here too, in front of a reviewer.
+///
+/// The read-only queries come first; they predate the verdict rule and are not
+/// decision ops. Then the ops whose module the reviewer accepted.
 const ROUTE_OPS: &[&str] = &[
+    "ready",
+    "handoff-next",
+    "diagnose",
+    "context",
+    "audit",
+    "precheck",
+    "events-query",
+    "provider-result",
+    "session-check",
     "candidate-verdict",
     "isolation",
     // roots_op: ACCEPT.
     "root-resolve",
     // Only because f6c and f6op2 — the fixed cut — are placed in this join.
+    // f6d is placed in JoinLib18 and is ACCEPT.
     "init-diagnosis",
+    // **Wave26b Group 2: four of the five re-cut ops are ACCEPT and join the
+    // route here**, each on its own verdict and no other: a5op2
+    // (`project_plan_op.rs:141` + `project_plan.rs:357`), a7op2
+    // (`status_checks_op.rs:107-112`), f2op2 (`setup_flow.rs:820`), f3op3
+    // (`consent_plan_op.rs:115` + `consent_plan.rs:266`). The fifth, f4op2, is
+    // ACCEPT_WITH_FIXES and stays below until f4op3 lands.
+    "project-plan",
+    "status-checks",
+    "setup-flow",
+    "consent-plan",
+    // **JoinLib20: the fifth re-cut op joins, and only now.** Wave29b closes
+    // the `install-steps` finding in both halves — `read_steps:258-261` errors
+    // on an absent *and* an empty list, and `judge_run:673` refuses a
+    // zero-step run with `NoStepsStated` and `local_usable: false` — and
+    // Wave30b confirms plat2 carries that fix (`install_steps_op.rs:271-272`,
+    // `install_steps.rs:686`), adding only `Child::Terminated` to the kernel.
+    // plat2 is the cut that lands, so the name moves with it; nothing else
+    // joined the route in this cut.
+    "install-steps",
 ];
 
 /// Engine arm only, refused by the generic route: the reviewer's verdict is
@@ -638,27 +725,33 @@ const ENGINE_ONLY_OPS: &[&str] = &[
     // The two decision ops of this join whose verdict is FIX.
     "schedule-decide",
     "resume-decide",
-    // **The five re-cut ops.** a5op2, a7op2, f2op2, f4op2 and f3op3 are placed
-    // in JoinLib17, and placing a fix is not the same as having it accepted:
-    // each stays engine-arm only and refused by the generic route **until the
-    // second reviewer accepts it**. Their arms and names are unchanged, so each
-    // moves with one line once that verdict lands.
-    "consent-plan",
-    "install-steps",
-    "project-plan",
-    "setup-flow",
-    "status-checks",
+    // **One of the five re-cut ops is left.** JoinLib17 kept all five here,
+    // because placing a fix is not the same as having it accepted. Wave26b
+    // accepted four, and those four moved up to `ROUTE_OPS` — each on its own
+    // verdict. **f4op2 stays**: ACCEPT_WITH_FIXES, not yet. Its
+    // `touches_service` half is closed, but the same boundary still reads an
+    // absent `steps` as an empty list and answers a successful, locally usable
+    // install with no steps (`read_steps:253`, `judge_run:722-736`) — the
+    // defect f3op3 closed next door. **JoinLib20: it moved.** f4op3 is
+    // accepted and plat2 carries the fix, so `install-steps` is in `ROUTE_OPS`
+    // above and is no longer engine-only.
+    // **JoinLib19: two accepted gap units, engine arms only.** `convert-progress`
+    // (U2) writes records to disk, so it is off the route by the same rule that
+    // keeps `backup-state` off it, not merely pending a verdict.
+    // `proof-report` (U13) is read-only and off it for the other reason: a name
+    // joins `ALLOWED_OPS` only on the engine reviewer's ACCEPT of its module,
+    // and the product verb stays held. **Nothing new joined the route in this
+    // cut**, and this list is what says so in executable form.
+    "convert-progress",
+    "proof-report",
     // Amendment 12: no session op on the generic route, whatever its verdict.
     "session-plan",
     // JoinLib16 Part B: the wind-down slice (detach, release, stop,
     // confirm_stop). Also never on the generic route — amendment 12.
     "session-wind-down",
-    // SessionOps3: the delivery slice. `session-observe` is a **read** and
-    // takes no journal kind of its own, which is exactly why it still needs an
-    // arm and still must not be on the generic route — a read of somebody's
-    // session is not a generic CLI verb either (amendment 12).
-    "session-deliver",
-    "session-observe",
+    // **JoinLib20: the delivery slice is not here either.** An engine-only op
+    // is still an op; these two are not reachable at all, which is a stronger
+    // statement and belongs in its own case rather than in this list.
 ];
 
 /// **The ALLOWED_OPS rule for this join, both sets in one test.**
@@ -672,6 +765,8 @@ fn the_two_allowed_ops_sets_are_exactly_as_the_review_decided() {
     let allowed = allowed_op_names();
     let arms = ops_in_route();
 
+    // ---- (1) every reviewed name is on the route, and has an arm to be
+    // routed to.
     for op in ROUTE_OPS {
         assert!(
             allowed.iter().any(|a| a == op),
@@ -683,6 +778,27 @@ fn the_two_allowed_ops_sets_are_exactly_as_the_review_decided() {
         );
     }
 
+    // ---- (2) **and nothing else is.** Wave26b F1: this direction was missing,
+    // so a name added to `ALLOWED_OPS` reached the generic route with no
+    // verdict behind it and this suite stayed green. Measured with
+    // `'sync-decide'` added to the allow-list: 13 passed, 0 failed.
+    for op in &allowed {
+        assert!(
+            ROUTE_OPS.contains(&op.as_str()),
+            "{op} is on the generic route and is not in ROUTE_OPS: either the \
+             reviewer accepted it and this list is stale, or it reached the \
+             route without a verdict. Allow-list: {allowed:?}"
+        );
+        // ---- (3) and every allow-listed name must *be* an op. A name with no
+        // arm is a CLI verb the engine answers `unknown_op` for: the route
+        // would accept it and then fail, which is worse than refusing it.
+        assert!(
+            arms.iter().any(|a| a == op),
+            "{op} is allow-listed with no route arm behind it"
+        );
+    }
+
+    // ---- (4) the two sets are disjoint and the engine-only names are real.
     for op in ENGINE_ONLY_OPS {
         assert!(
             arms.iter().any(|a| a == op),
@@ -715,7 +831,8 @@ fn every_rendered_link_plan_says_whether_anything_is_coming() {
             "asker": { "task": "t-1", "attempt": "a-1" },
             "approved_host": "host-a",
             "current": { "host": "host-a", "session_id": "sess-1", "generation": 7 },
-            "ownership": { "kind": "owned_by", "attempt": { "task": "t-1", "attempt": "a-1" } },
+            "ownership": { "kind": "owned_by", "attempt": { "task": "t-1", "attempt": "a-1" },
+                           "identity": { "host": "host-a", "session_id": "sess-1", "generation": 7 } },
             "observations": [
                 { "kind": "link_opened",
                   "target": { "host": "host-a", "session_id": "sess-1", "generation": 7 } }
@@ -784,7 +901,8 @@ fn every_kernel_intent_is_readable_through_the_plan_op_with_its_settlement() {
                 "approved_host": "host-a",
                 "current": target(),
                 "ownership": { "kind": "owned_by",
-                               "attempt": { "task": "t-1", "attempt": "a-1" } },
+                               "attempt": { "task": "t-1", "attempt": "a-1" },
+                               "identity": { "host": "host-a", "session_id": "sess-1", "generation": 7 } },
                 "observations": observations,
                 "intent": intent
             }),

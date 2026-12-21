@@ -16,6 +16,29 @@
 //! Everything fails closed: an unknown scope, a revoked or stale consent, or
 //! enforcement that is not externally verified for the *same* scope is a
 //! denial, never a default allow.
+//!
+//! # What bounds `wind_down_firsts`
+//!
+//! One entry per `(scope, session)` ever declared for wind-down, and **no
+//! eviction**: write-once has to outlive a withdrawal, so the record cannot be
+//! removed when the declaration is, and nothing here can tell a session that
+//! has ended from one that merely has no current declaration — a session that
+//! ended is exactly the case a re-issued name must still be caught against.
+//!
+//! So the only bound this module owns is the one above: the number of distinct
+//! pairs an engine is *given*. An entry is a `SessionRef` and two small fields;
+//! a withdrawal and a re-declaration of the same pair add nothing, and a
+//! re-declaration with a witness strengthens the existing entry rather than
+//! adding one (pol12). What it is **not** bounded by is time: this module
+//! holds no clock for the map, and the engine's own lifetime — how long a
+//! `PolicyEngine` lives, and whether a new one starts empty — is decided by
+//! the entry that constructs it, not here. Stating a lifetime would be
+//! inventing one this module does not own.
+//!
+//! If a bound is wanted, it belongs to whoever owns that lifetime, and it has
+//! to say what happens to a pair it drops: dropping one re-opens the
+//! write-once answer for that session, which is the defect
+//! `declare_wind_down` exists to prevent.
 
 #![allow(dead_code)]
 
@@ -1438,11 +1461,36 @@ impl PolicyEngine {
             // against `wind_downs` would restate leg 1 at whatever this moment
             // happens to look like, and so would re-reading the scope after the
             // record had been emptied.
-            let first = *firsts.entry(session.clone()).or_insert(DeclaredSession {
+            let slot = firsts.entry(session.clone()).or_insert(DeclaredSession {
                 armed_at_declaration,
                 witness,
             });
-            entry.entry(session).or_insert(first);
+            // pol12. Write-once is about the *pair*, and about never weakening
+            // what was recorded — not about refusing to learn the witness.
+            //
+            // `None -> Some` re-points nothing: it names the creation the
+            // declared session already was, and it strictly strengthens the
+            // gate, because a witnessed record is compared against the stop's
+            // own witness while an unwitnessed one is allowed on enforceable
+            // evidence alone. Applying write-once to the field left the record
+            // at `witness: None` forever, so `WindDownNotTheSameSession` could
+            // never fire for that session and a re-issued session wearing its
+            // name was stopped (Wave26bReview, Group 2, pol11).
+            //
+            // Once only, and in one direction: a witnessed record is never
+            // weakened back to `None`, never replaced by a different witness,
+            // and `armed_at_declaration` is untouched — the first declaration
+            // still decides leg 1.
+            if slot.witness.is_none() {
+                if let Some(learned) = witness {
+                    slot.witness = Some(learned);
+                }
+            }
+            let first = *slot;
+            // The live record is always the first record, witness included —
+            // `or_insert` would have left an earlier unwitnessed copy standing
+            // here even after the first record was strengthened above.
+            entry.insert(session, first);
         }
     }
 
@@ -3467,6 +3515,82 @@ mod tests {
     /// The one session `scope()` created, with the witness it was born with.
     fn declared_sessions() -> BTreeMap<SessionRef, CreationWitness> {
         [(session(), witness())].into_iter().collect()
+    }
+
+    /// **pol12 (Wave26bReview, Group 2).** Write-once was applied to the
+    /// witness *field* as well as the pair, so a session first declared
+    /// unwitnessed could never learn its witness.
+    ///
+    /// Input: `declare_wind_down({S})`, then
+    /// `declare_wind_down_witnessed({S: W})`, then a stop. The second
+    /// declaration re-points nothing — it names the creation S already was —
+    /// and it strictly strengthens the gate. Leaving the record at
+    /// `witness: None` allows the stop on enforceable evidence alone and means
+    /// `WindDownNotTheSameSession` can never fire for S, so a re-issued
+    /// session wearing S's name is stopped.
+    #[test]
+    fn pol12_an_unwitnessed_declaration_may_learn_its_witness_once() {
+        let mut engine = armed_ready();
+        // First: the port did not carry a witness.
+        engine.declare_wind_down(scope(), [session()].into_iter().collect());
+        // Then the creation's own witness arrives.
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+
+        // A stop of a *re-issued* session wearing S's name must now be caught.
+        assert_eq!(
+            engine.evaluate(&wind_down_with(
+                WindDown::owned_and_reachable_at(other_witness()),
+                "c1"
+            )),
+            Decision::Deny(Denial::WindDownNotTheSameSession),
+            "the learned witness must be compared"
+        );
+        // A stop that states no witness at all is refused too, rather than
+        // riding on enforceable evidence.
+        assert_eq!(
+            engine.evaluate(&wind_down_with(
+                WindDown {
+                    owns_session: Fact::ObservedTrue,
+                    session_reachable: Fact::ObservedTrue,
+                    creation_witness: None,
+                },
+                "c2"
+            )),
+            Decision::Deny(Denial::WindDownUnwitnessed)
+        );
+        // And the real session still stops.
+        assert!(matches!(
+            engine.evaluate(&wind_down("c3")),
+            Decision::Allow(_) | Decision::AwaitingApproval { .. }
+        ));
+    }
+
+    /// A witnessed record is never weakened, replaced or re-pointed: a later
+    /// unwitnessed declaration leaves it alone, and so does a declaration
+    /// naming a different creation.
+    #[test]
+    fn pol12_a_witnessed_declaration_is_never_weakened_or_re_pointed() {
+        let mut engine = armed_ready();
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+        // Weaker: no witness at all.
+        engine.declare_wind_down(scope(), [session()].into_iter().collect());
+        // Different: another creation's witness, under the same name.
+        engine.declare_wind_down_witnessed(
+            scope(),
+            [(session(), other_witness())].into_iter().collect(),
+        );
+        assert_eq!(
+            engine.evaluate(&wind_down_with(
+                WindDown::owned_and_reachable_at(other_witness()),
+                "c1"
+            )),
+            Decision::Deny(Denial::WindDownNotTheSameSession),
+            "a witnessed record must not be re-pointed"
+        );
+        assert!(matches!(
+            engine.evaluate(&wind_down("c2")),
+            Decision::Allow(_) | Decision::AwaitingApproval { .. }
+        ));
     }
 
     fn wind_down_ready() -> PolicyEngine {

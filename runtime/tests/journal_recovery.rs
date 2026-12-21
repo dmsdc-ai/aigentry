@@ -17,7 +17,9 @@ use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use aigentry_runtime::attempt_store::{Binding, Dispatch, Journal, JournalError, Receipt, Stage};
+use aigentry_runtime::attempt_store::{
+    Binding, Dispatch, Identity, Journal, JournalError, Receipt, Stage,
+};
 
 const TASK: &str = "1384";
 const ATTEMPT: &str = "attempt-a";
@@ -2579,4 +2581,281 @@ fn store12_every_generation_of_journal_reads_back_byte_for_byte() {
         .collect();
     after.sort();
     assert_eq!(before, after, "reading a journal changed its bytes");
+}
+
+// ── store13 (a): a name the store cannot read is damage ──────────────────
+//
+// Wave25Review Group 2 on store10: `unsettled_slots` skipped a filename that
+// is not UTF-8 (`let Some(name) = name.to_str() else { continue }`), so a row
+// named `t%a%deliver%sl\xffot.reserved` — legal on ext4 and nameable by no
+// caller — was never listed and the delivery read settled. The whole answer
+// must fail instead: a list that silently omits an unreadable row is read as
+// "nothing is open", which is the one thing this answer must never say.
+
+/// Put a file into the root whose name is not valid UTF-8.
+///
+/// `false` when the filesystem refuses the name. APFS, where this is built,
+/// rejects a non-UTF-8 filename with `EPERM`; ext4, where the reviewer's input
+/// came from, accepts it. The decision itself is therefore also tested
+/// directly, without a filesystem, by the unit cases beside `readable_name`
+/// in `src/attempt_store.rs` — those never skip.
+fn plant_unreadable_name(base: &Path, bytes: &[u8]) -> bool {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let name = OsStr::from_bytes(bytes);
+    fs::write(base.join(name), b"aigentry-journal-v1 reserved\n").is_ok()
+}
+
+#[test]
+fn store13_a_an_unreadable_name_fails_the_whole_slot_answer() {
+    let base = root("store13-unreadable-name");
+    let journal = Journal::open(&base).expect("open");
+    journal
+        .reserve_slot("t", "a", "deliver", "s1", None)
+        .expect("one real open delivery");
+    assert_eq!(
+        journal.unsettled_slots("t", "a", "deliver"),
+        Ok(vec!["s1".to_string()]),
+        "the readable row is listed while the root is clean"
+    );
+
+    // The reviewer's exact input.
+    if !plant_unreadable_name(&base, b"t%a%deliver%sl\xffot.reserved") {
+        // This filesystem will not hold the name; the decision is pinned by
+        // the unit cases next to `readable_name` instead. Still assert that
+        // the clean answer above was not a fluke.
+        assert_eq!(
+            journal.unsettled_slots("t", "a", "deliver"),
+            Ok(vec!["s1".to_string()])
+        );
+        return;
+    }
+
+    assert_eq!(
+        journal.unsettled_slots("t", "a", "deliver"),
+        Err(JournalError::Corrupt(
+            "a name in the journal root cannot be read"
+        )),
+        "an unreadable name was skipped and the answer was given anyway"
+    );
+}
+
+#[test]
+fn store13_a_an_unreadable_name_fails_even_when_it_cannot_be_this_gate() {
+    // The name is unreadable, so nothing about it can be matched — including
+    // whether it belongs to this gate at all. Deciding it is irrelevant would
+    // mean reading a name the store just said it cannot read.
+    let base = root("store13-unreadable-foreign");
+    let journal = Journal::open(&base).expect("open");
+    journal
+        .reserve_slot("t", "a", "deliver", "s1", None)
+        .expect("r");
+    if !plant_unreadable_name(&base, b"\xfe\xff") {
+        return;
+    }
+    assert_eq!(
+        journal.unsettled_slots("t", "a", "deliver"),
+        Err(JournalError::Corrupt(
+            "a name in the journal root cannot be read"
+        ))
+    );
+}
+
+// ── store13 (b): an unbound row is legitimate and satisfies nothing ───────
+//
+// Wave25Review Group 2: plain `reserve()` runs `reserve_bound_in(r, None)` and
+// `orphaned()` does not flag the result, so an unbound row is a legitimate
+// row — not damage. What must hold is the other half: no caller, with any
+// digest, can get a binding check on it to say yes.
+
+#[test]
+fn store13_b_an_unbound_row_is_legitimate_and_not_damage() {
+    let base = root("store13-unbound-ok");
+    let journal = Journal::open(&base).expect("open");
+    journal.reserve("t", "a", "submit").expect("plain reserve");
+    assert_eq!(
+        journal.status("t", "a", "submit"),
+        Ok(Stage::Pending),
+        "an unbound row is a started row, not damage"
+    );
+    journal
+        .complete("t", "a", "submit")
+        .expect("and it settles");
+    assert_eq!(journal.status("t", "a", "submit"), Ok(Stage::Completed));
+    assert!(
+        !base.join("t%a%submit.binding").exists(),
+        "and no binding was invented for it"
+    );
+}
+
+#[test]
+fn store13_b_an_unbound_row_satisfies_no_binding_check_from_any_caller() {
+    let base = root("store13-unbound-never-matches");
+    let journal = Journal::open(&base).expect("open");
+    journal
+        .reserve("t", "a", "submit")
+        .expect("gate key, unbound");
+    journal
+        .reserve_slot("t", "a", "deliver", "s1", None)
+        .expect("slot key, unbound");
+
+    // Every digest a caller could hold: all zeroes, all ones, the digest a
+    // bound row elsewhere in this journal really carries, and a few others.
+    let bound = [5u8; 32];
+    journal
+        .reserve_bound("t", "a", "stop", &bound)
+        .expect("a genuinely bound row, for contrast");
+    for probe in [[0u8; 32], [0xffu8; 32], bound, [1u8; 32], [0xa5u8; 32]] {
+        assert_eq!(
+            journal.binding("t", "a", "submit", &probe),
+            Ok(Binding::Unbound),
+            "an unbound gate row answered something other than Unbound"
+        );
+        assert_eq!(
+            journal.binding_slot("t", "a", "deliver", "s1", &probe),
+            Ok(Binding::Unbound),
+            "an unbound slot row answered something other than Unbound"
+        );
+        assert_ne!(
+            journal.binding("t", "a", "submit", &probe),
+            Ok(Binding::Matches)
+        );
+    }
+    // And the bound row still answers for its own digest and no other.
+    assert_eq!(
+        journal.binding("t", "a", "stop", &bound),
+        Ok(Binding::Matches)
+    );
+    assert_eq!(
+        journal.binding("t", "a", "stop", &[6u8; 32]),
+        Ok(Binding::Differs)
+    );
+}
+
+// ── store13 (c): the comparison, performed by the store ───────────────────
+//
+// My own session-adapter note (out/session-adapter-note.md, Store35) asked for
+// this and host17 asks for it too: the session adapter must not compare the
+// identity itself. It hands over the identity it would act through and gets
+// one of three answers. The differing field is named; neither value is.
+
+/// The identity recorded at creation in these cases.
+fn recorded() -> Receipt {
+    Receipt {
+        host: "host-1".into(),
+        machine: "machine-1".into(),
+        session: "sess-1".into(),
+        generation: 7,
+    }
+}
+
+#[test]
+fn store13_c_the_store_compares_the_identity_and_names_only_the_field() {
+    let base = root("store13-identity");
+    let journal = Journal::open(&base).expect("open");
+
+    // No receipt yet: unbound, which is its own answer and not a difference.
+    assert_eq!(
+        journal.identity("t", "a", &recorded()),
+        Ok(Identity::Unbound),
+        "with no receipt the answer must be Unbound, never Matches or Differs"
+    );
+
+    journal
+        .write_receipt("t", "a", &recorded())
+        .expect("receipt");
+    assert_eq!(
+        journal.identity("t", "a", &recorded()),
+        Ok(Identity::Matches)
+    );
+
+    // One field at a time, each named, in the receipt's own fixed order.
+    for (field, altered) in [
+        (
+            "host",
+            Receipt {
+                host: "host-2".into(),
+                ..recorded()
+            },
+        ),
+        (
+            "machine",
+            Receipt {
+                machine: "machine-2".into(),
+                ..recorded()
+            },
+        ),
+        (
+            "session",
+            Receipt {
+                session: "sess-2".into(),
+                ..recorded()
+            },
+        ),
+        (
+            "generation",
+            Receipt {
+                generation: 8,
+                ..recorded()
+            },
+        ),
+    ] {
+        assert_eq!(
+            journal.identity("t", "a", &altered),
+            Ok(Identity::Differs(field)),
+            "the wrong field was named for a changed {field}"
+        );
+    }
+}
+
+#[test]
+fn store13_c_the_answer_carries_neither_value() {
+    // The point of the field-by-name rule: a 503 body can say "not performed:
+    // identity differs" without putting a host or a session id on the wire.
+    let base = root("store13-identity-no-values");
+    let journal = Journal::open(&base).expect("open");
+    journal
+        .write_receipt("t", "a", &recorded())
+        .expect("receipt");
+    let offered = Receipt {
+        host: "SECRET-HOST".into(),
+        machine: "SECRET-MACHINE".into(),
+        session: "SECRET-SESSION".into(),
+        generation: 999,
+    };
+    let answer = journal.identity("t", "a", &offered);
+    let rendered = format!("{answer:?}");
+    for secret in [
+        "SECRET-HOST",
+        "SECRET-MACHINE",
+        "SECRET-SESSION",
+        "999",
+        "host-1",
+        "sess-1",
+    ] {
+        assert!(
+            !rendered.contains(secret),
+            "the answer {rendered} carries the value {secret}"
+        );
+    }
+    assert_eq!(answer, Ok(Identity::Differs("host")));
+}
+
+#[test]
+fn store13_c_damage_is_damage_and_never_unbound() {
+    let base = root("store13-identity-damage");
+    let journal = Journal::open(&base).expect("open");
+    journal
+        .write_receipt("t", "a", &recorded())
+        .expect("receipt");
+    fs::write(
+        base.join("t%a.receipt"),
+        b"aigentry-journal-v1 create-receipt\nhost=",
+    )
+    .expect("truncate the receipt");
+    assert_eq!(
+        journal.identity("t", "a", &recorded()),
+        Err(JournalError::Corrupt("create receipt is unreadable")),
+        "a damaged receipt was reported as no receipt"
+    );
 }

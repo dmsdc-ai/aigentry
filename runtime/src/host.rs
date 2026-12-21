@@ -1453,6 +1453,12 @@ fn link_refusal_code(refusal: crate::session_link::Refusal) -> &'static str {
         // `StopNotConfirmed` — that is "the service has not answered", this is
         // "nobody asked".
         R::StopNotRequested => "stop_not_requested",
+        // link1: the kernel now refuses ownership it was not shown. Three
+        // distinct names for three distinct facts — "looked, no row",
+        // "a receipt about another session", and `ownership_unstated` above
+        // for "could not look".
+        R::SessionNotOwned => "session_not_owned",
+        R::OwnershipForAnotherSession => "ownership_for_another_session",
     }
 }
 
@@ -2264,6 +2270,33 @@ impl<B: SessionBackend> SessionHost<B> {
         }
     }
 
+    /// The ownership evidence this entry can prove: its own create receipt
+    /// (store12), compared field by field against the session as addressed.
+    ///
+    /// **link1.** The evidence is `SessionClient::observed_ownership` — "does
+    /// this client hold **its own creation receipt** for this exact target,
+    /// id and generation, with the wind-down gate otherwise open" — which is
+    /// already the three-way answer the kernel wants and is the same
+    /// observation pol6 is handed. `None` is "nothing was looked at", which
+    /// stays `Unstated`; `Some(false)` is a look that found no receipt, which
+    /// is `NotOwned`. Neither is the caller's `link` array, and that is the
+    /// whole of the fix: this site used to say `OwnedBy` for any entry that
+    /// had merely *observed* a link.
+    fn link_ownership(
+        &self,
+        asker: &crate::session_link::AttemptRef,
+    ) -> crate::session_link::Ownership {
+        use crate::session_link::Ownership;
+        match self.client.observed_ownership(&self.own_target()) {
+            Some(true) => Ownership::OwnedBy {
+                attempt: asker.clone(),
+                identity: self.link_target(),
+            },
+            Some(false) => Ownership::NotOwned,
+            None => Ownership::Unstated,
+        }
+    }
+
     /// The request the kernel judges: who is asking, the approved host, the
     /// session as addressed, ownership as *this entry* states it, and every
     /// observation it actually made.
@@ -2276,14 +2309,12 @@ impl<B: SessionBackend> SessionHost<B> {
             asker: asker.clone(),
             approved_host: self.allowance.machine.clone(),
             current: self.link_target(),
-            // Stated from the creation receipt, which is the same evidence the
-            // wind-down's ownership leg rests on. Unstated when the entry never
-            // created it — the kernel holds on that, and holding is correct.
-            ownership: if self.link_seen.is_empty() {
-                crate::session_link::Ownership::Unstated
-            } else {
-                crate::session_link::Ownership::OwnedBy(asker)
-            },
+            // **link1: stated from the creation receipt, and now really so.**
+            // The comment said receipt and the code read `link_seen`, which is
+            // the defect the unit names: an entry that had merely *observed* a
+            // link claimed to own it. Unstated when the journal cannot be
+            // read — the kernel holds on that, and holding is correct.
+            ownership: self.link_ownership(&asker),
             observations: self.link_seen.clone(),
         }
     }

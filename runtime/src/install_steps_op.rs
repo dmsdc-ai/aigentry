@@ -133,6 +133,17 @@ fn child(value: Option<&Value>) -> Result<Child, &'static str> {
             _ => Err("install-steps/invalid-child"),
         },
         Some(Value::Object(obj)) => {
+            // **plat2.** Ended by somebody else, stated as its own fact. It is
+            // read before the status because no status clears it: on Windows
+            // `TerminateProcess` sets whatever code the killer passed, zero
+            // included, so an exit code cannot carry this and a platform
+            // without signals has no other way to say it. Absent is the
+            // ordinary case; anything but a boolean is a refusal.
+            match obj.get("terminated") {
+                None | Some(Value::Bool(false)) => {}
+                Some(Value::Bool(true)) => return Ok(Child::Terminated),
+                Some(_) => return Err("install-steps/invalid-child"),
+            }
             if let Some(status) = obj.get("exited") {
                 let status = status
                     .as_i64()
@@ -249,9 +260,16 @@ fn touches_service(value: Option<&Value>) -> Result<TouchesService, &'static str
     }
 }
 
+/// The steps of this run. **Required, and non-empty.**
+///
+/// Absent, null and `[]` are all "this run names no steps", which is not a
+/// successful install of nothing — it is a question nobody asked properly. The
+/// kernel refuses a zero-step run too (`RunRefusal::NoStepsStated`), so the
+/// answer does not depend on which door the caller came through.
 fn read_steps(value: Option<&Value>) -> Result<Vec<StepFacts>, &'static str> {
     match value {
-        None | Some(Value::Null) => Ok(Vec::new()),
+        None | Some(Value::Null) => Err("install-steps/steps-are-required"),
+        Some(Value::Array(rows)) if rows.is_empty() => Err("install-steps/steps-are-required"),
         Some(Value::Array(rows)) => {
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
@@ -296,6 +314,7 @@ fn failure_name(reason: FailureReason) -> &'static str {
         FailureReason::ToolMissing => "tool_missing",
         FailureReason::ChildExitedNonZero => "child_exited_non_zero",
         FailureReason::ChildSignalled => "child_signalled",
+        FailureReason::ChildTerminated => "child_terminated",
         FailureReason::TimedOut => "timed_out",
         FailureReason::ArtefactMissing => "artefact_missing",
         FailureReason::ResultNotObserved => "result_not_observed",
@@ -413,6 +432,7 @@ fn run_refusal_name(refusal: RunRefusal) -> &'static str {
     match refusal {
         RunRefusal::ConcurrentSameVersionInstall => "concurrent_same_version_install",
         RunRefusal::ConcurrencyNotObserved => "concurrency_not_observed",
+        RunRefusal::NoStepsStated => "no_steps_stated",
     }
 }
 

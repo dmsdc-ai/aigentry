@@ -12,7 +12,7 @@
 use aigentry_runtime::ownership::{
     ActorCapability, ActorId, ArtifactDigest, Attempt, Capacity, DeferReason, DeliveryError,
     IsolationProof, ModelId, Normalizer, OwnershipError, Reservation, ReservationRequest,
-    ReservationState, Role, Scheduler, TargetTag,
+    ReservationState, ResourceKey, Role, Scheduler, TargetTag,
 };
 
 const WRITER_A: &str = "actor-writer-a";
@@ -1047,7 +1047,12 @@ fn b1_a_stood_down_reservation_that_is_not_re_admitted_may_not_start() {
         Err(OwnershipError::NotReadmitted { holder_task, key }) => {
             assert_eq!(holder_task, &r2.task_id, "the refusal names the holder");
             assert!(
-                key.conflicts_with(&r1.scope[0]),
+                // own3: the fold lives on the Normalizer now, and these two
+                // keys are the same resource with no fold at all.
+                matches!(
+                    (key, &r1.scope[0]),
+                    (ResourceKey::Write(a), ResourceKey::Write(b)) if a.overlaps_exactly(b)
+                ),
                 "it names the overlapping key, not some other one: {key:?}"
             );
         }

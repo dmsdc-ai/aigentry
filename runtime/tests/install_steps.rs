@@ -656,3 +656,31 @@ fn the_label_alphabet_is_closed() {
     }
     assert!(is_label(&"x".repeat(64)));
 }
+
+/// **plat2.** A child ended by another process fails whatever the platform
+/// reported as its exit code, and a present artefact does not rescue it: the
+/// artefact may be the stale one the killed child was halfway through.
+#[test]
+fn plat2_a_terminated_child_fails_even_with_its_artefact_in_place() {
+    let facts = StepFacts {
+        child: Child::Terminated,
+        artefact: Artefact::Present,
+        ..step("copy-runtime", Necessity::Required)
+    };
+    match judge_step(&facts).outcome {
+        StepOutcome::Failed { reason, recovery } => {
+            assert_eq!(reason, FailureReason::ChildTerminated);
+            assert_eq!(recovery.action, RetryAction::RerunStep);
+            assert_eq!(recovery.step, "copy-runtime");
+        }
+        other => panic!("a terminated child was judged {other:?}"),
+    }
+
+    let verdict = judge_run(&run(vec![StepFacts {
+        child: Child::Terminated,
+        artefact: Artefact::Present,
+        ..step("copy-runtime", Necessity::Required)
+    }]));
+    assert_eq!(verdict.exit, Exit::Failed);
+    assert!(!verdict.success_line);
+}

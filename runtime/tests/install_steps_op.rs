@@ -314,3 +314,172 @@ fn f04_op_a_non_label_id_is_refused_without_being_echoed() {
     let rendered = answer.to_string();
     assert!(!rendered.contains("passwd"), "{rendered}");
 }
+
+/// **Wave26bReview (f4op2, the field next door).** `read_steps` read an absent
+/// `steps` as an empty list and the kernel answered `Exit::Ok`,
+/// `success_line: true`, `local_usable: true` — a successful, locally usable
+/// install that installed nothing.
+#[test]
+fn f04_op_a_run_with_no_steps_is_never_a_successful_install() {
+    // The reviewer's input, exactly.
+    assert_eq!(
+        err(json!({"concurrent": "none_in_progress"})),
+        "install-steps/steps-are-required"
+    );
+    // An empty list is the same claim written out.
+    assert_eq!(
+        err(json!({"concurrent": "none_in_progress", "steps": []})),
+        "install-steps/steps-are-required"
+    );
+    // Null is not an empty list either.
+    assert_eq!(
+        err(json!({"concurrent": "none_in_progress", "steps": null})),
+        "install-steps/steps-are-required"
+    );
+    // Near miss: one real step still answers, and still succeeds.
+    let answer = ok(done());
+    assert_eq!(answer["exit"], "ok");
+    assert_eq!(answer["success_line"], true);
+}
+
+/// And the kernel cannot be asked for success with no steps even by a caller
+/// that does not go through the boundary.
+#[test]
+fn f04_a_zero_step_run_is_refused_by_the_kernel_itself() {
+    use aigentry_runtime::install_steps::{judge_run, Concurrent, Exit, Installed, RunFacts};
+    let verdict = judge_run(&RunFacts {
+        installed: Installed::Version("1.2.0".to_string()),
+        concurrent: Concurrent::NoneInProgress,
+        steps: Vec::new(),
+    });
+    assert_eq!(verdict.exit, Exit::Refused);
+    assert!(!verdict.success_line);
+    assert!(!verdict.local_usable);
+}
+
+/// **The field audit, asserted rather than only read.** Every field of this
+/// boundary, dropped one at a time from a run that otherwise succeeds. An
+/// absent field may never be read as *more* reassuring than the same field
+/// stated as unknown: absent and null must reach the kernel as one fact. Which
+/// of those unknowns may still stand under a success line is reasoned field by
+/// field in the MANIFEST; the two that may not are asserted below.
+#[test]
+fn f04_op_an_absent_field_says_no_more_than_a_stated_unknown() {
+    let step_fields = [
+        "id",
+        "necessity",
+        "fingerprint",
+        "prior",
+        "child",
+        "artefact",
+        "touches_service",
+        "service",
+        "agreement",
+    ];
+    for field in ["installed", "concurrent", "steps"] {
+        let mut absent = done();
+        absent.as_object_mut().unwrap().remove(field);
+        let mut null = done();
+        null[field] = json!(null);
+        assert_eq!(
+            dispatch("install-steps", &absent),
+            dispatch("install-steps", &null),
+            "{field}: absent and null are not the same fact"
+        );
+    }
+    for field in step_fields {
+        let mut absent = done();
+        absent["steps"][0].as_object_mut().unwrap().remove(field);
+        let mut null = done();
+        null["steps"][0][field] = json!(null);
+        assert_eq!(
+            dispatch("install-steps", &absent),
+            dispatch("install-steps", &null),
+            "step.{field}: absent and null are not the same fact"
+        );
+    }
+
+    // No step list at all is the reviewer's input: refused, not a finished
+    // install, whether it is absent, null or empty.
+    for steps in [None, Some(json!(null)), Some(json!([]))] {
+        let mut payload = done();
+        match steps {
+            None => {
+                payload.as_object_mut().unwrap().remove("steps");
+            }
+            Some(v) => payload["steps"] = v,
+        }
+        assert!(
+            dispatch("install-steps", &payload).is_err(),
+            "a run with no steps stated was answered"
+        );
+    }
+
+    // A running service with neither owner nor health stated.
+    let mut payload = done();
+    payload["steps"][0]["touches_service"] = json!(true);
+    payload["steps"][0]["service"] = json!({"name": "svc-a"});
+    let answer = ok(payload);
+    assert_ne!(answer["success_line"], true, "{answer}");
+}
+
+/// An unobserved `installed` forgoes the skip rather than granting it: a step
+/// that would be "skipped, unchanged" is reported as planned instead.
+#[test]
+fn f04_op_an_unobserved_installed_earns_no_skip() {
+    let mut payload = done();
+    payload["steps"][0]["fingerprint"] = json!("unchanged");
+    payload["steps"][0]["prior"] = json!("confirmed");
+
+    let with_version = ok(payload.clone());
+    assert_eq!(with_version["steps"][0]["outcome"], "skipped_unchanged");
+
+    payload.as_object_mut().unwrap().remove("installed");
+    let without = ok(payload);
+    assert_eq!(
+        without["steps"][0]["outcome"], "planned",
+        "an unread installed state must not earn a skip: {without}"
+    );
+}
+
+/// **plat2, `plat1-portability.tsv` row `install_steps.rs:101`.** `Signalled`
+/// is the only way this vocabulary hears that a child was *ended by somebody
+/// else*, and it is a POSIX fact: Windows has no signals, and
+/// `TerminateProcess` sets whatever exit code the killer passes — including
+/// zero. So a step whose child was killed, with a stale artefact still on
+/// disk, reads here as `{"exited": 0}` + `"artefact": "present"` and is
+/// **confirmed**. Termination is a fact of its own: the reporter states it, it
+/// is never inferred from the status, and no status makes it fine.
+#[test]
+fn plat2_op_a_terminated_child_is_never_confirmed_whatever_its_exit_code() {
+    for status in [0, 1] {
+        let mut payload = done();
+        payload["steps"][0]["child"] = json!({"exited": status, "terminated": true});
+        let answer = ok(payload);
+
+        assert_ne!(
+            answer["steps"][0]["outcome"], "confirmed",
+            "a child ended by another process was confirmed (exit {status}): {answer}"
+        );
+        assert_eq!(answer["steps"][0]["outcome"], "failed");
+        assert_eq!(answer["steps"][0]["reason"], "child_terminated");
+        assert_eq!(answer["success_line"], false);
+    }
+}
+
+/// The same fact read from the other side: `terminated: false` is the ordinary
+/// case and changes nothing, and a non-boolean is a named refusal rather than
+/// a reassuring default.
+#[test]
+fn plat2_op_an_unstated_termination_is_not_a_termination() {
+    let mut payload = done();
+    payload["steps"][0]["child"] = json!({"exited": 0, "terminated": false});
+    assert_eq!(ok(payload)["steps"][0]["outcome"], "confirmed");
+
+    let mut odd = done();
+    odd["steps"][0]["child"] = json!({"exited": 0, "terminated": "maybe"});
+    assert_eq!(
+        dispatch("install-steps", &odd),
+        Err("install-steps/invalid-child")
+    );
+}

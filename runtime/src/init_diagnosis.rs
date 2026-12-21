@@ -100,6 +100,17 @@ pub struct PrivateRootFacts {
     pub other_writable: Bit,
     /// Whether the mode is exactly 0700, as observed. Never relaxed here.
     pub mode_0700: Bit,
+    /// How many components the path this root was observed at has — stated by
+    /// whoever observed the root, not counted from
+    /// [`PathFacts::root_components`].
+    ///
+    /// This is what ties the list to the root. Without it, a caller that
+    /// states one component, one ancestor for it and a sound root is internally
+    /// consistent and reaches `Ready` for a chain that is not this root's: the
+    /// kernel parses no path and cannot see that the real path is deeper
+    /// (Wave24 review, the noted gap at `init_diagnosis.rs:491`). `None` is
+    /// nobody having stated it, and holds the diagnosis.
+    pub root_components_observed: Option<usize>,
 }
 
 /// The whole stated picture of one init path.
@@ -171,6 +182,11 @@ pub enum Problem {
     /// a caller that states a directory off the path has stated the wrong
     /// path, the wrong root, or both.
     ChainEntryUnknown,
+    /// The stated component list does not have as many components as the
+    /// private root was observed at. The list, its entries and the root are
+    /// then not about the same path, and no walk of them says anything about
+    /// the root that will be written.
+    RootComponentsDisagree,
     /// Every component is covered exactly once, but not in the path's own
     /// order. The walk reports "the first step that fails", which means
     /// nothing if the steps are not in order.
@@ -204,6 +220,9 @@ pub enum MissingFact {
     /// Nobody stated the root's path components, so there is nothing to check
     /// the chain against. Silence, not an empty path.
     RootComponents,
+    /// Nobody stated how many components the private root was observed at, so
+    /// the stated list cannot be checked against the root it describes.
+    RootComponentsObserved,
     Kind,
     Owner,
     OtherWritable,
@@ -374,6 +393,23 @@ fn judge_chain(facts: &PathFacts) -> Option<Diagnosis> {
         return Some(Diagnosis::Undetermined {
             step: chain,
             missing: MissingFact::RootComponents,
+        });
+    }
+    // The list is checked against the root it claims to describe before it is
+    // walked at all. Checked first because a list of the wrong path makes
+    // every answer below it an answer about something else, and because `Ready`
+    // must not be reachable by stating fewer components than were observed.
+    let Some(observed) = facts.private_root.root_components_observed else {
+        return Some(Diagnosis::Undetermined {
+            step: chain,
+            missing: MissingFact::RootComponentsObserved,
+        });
+    };
+    if observed != components.len() {
+        return Some(Diagnosis::Blocked {
+            step: chain,
+            problem: Problem::RootComponentsDisagree,
+            remedy: Remedy::CheckTheWholeChain,
         });
     }
     let blocked = |step: Step, problem: Problem| {

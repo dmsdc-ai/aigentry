@@ -51,65 +51,253 @@ pub enum ResourceKey {
     Service(String),
 }
 
-/// Caller-supplied alias table: `alias` prefix segments rewritten to `canon`.
-/// The caller proves the aliases; this module never inspects a real path.
+/// Which separators a stated platform spells a path with.
+///
+/// own3: the separator set is a *fact*, not an assumption. `NotObserved` folds
+/// both, because the controller's rule for this kernel is that two writers
+/// never reach one file on any platform, and folding a separator that is a
+/// legal filename character elsewhere can only make two paths compare as one —
+/// which defers a row rather than letting both writers in. The over-refusal is
+/// named in the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PathPlatform {
+    /// Nobody stated it. Both separators, and say so.
+    #[default]
+    NotObserved,
+    /// Observed POSIX: `/` only, and a backslash is an ordinary character.
+    Unix,
+    /// Observed Windows: `/` and `\` are both separators.
+    Windows,
+}
+
+impl PathPlatform {
+    fn is_separator(self, c: char) -> bool {
+        match self {
+            PathPlatform::Unix => c == '/',
+            PathPlatform::NotObserved | PathPlatform::Windows => c == '/' || c == '\\',
+        }
+    }
+}
+
+/// Whether two keys name one resource, and if so whether anything but a fold
+/// made them equal.
+///
+/// The distinction is the whole point of the controller's rule: refusing more
+/// than strictly necessary is allowed, but the answer has to say when that is
+/// what happened, so a user can tell a real overlap from "these two spellings
+/// might be one file here".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlap {
+    /// Two different resources.
+    No,
+    /// One resource however it is spelled.
+    Same,
+    /// One resource only because case was folded.
+    OnlyUnderFold,
+}
+
+/// Caller-supplied alias table: `alias` prefix segments rewritten to `canon`,
+/// plus the two path facts the fold rests on.
+///
+/// The caller proves the aliases and states the facts; this module never
+/// inspects a real path, stats anything, or asks the host what it is running
+/// on. Aliases are kept as the caller wrote them and split when they are used,
+/// so a platform stated after an alias still governs it.
 #[derive(Debug, Clone, Default)]
 pub struct Normalizer {
-    aliases: Vec<(Vec<String>, Vec<String>)>,
+    aliases: Vec<(String, String)>,
+    platform: PathPlatform,
+    /// Roots the caller says it **observed** to be case-sensitive, as raw
+    /// strings. Only an observation lifts the fold, and only under that root.
+    case_sensitive_roots: Vec<String>,
 }
 
 impl Normalizer {
     pub fn new() -> Self {
-        Normalizer {
-            aliases: Vec::new(),
-        }
+        Normalizer::default()
     }
 
     /// Declare that `alias` denotes the same pre-resolved location as `canon`.
     pub fn with_alias(mut self, alias: &str, canon: &str) -> Self {
-        self.aliases.push((split(alias), split(canon)));
+        self.aliases.push((alias.to_string(), canon.to_string()));
         self
     }
 
+    /// State the platform whose separators these paths are spelled with.
+    #[must_use]
+    pub fn with_platform(mut self, platform: PathPlatform) -> Self {
+        self.platform = platform;
+        self
+    }
+
+    /// State a root **observed** to live on a case-sensitive filesystem, which
+    /// lifts the case fold for that root and nothing else. An unstated or
+    /// unobserved root folds.
+    #[must_use]
+    pub fn with_case_sensitive_root(mut self, root: &str) -> Self {
+        self.case_sensitive_roots.push(root.to_string());
+        self
+    }
+
+    /// Whether this key sits under a root the caller observed to be
+    /// case-sensitive. Compared **folded**: a root stated as `B` is the same
+    /// root as `b` on the systems where the question even arises, and reading
+    /// the fact itself case-sensitively would be the same bug one level up.
+    fn case_sensitive(&self, key: &PathKey) -> bool {
+        self.case_sensitive_roots.iter().any(|root| {
+            let root = self.split(root);
+            !root.is_empty()
+                && key.0.len() >= root.len()
+                && key.0[..root.len()]
+                    .iter()
+                    .zip(root.iter())
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+    }
+
+    /// Whether two keys name one resource, under this normalizer's facts.
+    ///
+    /// Equal, or one a directory ancestor of the other (C04). The fold is
+    /// lifted only when **both** keys are under a root observed to be
+    /// case-sensitive: one key under such a root and one outside it is still
+    /// folded, because the two statements do not agree about the same place.
+    #[must_use]
+    pub fn overlap(&self, a: &PathKey, b: &PathKey) -> Overlap {
+        let n = a.0.len().min(b.0.len());
+        let exact = a.0[..n] == b.0[..n];
+        if exact {
+            return Overlap::Same;
+        }
+        if self.case_sensitive(a) && self.case_sensitive(b) {
+            return Overlap::No;
+        }
+        let folded = a.0[..n]
+            .iter()
+            .zip(b.0[..n].iter())
+            .all(|(x, y)| x.eq_ignore_ascii_case(y));
+        if folded {
+            Overlap::OnlyUnderFold
+        } else {
+            Overlap::No
+        }
+    }
+
+    /// Whether two resource keys contend, and whether only a fold made them so.
+    #[must_use]
+    pub fn conflict(&self, a: &ResourceKey, b: &ResourceKey) -> Overlap {
+        match (a, b) {
+            (ResourceKey::Write(x), ResourceKey::Write(y)) => self.overlap(x, y),
+            // A service name is a name, not a path: no separators, no fold.
+            (ResourceKey::Service(x), ResourceKey::Service(y)) if x == y => Overlap::Same,
+            _ => Overlap::No,
+        }
+    }
+
+    fn split(&self, raw: &str) -> Vec<String> {
+        raw.split(|c| self.platform.is_separator(c))
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    fn split_claim(&self, raw: &str) -> Result<Vec<String>, AliasFault> {
+        let segs = self.split(raw);
+        if segs.iter().any(|s| s == "..") {
+            return Err(AliasFault::NotNormalised);
+        }
+        Ok(segs)
+    }
+
     /// Normalize a pre-resolved raw path into comparable segments, applying
-    /// the first matching declared alias prefix. Deterministic, no I/O.
-    pub fn normalize(&self, raw: &str) -> PathKey {
-        let segs = split(raw);
-        for (alias, canon) in &self.aliases {
-            if !alias.is_empty() && segs.len() >= alias.len() && segs[..alias.len()] == alias[..] {
-                let mut out = canon.clone();
-                out.extend_from_slice(&segs[alias.len()..]);
-                return PathKey(out);
+    /// declared aliases **to closure**. Deterministic, no I/O.
+    ///
+    /// own2 (Wave24Review a): this applied the first matching alias once and
+    /// returned, so `a -> b` and `b -> c` left `a/f` at `[b,f]` while `b/f`
+    /// went to `[c,f]` — one file by the caller's own declaration, two keys,
+    /// and both rows scheduled. Rewriting is repeated until no alias matches,
+    /// which is what "denotes the same location" has to mean if it is to be
+    /// transitive.
+    ///
+    /// `Err` is a **malformed declaration**, never a loop and never a silent
+    /// stop at some arbitrary depth: see [`AliasFault`].
+    pub fn normalize(&self, raw: &str) -> Result<PathKey, AliasFault> {
+        let mut segs = self.split_claim(raw)?;
+        // One rewrite per alias at most. A chain of n declarations needs at
+        // most n steps, so anything beyond that is a cycle rather than a long
+        // chain, and is reported as one instead of being cut short.
+        let budget = self.aliases.len();
+        for _ in 0..=budget {
+            let mut rewritten = false;
+            for (alias, canon) in &self.aliases {
+                let alias = self.split(alias);
+                // own3 (Wave26bReview): the prefix was matched with `==` on
+                // segment slices while `overlaps` folded ASCII case, so `A/f`
+                // matched no alias, kept the key `[A,f]`, and did not overlap
+                // `[b,f]` — two writers on one file, by the caller's own
+                // declaration. The prefix is matched under the *same* fold the
+                // comparison uses: folded unless the claim sits under a root
+                // the caller observed to be case-sensitive.
+                let folded = !self.case_sensitive(&PathKey(segs.clone()));
+                let hit = !alias.is_empty()
+                    && segs.len() >= alias.len()
+                    && segs[..alias.len()]
+                        .iter()
+                        .zip(alias.iter())
+                        .all(|(have, want)| {
+                            if folded {
+                                have.eq_ignore_ascii_case(want)
+                            } else {
+                                have == want
+                            }
+                        });
+                if hit {
+                    let mut out = self.split(canon);
+                    out.extend_from_slice(&segs[alias.len()..]);
+                    segs = out;
+                    rewritten = true;
+                    break;
+                }
+            }
+            if !rewritten {
+                return Ok(PathKey(segs));
             }
         }
-        PathKey(segs)
+        Err(AliasFault::Cycle)
     }
+}
+
+/// Why a declared path could not be turned into a comparable key.
+///
+/// Both arms are the caller's declaration being wrong, which is a thing to say
+/// rather than to work around: guessing what a traversing path or a looping
+/// alias table meant is exactly how two writers end up on one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AliasFault {
+    /// The alias table rewrites forever: `a -> b` and `b -> a`, or longer.
+    Cycle,
+    /// The path holds a `..` segment, so it is not pre-resolved. Two spellings
+    /// of one file (`b/x` and `a/../b/x`) compare as different keys, so such a
+    /// path cannot be a claim at all.
+    NotNormalised,
 }
 
 impl PathKey {
     /// Same resource when equal or when one is a directory ancestor of the
-    /// other (C04: directory/child nesting is the same resource).
-    pub fn overlaps(&self, other: &PathKey) -> bool {
+    /// other (C04: directory/child nesting is the same resource), **with no
+    /// fold at all**.
+    ///
+    /// own3: the fold moved to [`Normalizer::overlap`], because it depends on
+    /// facts the caller states — which separators a path is spelled with, and
+    /// whether a root was observed to be case-sensitive — and because the
+    /// alias prefix has to be matched under the very same fold (it was not,
+    /// and `A/f` then kept a key that overlapped nothing: Wave26bReview).
+    /// This method is the exact question, kept for callers that have no facts
+    /// to apply and want nothing applied for them.
+    #[must_use]
+    pub fn overlaps_exactly(&self, other: &PathKey) -> bool {
         let n = self.0.len().min(other.0.len());
         self.0[..n] == other.0[..n]
     }
-}
-
-impl ResourceKey {
-    pub fn conflicts_with(&self, other: &ResourceKey) -> bool {
-        match (self, other) {
-            (ResourceKey::Write(a), ResourceKey::Write(b)) => a.overlaps(b),
-            (ResourceKey::Service(a), ResourceKey::Service(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-fn split(raw: &str) -> Vec<String> {
-    raw.split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .map(|s| s.to_string())
-        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -153,6 +341,11 @@ pub enum DeferReason {
     ResourceHeld {
         key: ResourceKey,
         holder_task: String,
+        /// own3: the two keys are one resource **only** because case was
+        /// folded. The controller's rule allows the over-refusal; this field
+        /// is how the answer names it, so a user can tell it from a real
+        /// overlap.
+        only_under_fold: bool,
     },
     /// Isolation enforcement not proven by the caller.
     IsolationNotProven { detail: &'static str },
@@ -314,11 +507,30 @@ impl Scheduler {
         &self.live
     }
 
+    /// The comparable key for one declared write.
+    ///
+    /// own2: a declaration this module cannot resolve — a `..` segment, or an
+    /// alias table that rewrites forever — keys as the **empty** path, which
+    /// `PathKey::overlaps` makes overlap every write. That is the conservative
+    /// reading and the only safe one here: a path whose meaning is unknown
+    /// cannot be shown to be a *different* file from anything, so it is never
+    /// placed alongside another writer. It is deliberately not silently
+    /// distinct, which is what made `b/x` and `a/../b/x` two claims.
+    ///
+    /// A JSON caller never reaches this: the boundary refuses the row by name
+    /// (`schedule-decide/invalid-write-path`, `schedule-decide/alias-cycle`)
+    /// before the scheduler is asked. This is the floor under in-crate callers.
+    fn key_of(&self, raw: &str) -> PathKey {
+        self.normalizer
+            .normalize(raw)
+            .unwrap_or(PathKey(Vec::new()))
+    }
+
     fn scope_of(&self, req: &ReservationRequest) -> Vec<ResourceKey> {
         let mut scope: Vec<ResourceKey> = req
             .writes
             .iter()
-            .map(|w| ResourceKey::Write(self.normalizer.normalize(w)))
+            .map(|w| ResourceKey::Write(self.key_of(w)))
             .collect();
         scope.extend(req.services.iter().cloned().map(ResourceKey::Service));
         scope.sort();
@@ -334,12 +546,18 @@ impl Scheduler {
 
     /// First already-owned key that collides with `scope`, scanning live
     /// reservations then the sorted scope — deterministic for a fixed input.
-    fn first_conflict(&self, scope: &[ResourceKey]) -> Option<(ResourceKey, String)> {
+    fn first_conflict(&self, scope: &[ResourceKey]) -> Option<(ResourceKey, String, bool)> {
         for held in self.active().filter(|r| self.holds_scope(r)) {
             for hk in &held.scope {
                 for want in scope {
-                    if hk.conflicts_with(want) {
-                        return Some((hk.clone(), held.task_id.clone()));
+                    match self.normalizer.conflict(hk, want) {
+                        Overlap::No => {}
+                        Overlap::Same => {
+                            return Some((hk.clone(), held.task_id.clone(), false));
+                        }
+                        Overlap::OnlyUnderFold => {
+                            return Some((hk.clone(), held.task_id.clone(), true));
+                        }
                     }
                 }
             }
@@ -433,7 +651,7 @@ impl Scheduler {
             }
             for theirs in &other.scope {
                 for mine in &r.scope {
-                    if theirs.conflicts_with(mine) {
+                    if self.normalizer.conflict(theirs, mine) != Overlap::No {
                         return Some((other.task_id.clone(), theirs.clone()));
                     }
                 }
@@ -487,7 +705,7 @@ impl Scheduler {
             }
             for theirs in &other.scope {
                 for mine in &r.scope {
-                    if theirs.conflicts_with(mine)
+                    if self.normalizer.conflict(theirs, mine) != Overlap::No
                         && winner.is_none_or(|(held, _)| other.id.0 < held.id.0)
                     {
                         winner = Some((other, theirs));
@@ -602,7 +820,13 @@ impl Scheduler {
             });
         }
         self.first_conflict(scope)
-            .map(|(key, holder_task)| DeferReason::ResourceHeld { key, holder_task })
+            .map(
+                |(key, holder_task, only_under_fold)| DeferReason::ResourceHeld {
+                    key,
+                    holder_task,
+                    only_under_fold,
+                },
+            )
     }
 
     /// Assign exclusive, pairwise-disjoint ownership scopes over a
@@ -918,7 +1142,7 @@ impl Scheduler {
         let r = self.held(id)?;
         let (held_attempt, held_writer, scope) =
             (r.attempt.clone(), r.writer.clone(), r.scope.clone());
-        let key = ResourceKey::Write(self.normalizer.normalize(target));
+        let key = ResourceKey::Write(self.key_of(target));
         // A position inside this reservation's own scope, or nothing at all
         // for a target it does not own — see `TargetTag`.
         let tag = position(&scope, &key);
@@ -1435,6 +1659,7 @@ mod tests {
             DeferReason::ResourceHeld {
                 key: ResourceKey::Write(PathKey(vec!["docs".into(), "guide".into()])),
                 holder_task: "t1".into(),
+                only_under_fold: false,
             }
         );
     }
@@ -1480,6 +1705,7 @@ mod tests {
             DeferReason::ResourceHeld {
                 key: ResourceKey::Service("lock:Cargo.lock".into()),
                 holder_task: "t1".into(),
+                only_under_fold: false,
             }
         );
     }
@@ -1698,6 +1924,7 @@ mod tests {
             DeferReason::ResourceHeld {
                 key: ResourceKey::Write(PathKey(vec!["sec".into(), "zone".into()])),
                 holder_task: "t1".into(),
+                only_under_fold: false,
             }
         );
         assert_eq!(s.reservations().len(), 1);

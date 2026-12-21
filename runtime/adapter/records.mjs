@@ -255,10 +255,30 @@ const RESERVED_CHANGE_ID = /^j\d+\./;
  * into every importer of this file (the temporal-dead-zone failure g8e
  * measured). The import is cached after the first call.
  */
+/**
+ * rec6. Asked of `history`, not of `records`.
+ *
+ * `records` is the *current* record set. A journal directory whose metadata
+ * change is in the store but is not current — the reviewer's "before its first
+ * `commit()`", measurable here as a first change whose base the store did not
+ * accept, which lands as a conflicting slot — answered `false` and let
+ * `putRecord` write a foreign record into it. `history` holds every slot ever
+ * applied, in any status, so the question asked is the right one: *has this
+ * directory ever been written to as the journal?* A directory that has is the
+ * journal's, whatever state its own record is in at this moment.
+ *
+ * It is not widened further than that: an ordinary task store, with as much
+ * history of its own as it likes, still has no slot under the journal's record
+ * key and is still accepted.
+ */
 async function holdsJournalRecord(snapshot) {
   const { JOURNAL_RECORD } = await import('../../modules/sync/journal.mjs');
-  return snapshot.records.some((record) => record.source === JOURNAL_RECORD.source
-    && record.kind === JOURNAL_RECORD.kind && record.id === JOURNAL_RECORD.id);
+  const isJournalKey = (entry) => entry.source === JOURNAL_RECORD.source
+    && entry.kind === JOURNAL_RECORD.kind && entry.id === JOURNAL_RECORD.id;
+  // `history` is the authority; `records` is kept in the test so a store that
+  // somehow reports a current record without a slot is still caught.
+  const slots = Array.isArray(snapshot.history) ? snapshot.history : [];
+  return slots.some(isJournalKey) || snapshot.records.some(isJournalKey);
 }
 
 function readFacts(directory) {

@@ -22,6 +22,18 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(HERE, '..', '..');            // the product package root
+
+// lay1 section 3: the roots this fixture copies come from one source — the
+// installer's own `REQUIRED_PACKAGE_ROOTS` — instead of a literal list restated
+// in every suite. Under the re-homed entry (`bin/aigentry.js` + `lib/*.js`) a
+// copy without `lib/` cannot load at all, and a list restated here is a list
+// that has to be remembered. Only roots present in PKG are copied.
+const { REQUIRED_PACKAGE_ROOTS } =
+  await import(path.join(PKG, 'modules', 'installer', 'artifacts.mjs'));
+const SHIPPED_PARTS = [
+  ...REQUIRED_PACKAGE_ROOTS.filter((part) => fs.existsSync(path.join(PKG, part))),
+  'package.json',
+];
 // The name the CLI looks for is fixed by the route; where the test *sources* a
 // build from is not. Keeping the two apart lets AIGENTRY_RUNTIME_BIN point at a
 // file with any name (a specific build under test, say) and still have it staged
@@ -36,7 +48,7 @@ const WALL_MS = 20_000;
 async function scratchPackage(t, { engine = 'real' } = {}) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'aigentry-cli-'));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  for (const part of ['bin', 'shared', 'package.json']) {
+  for (const part of SHIPPED_PARTS) {
     await fsp.cp(path.join(PKG, part), path.join(dir, part), { recursive: true });
   }
   await fsp.cp(path.join(PKG, 'runtime', 'adapter'),

@@ -12,6 +12,8 @@ pub mod cli_route;
 pub mod consent_plan;
 pub mod consent_plan_op;
 pub mod context;
+pub mod convert_progress;
+pub mod convert_progress_op;
 pub mod diagnostics;
 pub mod downgrade_plan;
 pub mod events;
@@ -21,19 +23,32 @@ pub mod init_diagnosis_op;
 pub mod install_steps;
 pub mod install_steps_op;
 pub mod isolation;
+// **JoinLib20: `isolation_admit_op` is held, not refused.** led2's module is
+// written against led1's `isolation::{ClaimTable, admit_in}`, and **led1 is
+// not staged**: this tree's `isolation.rs` is h7f's, which has `Holding` and
+// `admit(…, &mut Ledger)` but neither of those two names. Placing the module
+// is one line — this one — once led1's `isolation.rs` is in the tree.
+// pub mod isolation_admit_op;
 pub mod isolation_op;
 pub mod ownership;
 pub mod ownership_op;
 pub mod precheck;
 pub mod project_plan;
 pub mod project_plan_op;
+pub mod proof_report;
+pub mod proof_report_op;
 pub mod reconcile;
 pub mod reconcile_op;
 pub mod records;
 pub mod resume_plan;
 pub mod roots;
 pub mod roots_op;
-pub mod session_deliver_op;
+// **JoinLib20: `session_deliver_op` is not declared, so it is not compiled.**
+// The file stays in the tree as the source the re-cut starts from; it has no
+// tests of its own, so `pub(crate)` would only trade reachability for dead
+// code, and `pub` would leave Wave29b's F8/F9/F10 reachable by any caller of
+// this crate. Restoring this line is the first line of the re-cut.
+// pub mod session_deliver_op;
 pub mod session_link;
 pub mod session_plan_op;
 pub mod session_wind_down_op;
@@ -94,6 +109,12 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "provider-result" => provider::dispatch(payload),
         "session-check" => session_check::dispatch(payload),
         "downgrade-decide" => downgrade_plan::dispatch(payload),
+        // U2 — REC02 step 3's progress record. Unlike every other arm here,
+        // this one **writes to disk**: it is deliberately absent from the
+        // generic CLI route's allow-list, and the dedicated adapter is how the
+        // product reaches it. It still authorizes, starts, contacts and stops
+        // nothing, converts nothing and decides nothing.
+        "convert-progress" => convert_progress_op::dispatch(op, payload),
         // Wave29 boundary ops. Each names its unit's kernel and nothing else:
         // the arm is a rendering, with no translation and no decision of its
         // own, exactly as each `<unit>-lib.patch` writes it. Like the two
@@ -105,6 +126,12 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "install-steps" => install_steps_op::dispatch(op, payload),
         "isolation" => isolation_op::dispatch(op, payload),
         "project-plan" => project_plan_op::dispatch(op, payload),
+        // U13: the first-use proof report. It reports over facts a holder
+        // states and nothing else — it issues nothing, spends nothing, stores
+        // nothing and never serialises a `Permit`. Placed in the position its
+        // own request names, and off the generic route: a name joins that list
+        // only on the engine reviewer's ACCEPT, and the product verb is held.
+        "proof-report" => proof_report_op::dispatch(op, payload),
         "setup-flow" => setup_flow_op::dispatch(op, payload),
         "status-checks" => status_checks_op::dispatch(op, payload),
         // The three decision ops of this join, each exactly as its own
@@ -126,12 +153,13 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // (`../in/SessionOps-decision.md` addendum 2). Off the generic route
         // by amendment 12, like every session op.
         "session-wind-down" => session_wind_down_op::dispatch(payload),
-        // The third session slice: deliver and observe
-        // (`out/SessionOps3.md`). Off the generic route by amendment 12, like
-        // every session op. `session-observe` is a **read**: it writes no row
-        // of its own and may be asked twice.
-        "session-deliver" => session_deliver_op::dispatch(payload),
-        "session-observe" => session_deliver_op::observe(payload),
+        // **JoinLib20: the third session slice (deliver and observe) has no
+        // arm.** Wave29b holds F8 (a delivery into a session no receipt
+        // names), F9 (a row completed from a caller-stated field) and F10 (no
+        // amendment-7 arm) against `session_deliver_op.rs`, and Wave30b
+        // records that leaving the two arms routed is what carried those
+        // findings forward unchanged. Both names answer `unknown_op` until the
+        // slice is re-cut; see `tests/op_surface.rs`.
         _ => Err("unknown_op"),
     }
 }
@@ -432,9 +460,18 @@ fn read_link_ownership(raw: Option<&Value>) -> Result<session_link::Ownership, &
     match link_str(obj, "kind", "ownership_kind_must_be_string")? {
         "unstated" => Ok(Ownership::Unstated),
         "protected" => Ok(Ownership::Protected),
-        "owned_by" => Ok(Ownership::OwnedBy(read_attempt_ref(
-            obj.get("attempt").ok_or("ownership_attempt_is_required")?,
-        )?)),
+        "not_owned" => Ok(Ownership::NotOwned),
+        // link1: ownership evidence names the session it was observed for, and
+        // the identity is required. Absent is not "this one" — a caller that
+        // does not say which session its receipt is about has not presented
+        // evidence about any session.
+        "owned_by" => Ok(Ownership::OwnedBy {
+            attempt: read_attempt_ref(obj.get("attempt").ok_or("ownership_attempt_is_required")?)?,
+            identity: read_link_target(
+                obj.get("identity")
+                    .ok_or("ownership_identity_is_required")?,
+            )?,
+        }),
         _ => Err("ownership_kind_unknown"),
     }
 }
@@ -584,6 +621,12 @@ fn render_link_refusal(refusal: session_link::Refusal) -> Value {
         R::StopNotConfirmed => "stop_not_confirmed",
         // c6g. See `host.rs::link_refusal_code` for the distinction.
         R::StopNotRequested => "stop_not_requested",
+        // link1's two. A transcription, like the rest: `session_not_owned` is
+        // "looked, no row"; `ownership_for_another_session` is "a receipt, for
+        // something else". Neither is `ownership_unstated`, which is "could
+        // not look".
+        R::SessionNotOwned => "session_not_owned",
+        R::OwnershipForAnotherSession => "ownership_for_another_session",
     };
     json!({ "reason": name })
 }
@@ -674,5 +717,16 @@ fn render_link_view(view: &session_link::LinkView) -> Value {
         "quarantined": quarantined,
         "next": next,
         "holds": holds,
+        // **c6g's field, rendered (Wave26b F4, second half).** The kernel's view
+        // carries `stop_requested` (`session_link.rs:518`) and this renderer
+        // dropped it, so a caller could read the whole view and still not learn
+        // whether a stop was ever asked for — the one fact that tells
+        // "the service has not answered" from "nobody asked". Found by the F4
+        // case below asking the link route for it and getting `null`.
+        //
+        // It is the kernel's own boolean, passed through: this renderer decides
+        // nothing and, being part of a view, it is a report and not a
+        // permission — `confirm_stop` is still gated in `next` by the kernel.
+        "stop_requested": view.stop_requested,
     })
 }

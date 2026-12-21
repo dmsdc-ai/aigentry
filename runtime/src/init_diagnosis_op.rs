@@ -103,6 +103,15 @@ fn component(value: Option<&Value>) -> Result<usize, &'static str> {
     usize::try_from(number).map_err(|_| "init-diagnosis/invalid-component")
 }
 
+/// A stated count of path components. Not a label and not a flag: a number,
+/// or a named refusal.
+fn count(value: &Value) -> Result<usize, &'static str> {
+    let number = value
+        .as_u64()
+        .ok_or("init-diagnosis/invalid-root-components-observed")?;
+    usize::try_from(number).map_err(|_| "init-diagnosis/invalid-root-components-observed")
+}
+
 /// The stated owner, by name.
 fn owner(value: Option<&Value>) -> Result<Owner, &'static str> {
     match value {
@@ -155,6 +164,12 @@ fn read_facts(obj: &Map<String, Value>) -> Result<PathFacts, &'static str> {
                 "init-diagnosis/invalid-other-writable",
             )?,
             mode_0700: bit(row.get("mode_0700"), "init-diagnosis/invalid-mode")?,
+            // Absent is nobody having stated how deep the observed root is,
+            // which the kernel holds on; a non-number is a malformed claim.
+            root_components_observed: match row.get("root_components_observed") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(count(value)?),
+            },
         },
         Some(_) => return Err("init-diagnosis/invalid-private-root"),
     };
@@ -210,6 +225,7 @@ fn problem_name(problem: Problem) -> &'static str {
         Problem::ChainDuplicated => "chain_duplicated",
         Problem::ChainEntryUnknown => "chain_entry_unknown",
         Problem::ChainOutOfOrder => "chain_out_of_order",
+        Problem::RootComponentsDisagree => "root_components_disagree",
     }
 }
 
@@ -226,6 +242,7 @@ fn remedy_name(remedy: Remedy) -> &'static str {
 fn missing_name(missing: MissingFact) -> &'static str {
     match missing {
         MissingFact::RootComponents => "root_components",
+        MissingFact::RootComponentsObserved => "root_components_observed",
         MissingFact::Kind => "kind",
         MissingFact::Owner => "owner",
         MissingFact::OtherWritable => "other_writable",

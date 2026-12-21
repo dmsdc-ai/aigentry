@@ -1081,7 +1081,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
     }
 
     /// The ownership observation for `target`, from the inner client.
-    pub(crate) fn observed_ownership(&mut self, target: &SessionTarget) -> Option<bool> {
+    pub(crate) fn observed_ownership(&self, target: &SessionTarget) -> Option<bool> {
         self.client.observed_ownership(target)
     }
 
@@ -2018,7 +2018,7 @@ impl<T: Transport> SessionClient<T> {
     /// This is the ownership **observation** the entry hands to pol6. It is a
     /// three-way answer on purpose: `None` is "nothing was looked at", which the
     /// engine refuses as unobserved rather than as a negative.
-    pub(crate) fn observed_ownership(&mut self, target: &SessionTarget) -> Option<bool> {
+    pub(crate) fn observed_ownership(&self, target: &SessionTarget) -> Option<bool> {
         if self.gate_preflight().is_some() {
             // The client is not in a state where it can say anything about this
             // session. Nothing was observed.

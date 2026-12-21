@@ -220,16 +220,26 @@ async function operate(run, kind, options, label) {
     return ask({ operation, intent, ...adverse(), source: null }, engine);
   }
 
+  // bk1. The judgement comes **first**. This call used to be made after
+  // `run` had already copied the store, so a judgement that could not be
+  // reached at all — an engine that fails its own digest check, a transport
+  // that never settles — left a full copy and a visible directory name at the
+  // destination with no answer attached to it, and the caller saw only a
+  // thrown refusal. On the fresh path the decision reads nothing the copy
+  // produces (the kernel's fresh branch asks only whether the destination is
+  // clear and whether the caller stopped), so asking before publishing costs
+  // the answer nothing and costs a failed judgement everything it published.
+  const admitted = await ask({ operation, intent, ...adverse(), source: observed }, quiet);
+  if (!admitted.verified) return admitted;
+
   try {
     const result = run(source, destination);
     // Fix 2. The copy is synchronous, so a stop can only be observed after it
-    // returns — and it may also land while the decision is in flight. The
-    // decision call therefore never carries the signal (it copies nothing and
-    // must not be aborted), and the stop is re-read once it has answered.
-    const stoppedNow = () => Boolean(signal?.aborted);
-    const beforeDecision = stoppedNow();
-    const state = await ask({ operation, intent, ...adverse(), source: observed }, quiet);
-    if (beforeDecision || stoppedNow()) {
+    // returns. The stop is therefore re-read here: an abort that landed during
+    // the copy must not be answered as a normal finish, and the decision call
+    // below never carries the signal (it copies nothing and must not be
+    // aborted mid-decision).
+    if (signal?.aborted) {
       // Something was published and then the caller stopped, with no answer
       // recorded. Decide by verifying what is now at the destination — never
       // `cancelled`, and never a finish by assumption.
@@ -247,7 +257,7 @@ async function operate(run, kind, options, label) {
     }
     // The kernel decided the state from the facts; the digest a caller gets is
     // the one the existing module actually verified over the copied slots.
-    return Object.freeze({ ...state, digest: result.digest });
+    return Object.freeze({ ...admitted, digest: result.digest });
   } catch (error) {
     if (occupied(error)) {
       // A fresh request against a destination that holds something: refused

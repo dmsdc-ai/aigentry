@@ -431,7 +431,9 @@ fn f02_r_resuming_does_not_repeat_a_matching_earlier_step() {
 #[test]
 fn f02_r_a_changed_plan_needs_consent_again() {
     let mut r = request(&[Purpose::LocalWork]);
-    let agreed = plan(&r).fingerprint;
+    // f2op2 fixture: `agreed_plan` is the plan's published tag, which is what a
+    // caller is given. No assertion in this case changed.
+    let agreed = plan(&r).tag;
     r.agreed_plan = Some(agreed.clone());
 
     // Unchanged: consent still stands and Apply follows Consent.
@@ -446,7 +448,9 @@ fn f02_r_a_changed_plan_needs_consent_again() {
     let mut changed = r.clone();
     changed.existing.files = ["config.json".to_string()].into_iter().collect();
     let p2 = plan(&changed);
-    assert_ne!(p2.fingerprint, agreed, "the plan really differs");
+    // f2op2: compared on the tag, like `agreed` itself — against the
+    // fingerprint this would now be true for the wrong reason.
+    assert_ne!(p2.tag, agreed, "the plan really differs");
     assert!(!p2.consent_still_valid);
     let moved = advance(&changed, Phase::Consent, Move::Next, &p2);
     assert_eq!(moved.phase, Phase::Consent, "it does not advance to Apply");
@@ -492,7 +496,7 @@ fn the_phases_and_the_moves_are_exactly_the_six_and_the_four() {
     }
 
     let mut r = request(&[Purpose::LocalWork]);
-    r.agreed_plan = Some(plan(&r).fingerprint);
+    r.agreed_plan = Some(plan(&r).tag);
     let p = plan(&r);
     let order = [
         (Phase::Select, Phase::Precheck),

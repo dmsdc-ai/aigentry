@@ -147,6 +147,28 @@ pub enum Refusal {
     /// told apart from the first having worked, so the only move left is
     /// confirmation (D04-R).
     StopInFlight,
+    /// The backend answered about this exact id and generation, but the
+    /// creation identity it reports is **not** the one this client's creation
+    /// receipt carries: the name has been re-issued to a different session
+    /// (D04-R). Nothing is sent — the session answering now is someone else's
+    /// work, and ending it is the one outcome the stop rule must never have.
+    IdentityReissued,
+    /// The submission gate is reserved but **no keystroke was ever attempted**
+    /// for this target, so there is nothing outstanding to settle
+    /// (Wave19Review finding 1). This is what a submit refused *after* its
+    /// reservation leaves behind: `Pending` with nothing sent. Settling reads
+    /// the screen, and a screen cannot distinguish an echo of our keystroke
+    /// from text that was already there — so without a send attempt a sighting
+    /// would record a submission that never left this process.
+    SubmissionNotSent,
+    /// **Host16 (b).** A delivery to this target was sent, its answer was lost,
+    /// and the screen has not been read. A second delivery would put the text
+    /// on the line twice; the next step is to read, not to re-send (D03-R).
+    DeliveryUnresolved,
+    /// The screen showed the delivery whose answer was lost: it is done, so
+    /// delivering the same text again is refused rather than repeated
+    /// (`10-journeys.md:40`, exactly-once receipt).
+    DeliveryAlreadyLanded,
 }
 
 impl Refusal {
@@ -168,6 +190,10 @@ impl Refusal {
             Refusal::IdentityUnconfirmed => "identity_unconfirmed",
             Refusal::SubmissionInFlight => "submission_in_flight",
             Refusal::StopInFlight => "stop_in_flight",
+            Refusal::IdentityReissued => "identity_reissued",
+            Refusal::SubmissionNotSent => "submission_not_sent",
+            Refusal::DeliveryUnresolved => "delivery_unresolved",
+            Refusal::DeliveryAlreadyLanded => "delivery_already_landed",
         }
     }
 }
@@ -216,18 +242,90 @@ pub(crate) struct StopCleared {
     target: SessionTarget,
 }
 
+impl StopCleared {
+    /// Leg 3 of the stop rule, **derived from this witness** rather than
+    /// restated.
+    ///
+    /// **Wave17Review Fix 2.** The entry used to write
+    /// `Fact::ObservedTrue` inline at the `wind_down_permit` call and justify
+    /// it in a comment by a `stop_precheck` that had returned `Ok` earlier in
+    /// the same function. The claim was true, but true *by literal*: a future
+    /// reordering that moved the permit above the precheck would have left the
+    /// literal saying "reachable" with nothing having looked.
+    ///
+    /// Holding the witness is the observation. One cannot be built outside this
+    /// module (private field, `E0451`) and only `stop_precheck` returns one,
+    /// after every refusal that sends nothing has run — so this method can only
+    /// be called where the backend really did answer about this exact target.
+    /// There is no `Fact` other than `ObservedTrue` that this value can yield,
+    /// and that is the point: the fact and the evidence are now the same
+    /// object, and a reordering stops compiling instead of lying.
+    pub(crate) fn session_reachable(&self) -> crate::policy::Fact {
+        crate::policy::Fact::ObservedTrue
+    }
+
+    /// Does this witness name **exactly** this target — host, machine, id and
+    /// generation (Host16 (f))?
+    ///
+    /// The witness is minted only by `stop_precheck`, after a re-query that
+    /// `session_check::check_record` agreed about, so a `true` here is a
+    /// re-identification taken *after* whatever plan the caller is holding. It
+    /// is what discharges the C06 kernel's `ConfirmHostAndGeneration`: before
+    /// this, the condition was part of the kernel's answer and enforced by
+    /// nobody — `link_allows` dropped the plan (`Ok(_) => None`).
+    pub(crate) fn names(&self, target: &SessionTarget) -> bool {
+        &self.target == target
+    }
+}
+
 /// What was in flight when contact was lost. Enough to decide what to *read*,
 /// never enough to justify re-sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unknown {
     /// A create request was sent and its receipt never arrived (D02-R).
     CreateAck,
-    /// Text was delivered and the acknowledgement never arrived (D03-R).
+    /// A **submit keystroke** was sent and the acknowledgement never arrived
+    /// (D03-R).
+    ///
+    /// The doc here used to read "Text was delivered", and the delivery path
+    /// really did answer with this variant — so a lost *delivery* reported the
+    /// *submission's* acknowledgement. Found by Host16 (b)'s Red, which
+    /// measured `Unresolved { reason: "submit_ack" }` where no keystroke had
+    /// been sent at all. The two are different acts with different recoveries,
+    /// which is the controller's whole point in this cut, so they now have
+    /// different names.
     SubmitAck,
+    /// **Text was delivered and the acknowledgement never arrived** (D03-R).
+    /// `D.md:47` defines what is sent as "텍스트와 제출 여부", so a text
+    /// delivery is a send and has an unknown of its own to preserve.
+    DeliverAck,
     /// A stop was sent and its confirmation never arrived (D04-R).
     StopAck,
     /// A screen read did not complete; the screen is simply not observed.
     ScreenRead,
+}
+
+/// A delivery that was sent and whose answer was lost, and what a screen read
+/// has since said about it (Host16 (b)).
+///
+/// Three-valued by construction rather than by a boolean: *absent* is nothing
+/// outstanding, `Unread` is outstanding and unexamined, `Landed` is outstanding
+/// and **observed on the screen**. The not-seen case is not a variant because
+/// it removes the entry — there is then nothing to be uncertain about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingDelivery {
+    /// Sent, answer lost, screen not yet read. A further delivery is refused.
+    Unread { text: String },
+    /// Sent, answer lost, and the screen showed it. The delivery is done; a
+    /// further delivery of the same text is refused because repeating it would
+    /// be the second receipt E2E08 forbids.
+    Landed { text: String },
+    /// Sent, answer lost, and the screen did **not** show it. A re-send is
+    /// allowed — and this variant exists rather than simply forgetting the
+    /// entry so that the re-send is *recorded as* a re-send, as the
+    /// controller's decision requires, instead of looking like a first
+    /// delivery to everything downstream.
+    Missing { text: String },
 }
 
 // ===========================================================================
@@ -274,6 +372,22 @@ pub enum Readiness {
 pub(crate) struct CreateReceipt {
     pub(crate) target: SessionTarget,
     pub(crate) attempt: AttemptRef,
+    /// **D04-R / Wave17Review (b): the creation's own identity**, as the
+    /// backend returned it at create — an epoch, token or cookie that names
+    /// *this* creation rather than the id and generation it was given.
+    ///
+    /// `None` when the backend supplies none, and that is the honest default:
+    /// **whether the real terminal service supplies one is not known here.**
+    /// This crate's transports are synthetic, so a `Some` in any test is a
+    /// dummy value chosen by that test and nothing more.
+    ///
+    /// Why it exists: an id and a generation are the *backend's* to issue and
+    /// to re-issue. Leg 2 of the stop rule answers from this client's own
+    /// creation receipt, which is honest but is a past claim, so it cannot tell
+    /// two sessions wearing one name apart. This field is the fact the backend
+    /// cannot silently re-issue, and `stop_precheck` requires the answer it
+    /// gets now to carry the same one.
+    pub(crate) creation_identity: Option<String>,
 }
 
 /// One bounded look at a screen. `cursor` is whatever the server gave for the
@@ -343,6 +457,28 @@ pub(crate) trait Transport {
 
     /// End a session this client created. The only destructive call there is.
     fn stop_owned(&mut self, target: &SessionTarget) -> Outcome<()>;
+
+    /// The creation identity the backend reports for this target **now**
+    /// (D04-R) — the counterpart of [`CreateReceipt::creation_identity`].
+    ///
+    /// **Optional, and defaulted to `None`**, which is what "an optional port
+    /// field" means here: a transport that cannot supply one implements
+    /// nothing, and every existing implementor keeps compiling unchanged. A
+    /// defaulted method rather than a field on [`SessionRecord`] because the
+    /// fact is asked for at exactly one moment — the stop's pre-send check —
+    /// and widening the record would have touched 19 construction sites to
+    /// carry a value that nothing else reads.
+    ///
+    /// **What happens when the backend supplies none:** the check cannot run,
+    /// and the stop proceeds on the three legs as before. It is not treated as
+    /// a mismatch (that would make every honest transport unstoppable) and not
+    /// treated as a match (nothing was compared). The re-use hole stays open
+    /// for such a backend, by necessity, and saying so is the point — see
+    /// `Host14.md`. **Whether the real terminal service supplies one is not
+    /// known here**; this crate has only synthetic transports.
+    fn creation_identity(&mut self, _target: &SessionTarget) -> Option<String> {
+        None
+    }
 }
 
 // ===========================================================================
@@ -373,6 +509,25 @@ pub(crate) struct SessionClient<T: Transport> {
     /// to settle a submission can be checked against what the delivery itself
     /// would already have put on the screen (M5 B1).
     delivered: BTreeMap<SessionTarget, Vec<String>>,
+    /// **Host16 (b).** Per target, a delivery that was *sent* and whose answer
+    /// never came back, with the text that was sent.
+    ///
+    /// Written before the transport call, not after a `Done`: the whole failure
+    /// is that a delivery which really landed leaves no trace when its
+    /// acknowledgement is lost. While an entry stands, a further delivery to
+    /// the same target is refused — a blind re-send would put the text on the
+    /// line twice and the one gated keystroke would then submit it doubled
+    /// (`10-journeys.md:40`, "정확한 대상만 1회 수신").
+    ///
+    /// Only a screen read resolves it, and the two answers differ: seen means
+    /// the delivery is done and is not re-sent; not seen removes the entry and
+    /// a re-send is allowed.
+    delivery_unresolved: BTreeMap<SessionTarget, PendingDelivery>,
+    /// How many deliveries to each target were **re-sends** — a delivery
+    /// permitted only because a screen read found the previous one absent.
+    /// Counted so that a re-send is recorded as one rather than being
+    /// indistinguishable from a first delivery.
+    delivery_resends: BTreeMap<SessionTarget, u64>,
     /// Targets whose stop outcome is unknown and not yet reconciled.
     stop_unknown: BTreeMap<SessionTarget, ()>,
     /// Creations this client actually **sent** and whose acknowledgement never
@@ -408,6 +563,8 @@ impl<T: Transport> SessionClient<T> {
             owned: BTreeMap::new(),
             in_flight: BTreeMap::new(),
             delivered: BTreeMap::new(),
+            delivery_unresolved: BTreeMap::new(),
+            delivery_resends: BTreeMap::new(),
             stop_unknown: BTreeMap::new(),
             create_sent: BTreeMap::new(),
         }
@@ -652,9 +809,17 @@ impl<T: Transport> SessionClient<T> {
                 false,
             ) {
                 Ok(()) => {
+                    // D04-R: a reconciled creation takes the identity the
+                    // backend reports for it now. This is the one receipt not
+                    // minted at create, so the identity it carries is the
+                    // earliest one this client can honestly claim — which is
+                    // the right conservative answer: a name re-issued *before*
+                    // the reconcile is adopted with the new session's identity
+                    // and a later re-issue still refuses.
                     let receipt = CreateReceipt {
                         target: record.target.clone(),
                         attempt: self.attempt.clone(),
+                        creation_identity: self.transport.creation_identity(&record.target),
                     };
                     self.create_sent.remove(&plan.target);
                     self.owned.insert(receipt.target.clone(), receipt.clone());
@@ -1076,9 +1241,46 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
 
 /// D03 through the durable wrapper: authorised, and for `submit`, journaled.
 impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J> {
+    /// The creation identity the inner client's receipt observed. Forwarded so
+    /// the entry can derive pol10's birth witness from an observation instead
+    /// of choosing a number; see [`SessionClient::observed_creation_identity`].
+    pub(crate) fn observed_creation_identity(&self, target: &SessionTarget) -> Option<String> {
+        self.client.observed_creation_identity(target)
+    }
+
+    /// Forwarded; see [`SessionClient::delivery_resends`].
+    pub(crate) fn delivery_resends(&self, target: &SessionTarget) -> u64 {
+        self.client.delivery_resends(target)
+    }
+
     /// Deliver text with no submit keystroke, under the same authority a create
     /// needs. Delivery writes bytes onto a screen and nothing runs by itself,
     /// so there is no durable gate here: there is no act to be uncertain about.
+    ///
+    /// **Wave19Review finding 2 — why this needs no record, from D03's own
+    /// text** (`../in/D.md:43-57`), rather than from convenience:
+    ///
+    /// * 상태와 복구 (`:49`) requires serialization for **제출** — "같은 대상의
+    ///   제출은 직렬화한다". It is the *submission* that must be serialized, and
+    ///   the journal gate is how that is done. The clause does not name 전달.
+    /// * `D03-B` (`:55`): "no_enter는 자동 제출을 일으키지 않는다" — a no_enter
+    ///   delivery causes no submission. So repeating one cannot run anything.
+    /// * `D03-X` (`:56`): "읽기 실패로 제출을 반복하지 않는다" — the harm the
+    ///   gate exists to prevent is a *repeated keystroke*, which is
+    ///   indistinguishable from the first having worked. A repeated delivery is
+    ///   distinguishable and inert: the text is on the screen either way and
+    ///   nothing is executed by it.
+    ///
+    /// What this does **not** claim: that delivery has no effect. It types, and
+    /// that is why it keeps the full authority check above — the same permit, the
+    /// same ownership and writability gates, the same `ProcessInput` act. The
+    /// claim is narrower and is the one the spec supports: delivery has no
+    /// *irreversible* effect for a durable record to make un-repeatable, because
+    /// the single irreversible step in D03 is the keystroke and that one is
+    /// gated. The two reading wrappers need no record for the simpler reason
+    /// that they write nothing at all.
+    ///
+    /// Pinned by `a_delivery_needs_no_durable_record_and_cannot_submit`.
     pub(crate) fn deliver_no_enter_durable(
         &mut self,
         target: &SessionTarget,
@@ -1121,7 +1323,16 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
             // durable gate is never read as permission to submit without one.
             Err(_) => return Outcome::Refused(Refusal::IdentityUnconfirmed),
         }
-        if self.journal.reserve(&task, &attempt, KIND_SUBMIT).is_err() {
+        // **Host16 (a): reserve *and promise*.** store9's write-ahead record is
+        // written before the reservation, so a reservation never exists
+        // without the promise, and a later process can therefore read the
+        // absence of a departure as proof that nothing left. With plain
+        // `reserve` that absence proved nothing.
+        if self
+            .journal
+            .reserve_write_ahead(&task, &attempt, KIND_SUBMIT)
+            .is_err()
+        {
             return Outcome::Refused(Refusal::SubmissionInFlight);
         }
         // **The reservation comes before the permit is spent** (Wave16Review (b)).
@@ -1141,6 +1352,19 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
         // refusing; sending under lapsed evidence was the alternative.
         if let Some(r) = self.authorise_io(plan_command, strict, ask) {
             return Outcome::Refused(r);
+        }
+        // **After every refusal check and immediately before the IO, and
+        // nowhere else.** This is what turns the paragraph above from a price
+        // into a distinction: a row that is `Pending` with no departure is
+        // provably "reserved, then refused, nothing sent", and one with a
+        // departure is "possibly sent" — and a process that was not here can
+        // tell them apart.
+        if self
+            .journal
+            .mark_dispatched(&task, &attempt, KIND_SUBMIT)
+            .is_err()
+        {
+            return Outcome::Refused(Refusal::SubmissionInFlight);
         }
         let outcome = self.client.submit(target);
         if matches!(outcome, Outcome::Done(()))
@@ -1205,7 +1429,42 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
             Ok(_) => return Outcome::Refused(Refusal::SubmissionInFlight),
             Err(_) => return Outcome::Refused(Refusal::IdentityUnconfirmed),
         }
-        match self.client.settle_submission(target, marker, lines) {
+        // **Wave19Review finding 1: `Pending` is not enough.** A submit refused
+        // *after* its reservation leaves exactly this row with nothing sent, and
+        // a sighting would then close it — recording a submission that never
+        // left this process, because the screen cannot tell an echo of our
+        // keystroke from text that was already there (`echoes_delivery` excludes
+        // only what *this* client delivered, and a refused submit delivered
+        // nothing).
+        //
+        // So settling additionally requires a **send attempt left unresolved**.
+        // That is the state settling was built for; a refusal is not it. The
+        // two are deliberately not merged into the journal: the row records
+        // that the gate is spent — which must stay true, so no second keystroke
+        // can follow — while this records whether anything was ever sent.
+        // **Host16 (a): the durable answer to "did anything leave".**
+        //
+        // `Sent` — a departure is recorded: possibly performed, and settling is
+        // exactly what resolves that. `NotSent` — provably nothing left, which
+        // is the reserved-then-refused case and must not be settled. `Unknown`
+        // — the gate was taken without the promise, by an older record or a
+        // journal that does not make it; never read as `NotSent`, so it counts
+        // as possibly sent and settling is allowed.
+        //
+        // The in-process map is still consulted *as well*, so an in-process
+        // caller on a journal with no departure records is no worse off than
+        // before: either source saying "a send is outstanding" is enough, and
+        // neither alone can be forged by a refusal, which records nothing in
+        // either place.
+        let sent = match self.journal.dispatch(&task, &attempt, KIND_SUBMIT) {
+            Ok(crate::attempt_store::Dispatch::Sent)
+            | Ok(crate::attempt_store::Dispatch::Unknown) => true,
+            Ok(crate::attempt_store::Dispatch::NotSent) => {
+                self.client.submission_unresolved(target)
+            }
+            Err(_) => return Outcome::Refused(Refusal::IdentityUnconfirmed),
+        };
+        match self.client.settle_submission(target, marker, lines, sent) {
             Outcome::Done(true) => {
                 if self.journal.complete(&task, &attempt, KIND_SUBMIT).is_err() {
                     return Outcome::Unknown(Unknown::SubmitAck);
@@ -1217,6 +1476,37 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
     }
 }
 
+// ---------------------------------------------------------------------------
+// Wave17Review Fix 3 — the unwitnessed crate-visible paths, closed.
+//
+// The finding: `deliver_no_enter`, `submit`, `screen_fragment`, `detach` and
+// `confirm_stop` were all `pub(crate)` and reached `self.transport` behind
+// client-level gates only (preflight, ownership, writability) with **no engine
+// permit**, which lives in the durable wrappers — exactly `stop_by_id`'s shape.
+//
+// **They are now private**, and that is a deliberate departure from the
+// instruction to mint a `StopCleared`-style witness for each. Measured reason:
+// every caller of all five is already inside this module — the five durable
+// wrappers, `confirm_on_screen`'s use of `screen_fragment`, and the module's
+// own tests — so privatising them compiled with **no call-site change at all**
+// (`host14b-logs/880-item4-private.log`), which is itself the proof that no
+// out-of-module path existed. Against that, a witness whose constructor is also
+// in-module would add nothing: anything able to call the act could mint one.
+//
+// The stop is genuinely different and keeps its witness: `stop_precheck` and
+// `stop_send` are two *separately* crate-visible steps that `host.rs` calls one
+// after the other, so `StopCleared` is what binds the second to the first.
+// There is no such split here — each act is one call behind one wrapper.
+//
+// Compile-fail note, recorded the same way pol9 recorded `Ledger::assign`: a
+// probe in `host.rs` containing `let _ = c.detach(t);` was compiled and
+// rejected with `error[E0624]: method `detach` is private`, then removed. The
+// log is `host14b-logs/881-compile-fail-item4-detach.log`.
+//
+// If the owner wants the witnesses regardless, say so: it is ~36 in-module test
+// call sites and this note is the only thing that changes in the argument.
+// ---------------------------------------------------------------------------
+
 /// D03 — delivery and screen reading, kept apart on purpose.
 impl<T: Transport> SessionClient<T> {
     /// Write text with **no** submit keystroke (`no_enter`).
@@ -1225,27 +1515,92 @@ impl<T: Transport> SessionClient<T> {
     /// operations in the protocol, and conflating them is how text intended for
     /// review gets executed. Nothing in this method can submit: it passes
     /// `submit: false` and there is no flag a caller could set to change that.
-    pub(crate) fn deliver_no_enter(&mut self, target: &SessionTarget, text: &str) -> Outcome<()> {
+    fn deliver_no_enter(&mut self, target: &SessionTarget, text: &str) -> Outcome<()> {
         if let Some(r) = self.gate_new_work() {
             return Outcome::Refused(r);
         }
         if let Some(r) = self.check_writable(target) {
             return Outcome::Refused(r);
         }
+        // **Host16 (b): the unresolved delivery is checked before anything is
+        // sent.** Wave23Review (iii) measured the hole this closes — the old
+        // code recorded only on `Done`, so after a lost answer a second
+        // `deliver` passed every gate and fired the transport again.
+        match self.delivery_unresolved.get(target) {
+            Some(PendingDelivery::Unread { .. }) => {
+                return Outcome::Refused(Refusal::DeliveryUnresolved)
+            }
+            Some(PendingDelivery::Landed { text: landed }) if landed == text => {
+                return Outcome::Refused(Refusal::DeliveryAlreadyLanded)
+            }
+            // A *different* text after one was observed to land is ordinary new
+            // work: the uncertainty that was being held is gone.
+            Some(PendingDelivery::Landed { .. }) | None => {}
+            // The screen did not show it: a re-send is allowed. It is counted
+            // as a re-send before the transport is touched, so the record
+            // exists whatever the second answer turns out to be.
+            Some(PendingDelivery::Missing { .. }) => {
+                *self.delivery_resends.entry(target.clone()).or_insert(0) += 1;
+                self.delivery_unresolved.remove(target);
+            }
+        }
+
         let sent = self.transport.deliver(target, text, false);
-        if let Outcome::Done(()) = sent {
-            self.delivered
-                .entry(target.clone())
-                .or_default()
-                .push(text.to_string());
+        match sent {
+            // Recorded on `Unknown` as well as on `Done`. On `Unknown` the text
+            // may well be on the screen, and leaving it unrecorded was the
+            // fail-open half of the same finding: its own echo could later
+            // settle a submission (`echoes_delivery`).
+            Outcome::Done(()) | Outcome::Unknown(_) => {
+                self.delivered
+                    .entry(target.clone())
+                    .or_default()
+                    .push(text.to_string());
+            }
+            Outcome::Refused(_) => {}
+        }
+        if let Outcome::Unknown(_) = sent {
+            self.delivery_unresolved.insert(
+                target.clone(),
+                PendingDelivery::Unread {
+                    text: text.to_string(),
+                },
+            );
         }
         sent
+    }
+
+    /// What a screen read says about a delivery whose answer was lost.
+    ///
+    /// Called from the read path, with the marker the caller asked about and
+    /// whether it was seen. Seen promotes the entry to `Landed` — the delivery
+    /// is done and must not be re-sent. Not seen removes it: nothing was
+    /// observed on the screen, so a re-send is allowed and the next delivery is
+    /// an ordinary one.
+    ///
+    /// The marker has to be the delivered text itself, or contain it: a read
+    /// for some unrelated marker says nothing about this delivery either way,
+    /// so it leaves the entry exactly as it was.
+    fn resolve_delivery_by_screen(&mut self, target: &SessionTarget, marker: &str, seen: bool) {
+        let Some(PendingDelivery::Unread { text }) = self.delivery_unresolved.get(target).cloned()
+        else {
+            return;
+        };
+        if !(marker == text || marker.contains(&text) || text.contains(marker)) {
+            return;
+        }
+        let resolved = if seen {
+            PendingDelivery::Landed { text }
+        } else {
+            PendingDelivery::Missing { text }
+        };
+        self.delivery_unresolved.insert(target.clone(), resolved);
     }
 
     /// Submit what was delivered. Serialized per target: while one submission's
     /// outcome is unresolved, a second is refused rather than queued, because a
     /// repeat is indistinguishable from the first one having worked (D03-R).
-    pub(crate) fn submit(&mut self, target: &SessionTarget) -> Outcome<()> {
+    fn submit(&mut self, target: &SessionTarget) -> Outcome<()> {
         if let Some(r) = self.gate_new_work() {
             return Outcome::Refused(r);
         }
@@ -1265,6 +1620,46 @@ impl<T: Transport> SessionClient<T> {
                 Outcome::Unknown(u)
             }
         }
+    }
+
+    /// Whether a keystroke was **actually attempted** for this target and its
+    /// answer never came back — the only state settling exists to resolve
+    /// (Wave19Review finding 1).
+    ///
+    /// `in_flight` is written at exactly one place, the `Unknown` arm directly
+    /// above, so it means "sent, answer lost" and nothing else: a refusal never
+    /// reaches the transport and never records one, and a `Done` submission is
+    /// settled already. That makes this the honest counterpart to the journal's
+    /// `Pending`, which cannot by itself tell a lost answer from a refusal.
+    /// The creation identity this client's **own receipt** carries for
+    /// `target`, as the transport reported it at creation (D04-R).
+    ///
+    /// **Wave23Review, group 2: "the witness is caller-chosen".** pol10's
+    /// `CreationWitness::new` rejects 0 and nothing else, and neither
+    /// `policy.rs` nor the owner's request says where the number comes from, so
+    /// the same caller that declares it re-states it — a self-consistency check
+    /// rather than evidence of having observed a creation. This is the
+    /// derivation the review asked for: the entry does not pick a number, it
+    /// reads the one fact about the creation that the transport *observed*.
+    ///
+    /// It is `None` when the backend supplies no creation identity, and the
+    /// entry then declares no witness at all rather than inventing one — which
+    /// leaves exactly the hole `Transport::creation_identity` already states.
+    pub(crate) fn observed_creation_identity(&self, target: &SessionTarget) -> Option<String> {
+        self.owned
+            .get(target)
+            .and_then(|receipt| receipt.creation_identity.clone())
+    }
+
+    /// How many deliveries to this target were re-sends (Host16 (b)). A
+    /// re-send is a delivery that only a not-seen screen read permitted; this
+    /// is the record the controller's decision asks for, and it is read-only.
+    pub(crate) fn delivery_resends(&self, target: &SessionTarget) -> u64 {
+        self.delivery_resends.get(target).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn submission_unresolved(&self, target: &SessionTarget) -> bool {
+        self.in_flight.contains_key(target)
     }
 
     /// Look for `needle` in at most `lines` lines of the session's screen.
@@ -1305,7 +1700,7 @@ impl<T: Transport> SessionClient<T> {
     /// Same checks, same single read, no retention: the lines are handed to the
     /// caller and kept nowhere. `confirm_on_screen` is this with the lines
     /// dropped, so the two cannot diverge.
-    pub(crate) fn screen_fragment(
+    fn screen_fragment(
         &mut self,
         target: &SessionTarget,
         lines: u32,
@@ -1325,6 +1720,12 @@ impl<T: Transport> SessionClient<T> {
                     return Outcome::Refused(Refusal::NotOwned);
                 }
                 let seen = slice.lines.iter().any(|l| l.contains(needle));
+                // **Host16 (b).** One read, and it is what resolves a delivery
+                // whose answer was lost: seen means the delivery is done, not
+                // seen means nothing landed and a re-send is allowed. Hooked
+                // here, in the single place a screen is actually read, so the
+                // plain read and the settling read cannot disagree about it.
+                self.resolve_delivery_by_screen(target, needle, seen);
                 Outcome::Done((seen, slice.lines))
             }
             Outcome::Refused(r) => Outcome::Refused(r),
@@ -1348,17 +1749,41 @@ impl<T: Transport> SessionClient<T> {
     /// Only a positive sighting clears the submission; absence is not evidence
     /// against it, so the unknown stands. Nothing is cleared by elapsed time or
     /// a retry count, and nothing is re-sent here.
-    pub(crate) fn settle_submission(
+    ///
+    /// **Wave23Review (i).** Private, and carrying its own send-attempt gate.
+    /// Both halves of that: the check below used to sit in
+    /// `settle_submission_durable` *around* this call, so any other in-crate
+    /// caller settled with no such check at all; and `pub(crate)` was what made
+    /// such a caller possible. Neither is true now.
+    fn settle_submission(
         &mut self,
         target: &SessionTarget,
         marker: &str,
         lines: u32,
+        sent: bool,
     ) -> Outcome<bool> {
         if let Some(r) = self.gate_preflight() {
             return Outcome::Refused(r);
         }
         if let Some(r) = self.ownership_of(target) {
             return Outcome::Refused(r);
+        }
+        // **Wave19Review finding 1, moved in (Wave23Review (i)).** A submit
+        // refused *after* its reservation leaves a `Pending` row with nothing
+        // sent, and a sighting would then close it — recording a submission
+        // that never left. Settling requires a send attempt left unresolved; a
+        // refusal is not one.
+        //
+        // `sent` is that fact, and it is a **parameter** rather than a read of
+        // `in_flight` (Host16 (a)). `in_flight` is process memory, and the
+        // engine is one process per request: on the op surface the settle half
+        // always began with an empty map, so it answered `submission_not_sent`
+        // for a keystroke that really was sent and whose answer was lost. The
+        // durable caller passes the journal's own departure record; an
+        // in-process caller passes `submission_unresolved`. The gate stays
+        // inside this function either way.
+        if !sent {
+            return Outcome::Refused(Refusal::SubmissionNotSent);
         }
         if marker.is_empty() || self.echoes_delivery(target, marker) {
             return Outcome::Refused(Refusal::EvidenceIndistinguishable);
@@ -1390,7 +1815,7 @@ impl<T: Transport> SessionClient<T> {
     /// transport's `detach_viewer` is the nondeleting path and the destructive
     /// one is never reached from here. Ownership survives a detach, so the
     /// session can be re-read later (D04-CH).
-    pub(crate) fn detach(&mut self, target: &SessionTarget) -> Outcome<()> {
+    fn detach(&mut self, target: &SessionTarget) -> Outcome<()> {
         if let Some(r) = self.gate_preflight() {
             return Outcome::Refused(r);
         }
@@ -1446,6 +1871,27 @@ impl<T: Transport> SessionClient<T> {
         }
         if let Some(r) = self.ownership_of(target) {
             return Err(r);
+        }
+        // **D04-R, the stop rule's weak leg.** Ownership above answered from
+        // this client's own receipt for this exact id and generation — honest,
+        // and a past claim. If the backend re-issued the name to a new session
+        // it answers leg 3 about *that* session, so all three legs hold and the
+        // stop ends someone else's work. The creation identity is the one fact
+        // the backend cannot silently re-issue, so it is compared here, before
+        // the witness is minted and therefore before anything can be sent.
+        //
+        // Only a genuine disagreement refuses. Either side absent means the
+        // comparison did not happen: see `Transport::creation_identity` for why
+        // that is neither a match nor a mismatch.
+        if let (Some(receipt), Some(now)) = (
+            self.owned
+                .get(target)
+                .and_then(|r| r.creation_identity.clone()),
+            self.transport.creation_identity(target),
+        ) {
+            if receipt != now {
+                return Err(Refusal::IdentityReissued);
+            }
         }
         Ok(StopCleared {
             target: target.clone(),
@@ -1542,7 +1988,7 @@ impl<T: Transport> SessionClient<T> {
     /// be stopped to tidy up. Because the comparison is the full target —
     /// generation included — a re-used id simply does not match, the old stop
     /// is confirmed, and the new session is left entirely alone (D04-R).
-    pub(crate) fn confirm_stop(&mut self, target: &SessionTarget) -> Outcome<bool> {
+    fn confirm_stop(&mut self, target: &SessionTarget) -> Outcome<bool> {
         if let Some(r) = self.gate_preflight() {
             return Outcome::Refused(r);
         }
@@ -1816,6 +2262,10 @@ mod tests {
         submitted: Vec<String>,
         stopped: Vec<String>,
         detached: Vec<String>,
+        /// D04-R: the creation identity this fake backend reports **now**. A
+        /// dummy value; re-issuing a name is modelled by changing it between
+        /// the create and the stop.
+        identity_now: Option<String>,
         /// Answer every `info` with this record, whatever was asked for. A real
         /// server can do exactly this — the id was re-used, or the daemon
         /// answered about its own idea of the session — and the client must not
@@ -1844,11 +2294,19 @@ mod tests {
                 detached: Vec::new(),
                 info_override: None,
                 strict_generation: false,
+                identity_now: None,
             }
         }
 
         fn with(mut self, record: SessionRecord) -> Self {
             self.sessions.push(record);
+            self
+        }
+
+        /// Set the creation identity this fake reports from now on. Called
+        /// once before the create and again to model a re-issue.
+        fn identifying(mut self, identity: &str) -> Self {
+            self.identity_now = Some(identity.to_string());
             self
         }
 
@@ -1891,6 +2349,7 @@ mod tests {
                     Outcome::Done(CreateReceipt {
                         target: plan.target.clone(),
                         attempt: plan.attempt.clone(),
+                        creation_identity: self.identity_now.clone(),
                     })
                 }
             }
@@ -1972,6 +2431,10 @@ mod tests {
             // stays in the listing, which is what the D04-CH case asserts.
             self.detached.push(target.session_id.clone());
             Outcome::Done(())
+        }
+
+        fn creation_identity(&mut self, _target: &SessionTarget) -> Option<String> {
+            self.identity_now.clone()
         }
 
         fn stop_owned(&mut self, target: &SessionTarget) -> Outcome<()> {
@@ -3249,7 +3712,7 @@ mod tests {
         // evidence instead of quietly answering `false`.
         c.set_screen(vec!["$ MARK-1".into()]);
         assert_eq!(
-            c.settle_submission(&t, "MARK-1", 10),
+            c.settle_submission(&t, "MARK-1", 10, c.submission_unresolved(&t)),
             Outcome::Refused(Refusal::EvidenceIndistinguishable)
         );
         assert_eq!(c.submit(&t), Outcome::Refused(Refusal::SubmissionInFlight));
@@ -3267,7 +3730,7 @@ mod tests {
 
         c.set_screen(vec!["$ MARK-1".into(), "RESULT-OK".into(), "$ ".into()]);
         assert_eq!(
-            c.settle_submission(&t, "RESULT-OK", 10),
+            c.settle_submission(&t, "RESULT-OK", 10, c.submission_unresolved(&t)),
             Outcome::Done(true)
         );
         assert_eq!(c.calls().submit, 1, "no resend was used to settle it");
@@ -3288,7 +3751,7 @@ mod tests {
         // against it either, so the target stays unsubmittable.
         c.set_screen(vec!["$ MARK-1".into()]);
         assert_eq!(
-            c.settle_submission(&t, "RESULT-OK", 10),
+            c.settle_submission(&t, "RESULT-OK", 10, c.submission_unresolved(&t)),
             Outcome::Done(false)
         );
         assert_eq!(c.submit(&t), Outcome::Refused(Refusal::SubmissionInFlight));
@@ -3388,6 +3851,96 @@ mod tests {
         assert_eq!(c.stopped(), &["syn-1".to_string()]);
     }
 
+    // ------------------------------------- D04-R: the creation's own identity
+
+    /// **D04-R / item 5, the case that matters.** The backend re-issues the
+    /// same id *and* generation to a new session and records it for **this very
+    /// attempt**, so every fact the entry compared before agrees: ownership
+    /// (the receipt), the record's `created_for`, the generation, readiness.
+    /// Only the creation identity disagrees, and it refuses.
+    ///
+    /// Measured on the predecessor (`host14b-logs/870-red-item5-d04r.log`):
+    /// `d04r_a_reissued_name_recorded_for_this_attempt_is_the_open_case` shows
+    /// `stop_precheck` **clearing** there, so the stop would be sent.
+    #[test]
+    fn a_reissued_creation_identity_refuses_the_stop_and_sends_nothing() {
+        let mut c = client(Dummy::new().identifying("epoch-1"), &enabling_report());
+        let p = plan("syn-1", 7);
+        assert!(matches!(c.create_session(&p), Outcome::Done(_)));
+        c.transport.sessions.push(owned_record("syn-1", 7));
+
+        // Ours is gone and the name was re-issued: the backend now reports a
+        // different creation identity for the same (id, generation).
+        c.transport.identity_now = Some("epoch-2".into());
+
+        assert_eq!(
+            c.stop_precheck(&p.target).err(),
+            Some(Refusal::IdentityReissued),
+            "the name was re-issued, so leg 2 refuses instead of passing"
+        );
+        assert_eq!(c.calls().stop, 0, "and nothing was sent");
+        assert!(
+            c.transport.sessions.iter().any(|s| s.target.is(&p.target)),
+            "the session now wearing the name was not touched"
+        );
+    }
+
+    /// The control: an unchanged identity still clears. Without this the
+    /// refusal above could be "any backend that answers is refused".
+    #[test]
+    fn an_unchanged_creation_identity_still_clears_the_stop() {
+        let mut c = client(Dummy::new().identifying("epoch-1"), &enabling_report());
+        let p = plan("syn-1", 7);
+        assert!(matches!(c.create_session(&p), Outcome::Done(_)));
+        c.transport.sessions.push(owned_record("syn-1", 7));
+
+        assert!(
+            c.stop_precheck(&p.target).is_ok(),
+            "same creation, same identity: nothing refuses it"
+        );
+    }
+
+    /// **What happens when the backend supplies none**, stated as a test rather
+    /// than only in prose: the comparison does not run and the stop proceeds on
+    /// the three legs as before. Not a mismatch (that would make every honest
+    /// transport unstoppable) and not a match (nothing was compared). The
+    /// re-use hole stays open for such a backend — see `Host14.md`.
+    #[test]
+    fn a_backend_that_supplies_no_creation_identity_is_neither_matched_nor_refused() {
+        let mut c = client(Dummy::new(), &enabling_report());
+        let p = plan("syn-1", 7);
+        assert!(matches!(c.create_session(&p), Outcome::Done(_)));
+        c.transport.sessions.push(owned_record("syn-1", 7));
+
+        assert_eq!(
+            c.transport.creation_identity(&p.target),
+            None,
+            "this backend supplies none"
+        );
+        assert!(
+            c.stop_precheck(&p.target).is_ok(),
+            "so the check cannot run and the stop proceeds as before"
+        );
+    }
+
+    /// And the half that makes the pair a real comparison: a receipt with no
+    /// identity against a backend that now reports one. Still not a mismatch —
+    /// this client never held an identity to disagree with.
+    #[test]
+    fn a_receipt_without_an_identity_does_not_refuse_against_a_backend_that_has_one() {
+        let mut c = client(Dummy::new(), &enabling_report());
+        let p = plan("syn-1", 7);
+        assert!(matches!(c.create_session(&p), Outcome::Done(_)));
+        c.transport.sessions.push(owned_record("syn-1", 7));
+
+        c.transport.identity_now = Some("epoch-9".into());
+
+        assert!(
+            c.stop_precheck(&p.target).is_ok(),
+            "nothing was compared, so nothing disagrees"
+        );
+    }
+
     // --------------------------------------- the permit -> effect window
 
     /// A clock the test drives, shared by value-copies.
@@ -3449,6 +4002,50 @@ mod tests {
             kind: &str,
         ) -> Result<(), crate::provider::JournalRefusal> {
             crate::provider::AttemptJournal::complete(&self.inner, task, attempt, kind)
+        }
+
+        // store9's three, forwarded to the real journal.
+        //
+        // **They have to be stated.** They are defaulted on the port, and a
+        // wrapper that forwards only the old three silently gets a
+        // `reserve_write_ahead` that makes no promise and a `dispatch` that
+        // answers `Unknown` — "possibly sent" — for a gate where nothing was
+        // ever sent. That is exactly how the refused-submit case below started
+        // passing a settle it must refuse, which is how this was found.
+        fn reserve_write_ahead(
+            &self,
+            task: &str,
+            attempt: &str,
+            kind: &str,
+        ) -> Result<(), crate::provider::JournalRefusal> {
+            let out = crate::provider::AttemptJournal::reserve_write_ahead(
+                &self.inner,
+                task,
+                attempt,
+                kind,
+            );
+            // The fsync lands here, and so does the lapse.
+            self.clock
+                .advance(self.cost_ms.load(std::sync::atomic::Ordering::Relaxed));
+            out
+        }
+
+        fn mark_dispatched(
+            &self,
+            task: &str,
+            attempt: &str,
+            kind: &str,
+        ) -> Result<(), crate::provider::JournalRefusal> {
+            crate::provider::AttemptJournal::mark_dispatched(&self.inner, task, attempt, kind)
+        }
+
+        fn dispatch(
+            &self,
+            task: &str,
+            attempt: &str,
+            kind: &str,
+        ) -> Result<crate::attempt_store::Dispatch, crate::provider::JournalRefusal> {
+            crate::provider::AttemptJournal::dispatch(&self.inner, task, attempt, kind)
         }
     }
 
@@ -3545,6 +4142,181 @@ mod tests {
                 KIND_SUBMIT
             ),
             Ok(crate::provider::Stage::Pending),
+        );
+    }
+
+    /// **Wave19Review, finding 1 — Red.** A submit refused *after* its
+    /// reservation leaves `Pending`, and `settle_submission_durable` reads any
+    /// `Pending` as "a submission is open". So a marker the session already
+    /// shows — not delivered by this client, so `echoes_delivery` does not
+    /// exclude it — settles a submission that **never left this process**.
+    ///
+    /// The reviewer's sequence exactly: deliver nothing; let `submit_durable`
+    /// reserve and then refuse under lapsed evidence; settle on a pre-existing
+    /// marker. Today that answers `Done(true)` and writes `Completed`.
+    #[test]
+    fn a_refused_submit_must_not_be_settleable_as_a_succeeded_one() {
+        let root = journal_root();
+        let clock = SharedClock::new();
+        let mut engine = engine_clocked(
+            &[Capability::ProcessTool, Capability::ProcessInput],
+            Box::new(clock.clone()),
+            50,
+        );
+        let declared =
+            engine.declare_delivery(policy_scope(), [TOOL.to_string()].into_iter().collect());
+        assert!(declared.accepted());
+        engine
+            .probe_enforcement(&policy_scope(), Lifetime::from_millis(50).unwrap())
+            .expect("evidence installed");
+        engine.consent_mut().record_for(
+            crate::policy::ActKey::for_action(&Action::Deliver { tool: TOOL.into() }, CHANGE, 1),
+            crate::policy::ConsentState::Approved {
+                approver: APPROVER.to_string(),
+            },
+        );
+        let cost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut c = durable_slow(&root, Dummy::new(), clock, cost.clone());
+        let target = target("syn-1", 7);
+        {
+            let mut strict = engine.strict(&policy_scope()).expect("enforceable");
+            assert!(matches!(
+                c.create_session_durable(&plan("syn-1", 7), &mut strict, &spawn_ask()),
+                Outcome::Done(_)
+            ));
+        }
+
+        let ask = crate::policy::Request {
+            scope: policy_scope(),
+            action: Action::Deliver { tool: TOOL.into() },
+            change: Some(CHANGE.into()),
+            revision: 1,
+        };
+
+        // **Nothing is delivered.** The reservation then costs more than the
+        // evidence has left, so the submit reserves and refuses.
+        cost.store(80, std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut strict = engine.strict(&policy_scope()).expect("still enforceable");
+            assert_eq!(
+                c.submit_durable(&target, &mut strict, &ask, TOOL),
+                Outcome::Refused(Refusal::ScopeLost),
+                "the submit refuses under lapsed evidence"
+            );
+        }
+        assert!(
+            c.client.submitted().is_empty(),
+            "and the keystroke was never sent"
+        );
+        assert_eq!(
+            crate::provider::AttemptJournal::status(
+                &real_journal(&root),
+                "1384",
+                "a-1",
+                KIND_SUBMIT
+            ),
+            Ok(crate::provider::Stage::Pending),
+            "the row is Pending with nothing sent — the documented price of refusing"
+        );
+
+        // The session already shows this text. It was never delivered by this
+        // client, so `echoes_delivery` does not exclude it.
+        c.client.transport.screen = vec!["MARK-1".to_string()];
+
+        // Evidence is re-armed so that settling is judged on the journal, not
+        // refused earlier for a lapsed proof.
+        cost.store(0, std::sync::atomic::Ordering::Relaxed);
+        engine
+            .probe_enforcement(&policy_scope(), Lifetime::from_millis(60_000).unwrap())
+            .expect("evidence re-installed");
+        let mut strict = engine.strict(&policy_scope()).expect("enforceable again");
+
+        let settled = c.settle_submission_durable(&target, "MARK-1", 10, &mut strict, &ask, TOOL);
+
+        assert_eq!(
+            settled,
+            Outcome::Refused(Refusal::SubmissionNotSent),
+            "a submission that never left this process cannot be settled by a sighting"
+        );
+        assert_eq!(
+            crate::provider::AttemptJournal::status(
+                &real_journal(&root),
+                "1384",
+                "a-1",
+                KIND_SUBMIT
+            ),
+            Ok(crate::provider::Stage::Pending),
+            "and the row is not completed"
+        );
+    }
+
+    /// **Wave19Review finding 2 — the pinned case.** Delivery is deliberately
+    /// ungated, and this is what that is allowed to mean: repeated deliveries
+    /// all land, **no submit row is ever written**, and the submission gate is
+    /// still `Absent` afterwards, so the one irreversible step in D03 is
+    /// untouched by any number of deliveries (`D03-B`: no_enter never submits).
+    ///
+    /// The contrast is the point: `submit_durable` reserves, delivery does not,
+    /// and the spec asks for serialization of 제출 only (`../in/D.md:49`).
+    #[test]
+    fn a_delivery_needs_no_durable_record_and_cannot_submit() {
+        let root = journal_root();
+        let mut engine = engine_with_evidence(&[Capability::ProcessTool, Capability::ProcessInput]);
+        let declared =
+            engine.declare_delivery(policy_scope(), [TOOL.to_string()].into_iter().collect());
+        assert!(declared.accepted());
+        engine
+            .probe_enforcement(&policy_scope(), Lifetime::from_millis(60_000).unwrap())
+            .expect("evidence installed");
+        engine.consent_mut().record_for(
+            crate::policy::ActKey::for_action(&Action::Deliver { tool: TOOL.into() }, CHANGE, 1),
+            crate::policy::ConsentState::Approved {
+                approver: APPROVER.to_string(),
+            },
+        );
+        let mut c = durable_real(&root, Dummy::new());
+        let target = target("syn-1", 7);
+        {
+            let mut strict = engine.strict(&policy_scope()).expect("enforceable");
+            assert!(matches!(
+                c.create_session_durable(&plan("syn-1", 7), &mut strict, &spawn_ask()),
+                Outcome::Done(_)
+            ));
+        }
+
+        let ask = crate::policy::Request {
+            scope: policy_scope(),
+            action: Action::Deliver { tool: TOOL.into() },
+            change: Some(CHANGE.into()),
+            revision: 1,
+        };
+
+        // Three deliveries, all authorised, all landing.
+        for text in ["MARK-1", "MARK-2", "MARK-3"] {
+            let mut strict = engine.strict(&policy_scope()).expect("enforceable");
+            assert_eq!(
+                c.deliver_no_enter_durable(&target, text, &mut strict, &ask, TOOL),
+                Outcome::Done(()),
+                "delivery is not rate-limited by any durable gate"
+            );
+        }
+
+        // Nothing was submitted by any of them (D03-B).
+        assert!(
+            c.client.submitted().is_empty(),
+            "no_enter never submits, however many times it is called"
+        );
+        // And no record was written for the delivery act, so the submission
+        // gate is untouched and the single keystroke is still available.
+        assert_eq!(
+            crate::provider::AttemptJournal::status(
+                &real_journal(&root),
+                "1384",
+                "a-1",
+                KIND_SUBMIT
+            ),
+            Ok(crate::provider::Stage::Absent),
+            "delivery writes no submit row: the one gated act is still unspent"
         );
     }
 }

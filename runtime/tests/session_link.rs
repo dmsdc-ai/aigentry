@@ -8,9 +8,9 @@
 //! Every identifier is a dummy label, and no refusal below carries a value.
 
 use aigentry_runtime::session_link::{
-    decide_intent, is_label, observe, Activity, AttemptRef, Completion, Connection, Intent,
-    LabelField, LinkRequest, NextAction, Observation, Ownership, Planned, Refusal, ResultRef,
-    Target,
+    decide_intent, is_label, observe, Activity, AttemptRef, Completion, Condition, Connection,
+    Intent, LabelField, LinkRequest, NextAction, Observation, Ownership, Planned, Refusal,
+    ResultRef, Settlement, Target, Typing,
 };
 
 const HOST: &str = "host-a";
@@ -251,7 +251,10 @@ fn c06_x_a_cancel_for_another_generation_is_refused_as_remote() {
     // And the current session is untouched: the refusal plans nothing at all.
     assert_eq!(
         decide_intent(&request, &Intent::Cancel { target: target(2) }),
-        Ok(Planned::RequestStop { target: target(2) }),
+        Ok(Planned::RequestStop {
+            target: target(2),
+            condition: Condition::LinkIsLive
+        }),
         "only the session actually addressed is ever planned for"
     );
 }
@@ -345,10 +348,25 @@ fn c06_r_closing_and_reopening_keeps_the_existing_session() {
     ]);
     let view = view_of(&request);
     assert_eq!(view.connection, Connection::Detached, "the session remains");
+    // Changed (old value: `vec![Reconnect]`). Closing the link is not ending
+    // the session: its screen is still readable and the owner still ends what
+    // it made. Close is *not* offered again.
     assert_eq!(
         view.next,
-        vec![aigentry_runtime::session_link::NextAction::Reconnect]
+        vec![
+            NextAction::Reconnect,
+            NextAction::ReadScreen,
+            NextAction::Cancel
+        ]
     );
+    assert!(!view.next.contains(&NextAction::CloseLink));
+    for action in &view.next {
+        assert_eq!(
+            view.condition_for(*action),
+            Some(Condition::ConfirmHostAndGeneration),
+            "{action:?} must be advertised under a fresh identity check"
+        );
+    }
     // The plan re-attaches; it carries no command and is not an execution.
     assert_eq!(
         decide_intent(&request, &Intent::Reconnect { target: target(2) }),
@@ -402,13 +420,19 @@ fn c06_r_a_replaced_session_quarantines_its_earlier_events() {
 fn c06_r_ending_releases_only_this_attempts_own_link() {
     let request = owned(vec![
         Observation::LinkOpened { target: target(2) },
+        // c6g fixture: the stop this attempt asked for. Without it the stop is
+        // one nobody requested and `ConfirmStop` is withdrawn; the assertion
+        // below is unchanged.
+        Observation::StopRequested { target: target(2) },
         Observation::StopConfirmed { target: target(2) },
     ]);
     let view = view_of(&request);
     assert_eq!(view.connection, Connection::Ended);
+    // Changed (old value: `vec![ReleaseOwnedLink]`): a confirmed stop is now
+    // confirmable, which sends nothing.
     assert_eq!(
         view.next,
-        vec![aigentry_runtime::session_link::NextAction::ReleaseOwnedLink]
+        vec![NextAction::ReleaseOwnedLink, NextAction::ConfirmStop]
     );
     assert_eq!(
         decide_intent(&request, &Intent::Close { target: target(2) }),
@@ -614,7 +638,10 @@ fn c6b_b1_a_stale_view_cannot_authorise_a_stop() {
     assert_eq!(view_of(&live).connection, Connection::Linked);
     assert_eq!(
         decide_intent(&live, &Intent::Cancel { target: target(2) }),
-        Ok(Planned::RequestStop { target: target(2) })
+        Ok(Planned::RequestStop {
+            target: target(2),
+            condition: Condition::LinkIsLive
+        })
     );
 }
 
@@ -672,10 +699,12 @@ fn c6b_f1_cancel_agrees_in_every_state_both_ways() {
         (vec![], Connection::Unlinked, false),
         (vec![link.clone()], Connection::Linked, true),
         (vec![link.clone(), hold.clone()], Connection::Linked, false),
+        // Changed: a released link no longer withdraws the owner's stop. It is
+        // advertised under `ConfirmHostAndGeneration` (old value: false).
         (
             vec![link.clone(), Observation::LinkClosed { target: target(2) }],
             Connection::Detached,
-            false,
+            true,
         ),
         (
             vec![
@@ -712,7 +741,18 @@ fn c6b_f1_cancel_agrees_in_every_state_both_ways() {
             "the gate disagreed with the view for {observations:?}: {planned:?}"
         );
         if cancel_available {
-            assert_eq!(planned, Ok(Planned::RequestStop { target: target(2) }));
+            // The answer carries the condition the view advertised it under,
+            // and the two are the same by construction.
+            let condition = view
+                .condition_for(aigentry_runtime::session_link::NextAction::Cancel)
+                .expect("an advertised action has a condition");
+            assert_eq!(
+                planned,
+                Ok(Planned::RequestStop {
+                    target: target(2),
+                    condition
+                })
+            );
         }
     }
 }
@@ -760,7 +800,9 @@ fn c6c_a_cancel_off_the_link_is_refused_by_state() {
         Err(Refusal::NotLinked)
     );
 
-    // Detached: the session is still there; the way back is a reconnect.
+    // Detached: the session is still there. Changed (old value:
+    // `Err(Refusal::LinkDetached)`) — the owner still ends what it made, and
+    // the answer says it stands on re-identifying the session first.
     let detached = owned(vec![
         Observation::LinkOpened { target: target(2) },
         Observation::LinkClosed { target: target(2) },
@@ -768,7 +810,10 @@ fn c6c_a_cancel_off_the_link_is_refused_by_state() {
     assert_eq!(view_of(&detached).connection, Connection::Detached);
     assert_eq!(
         decide_intent(&detached, &Intent::Cancel { target: target(2) }),
-        Err(Refusal::LinkDetached)
+        Ok(Planned::RequestStop {
+            target: target(2),
+            condition: Condition::ConfirmHostAndGeneration
+        })
     );
     // And the reconnect it points at is plannable.
     assert_eq!(
@@ -932,5 +977,480 @@ fn c6d_every_wire_name_is_stable_and_unchanged() {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), group.len(), "two variants share one name");
+    }
+}
+
+// ── Wave29 Part 1 · the released state, typing and settlement ─────────────
+
+/// After a release the owner may still stop its session and still read its
+/// screen — each only together with a fresh identity check, which the kernel
+/// states as a condition of the answer rather than leaving to the caller.
+#[test]
+fn c6e_a_released_link_keeps_the_stop_and_the_screen_under_a_condition() {
+    let detached = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::LinkClosed { target: target(2) },
+    ]);
+    let view = view_of(&detached);
+    assert_eq!(view.connection, Connection::Detached);
+    assert!(view.next.contains(&NextAction::ReadScreen));
+    assert!(view.next.contains(&NextAction::Cancel));
+    assert_eq!(
+        view.condition_for(NextAction::ReadScreen),
+        Some(Condition::ConfirmHostAndGeneration)
+    );
+    assert_eq!(
+        decide_intent(&detached, &Intent::Cancel { target: target(2) }),
+        Ok(Planned::RequestStop {
+            target: target(2),
+            condition: Condition::ConfirmHostAndGeneration
+        })
+    );
+    // A live link needs no such proof, and the two conditions are different
+    // values — not a difference in wording.
+    let live = owned(vec![Observation::LinkOpened { target: target(2) }]);
+    assert_eq!(
+        view_of(&live).condition_for(NextAction::ReadScreen),
+        Some(Condition::LinkIsLive)
+    );
+    assert_ne!(Condition::LinkIsLive, Condition::ConfirmHostAndGeneration);
+    // An action nobody advertised has no condition — which is not the same as
+    // an unconditional one.
+    assert_eq!(view_of(&live).condition_for(NextAction::Reconnect), None);
+}
+
+/// Every advertised action is advertised under exactly one condition, in every
+/// state a sequence of observations can reach.
+#[test]
+fn c6e_every_advertised_action_carries_exactly_one_condition() {
+    for observations in [
+        vec![],
+        vec![Observation::LinkOpened { target: target(2) }],
+        vec![
+            Observation::LinkOpened { target: target(2) },
+            Observation::LinkClosed { target: target(2) },
+        ],
+        vec![
+            Observation::LinkOpened { target: target(2) },
+            Observation::StopConfirmed { target: target(2) },
+        ],
+    ] {
+        let view = view_of(&owned(observations.clone()));
+        assert_eq!(
+            view.conditions.len(),
+            view.next.len(),
+            "{observations:?}: {:?}",
+            view.conditions
+        );
+        for action in &view.next {
+            assert!(
+                view.condition_for(*action).is_some(),
+                "{action:?} advertised bare in {observations:?}"
+            );
+        }
+    }
+}
+
+/// Typing needs a live link. It is refused when the link was released — with
+/// its own reason, not a stop's — and after the session ended.
+#[test]
+fn c6e_typing_requires_a_live_link() {
+    let live = owned(vec![Observation::LinkOpened { target: target(2) }]);
+    assert!(view_of(&live).next.contains(&NextAction::SendInput));
+    for part in [Typing::Deliver, Typing::Submit] {
+        let planned = decide_intent(
+            &live,
+            &Intent::Type {
+                target: target(2),
+                part,
+            },
+        );
+        assert_eq!(
+            planned,
+            Ok(Planned::SendInput {
+                target: target(2),
+                part
+            })
+        );
+        // Typing asks the service for something; it is never settled here.
+        assert_eq!(planned.unwrap().settlement(), Settlement::AwaitsService);
+    }
+    // Deliver and submit are two acts, and the answer keeps them apart.
+    assert_ne!(Typing::Deliver, Typing::Submit);
+    assert_eq!(Typing::Deliver.name(), "deliver");
+    assert_eq!(Typing::Submit.name(), "submit");
+
+    let detached = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::LinkClosed { target: target(2) },
+    ]);
+    assert!(!view_of(&detached).next.contains(&NextAction::SendInput));
+    assert_eq!(
+        decide_intent(
+            &detached,
+            &Intent::Type {
+                target: target(2),
+                part: Typing::Deliver
+            }
+        ),
+        Err(Refusal::LinkReleasedForTyping)
+    );
+
+    let unlinked = owned(vec![]);
+    assert_eq!(
+        decide_intent(
+            &unlinked,
+            &Intent::Type {
+                target: target(2),
+                part: Typing::Submit
+            }
+        ),
+        Err(Refusal::NotLinked)
+    );
+
+    let ended = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::StopConfirmed { target: target(2) },
+    ]);
+    assert_eq!(
+        decide_intent(
+            &ended,
+            &Intent::Type {
+                target: target(2),
+                part: Typing::Deliver
+            }
+        ),
+        Err(Refusal::AlreadyEnded)
+    );
+}
+
+/// Wave23Review: `StopSettled` was reachable without a stop ever requested.
+///
+/// The observations are the owner's own, in order, and nobody asked for a stop:
+/// the caller simply says the service confirmed one. c6g adds the fact
+/// `StopRequested` records, and `ConfirmStop` needs both — the request and the
+/// confirmation. The view withdraws the action as well as refusing the intent,
+/// so the two still agree (c6f).
+#[test]
+fn c6g_confirming_a_stop_needs_a_stop_to_have_been_requested() {
+    let never_asked = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::StopConfirmed { target: target(2) },
+    ]);
+    let view = view_of(&never_asked);
+    assert_eq!(view.connection, Connection::Ended, "the service did answer");
+    assert!(!view.stop_requested, "and nobody asked");
+    assert!(
+        !view.next.contains(&NextAction::ConfirmStop),
+        "so it is not advertised"
+    );
+    assert_eq!(
+        decide_intent(&never_asked, &Intent::ConfirmStop { target: target(2) }),
+        Err(Refusal::StopNotRequested),
+        "a confirmation nobody asked for settles nothing"
+    );
+
+    // The same observations with the request this attempt made do settle.
+    let asked = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::StopRequested { target: target(2) },
+        Observation::StopConfirmed { target: target(2) },
+    ]);
+    assert!(view_of(&asked).stop_requested);
+    assert_eq!(
+        decide_intent(&asked, &Intent::ConfirmStop { target: target(2) }),
+        Ok(Planned::StopSettled { target: target(2) })
+    );
+
+    // A request with no confirmation is the other complaint, not this one: the
+    // two refusals are distinct facts and neither stands in for the other.
+    let asked_only = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::StopRequested { target: target(2) },
+    ]);
+    assert_eq!(
+        decide_intent(&asked_only, &Intent::ConfirmStop { target: target(2) }),
+        Err(Refusal::StopNotConfirmed)
+    );
+    assert_ne!(Refusal::StopNotRequested, Refusal::StopNotConfirmed);
+
+    // A request is still only an observation: it never advances the connection
+    // or settles anything by itself.
+    assert_eq!(view_of(&asked_only).connection, Connection::Linked);
+}
+
+/// Confirming a stop sends nothing, so it is judged by settlement rather than
+/// by what it asks for — and there is nothing to confirm until the service
+/// confirmed a stop.
+#[test]
+fn c6e_confirming_a_stop_sends_nothing_and_needs_a_confirmed_stop() {
+    let ended = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        // c6g fixture: a stop this attempt asked for, so there is one to
+        // confirm. No assertion in this case changed.
+        Observation::StopRequested { target: target(2) },
+        Observation::StopConfirmed { target: target(2) },
+    ]);
+    let planned = decide_intent(&ended, &Intent::ConfirmStop { target: target(2) });
+    assert_eq!(planned, Ok(Planned::StopSettled { target: target(2) }));
+    assert_eq!(planned.unwrap().settlement(), Settlement::NothingToSend);
+
+    // Every other answer in that state, by contrast, either asks the service
+    // for something or releases this attempt's own link.
+    assert_eq!(
+        decide_intent(&ended, &Intent::Close { target: target(2) })
+            .unwrap()
+            .settlement(),
+        Settlement::NothingToSend
+    );
+    let live = owned(vec![Observation::LinkOpened { target: target(2) }]);
+    assert_eq!(
+        decide_intent(&live, &Intent::Cancel { target: target(2) })
+            .unwrap()
+            .settlement(),
+        Settlement::AwaitsService
+    );
+
+    // No confirmed stop, nothing to confirm — in every other state, and it is
+    // not the already-ended complaint.
+    for observations in [
+        vec![],
+        vec![Observation::LinkOpened { target: target(2) }],
+        vec![
+            Observation::LinkOpened { target: target(2) },
+            Observation::LinkClosed { target: target(2) },
+        ],
+    ] {
+        assert_eq!(
+            decide_intent(
+                &owned(observations.clone()),
+                &Intent::ConfirmStop { target: target(2) }
+            ),
+            Err(Refusal::StopNotConfirmed),
+            "{observations:?}"
+        );
+    }
+    assert_ne!(Refusal::StopNotConfirmed, Refusal::AlreadyEnded);
+}
+
+/// Close is not offered twice: a link already let go cannot be let go again,
+/// and a link nobody opened cannot be closed.
+#[test]
+fn c6e_close_is_not_offered_twice() {
+    let detached = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::LinkClosed { target: target(2) },
+    ]);
+    assert!(!view_of(&detached).next.contains(&NextAction::CloseLink));
+    assert_eq!(
+        decide_intent(&detached, &Intent::Close { target: target(2) }),
+        Err(Refusal::LinkDetached)
+    );
+
+    let unlinked = owned(vec![]);
+    assert!(!view_of(&unlinked).next.contains(&NextAction::CloseLink));
+    assert_eq!(
+        decide_intent(&unlinked, &Intent::Close { target: target(2) }),
+        Err(Refusal::NotLinked)
+    );
+
+    // A live link still closes exactly once.
+    let live = owned(vec![Observation::LinkOpened { target: target(2) }]);
+    assert!(view_of(&live).next.contains(&NextAction::CloseLink));
+    assert_eq!(
+        decide_intent(&live, &Intent::Close { target: target(2) }),
+        Ok(Planned::ReleaseOwnLink { target: target(2) })
+    );
+}
+
+/// The new names cross the wire as themselves, and no two collide.
+#[test]
+fn c6e_the_new_names_are_explicit_and_distinct() {
+    assert_eq!(NextAction::SendInput.name(), "send_input");
+    assert_eq!(NextAction::ConfirmStop.name(), "confirm_stop");
+    assert_eq!(
+        Refusal::LinkReleasedForTyping.name(),
+        "link_released_for_typing"
+    );
+    assert_eq!(Refusal::StopNotConfirmed.name(), "stop_not_confirmed");
+    assert_eq!(Condition::LinkIsLive.name(), "link_is_live");
+    assert_eq!(
+        Condition::ConfirmHostAndGeneration.name(),
+        "confirm_host_and_generation"
+    );
+    assert_eq!(
+        Condition::SessionAlreadyStopped.name(),
+        "session_already_stopped"
+    );
+    assert_eq!(Settlement::AwaitsService.name(), "awaits_service");
+    assert_eq!(Settlement::NothingToSend.name(), "nothing_to_send");
+
+    let names = [
+        Condition::LinkIsLive.name(),
+        Condition::ConfirmHostAndGeneration.name(),
+        Condition::SessionAlreadyStopped.name(),
+        Settlement::AwaitsService.name(),
+        Settlement::NothingToSend.name(),
+        Typing::Deliver.name(),
+        Typing::Submit.name(),
+    ];
+    for (i, a) in names.iter().enumerate() {
+        for b in &names[i + 1..] {
+            assert_ne!(a, b, "two names collide");
+        }
+    }
+}
+
+// ── C6f · nothing `next_actions` withdrew is plannable ────────────────────
+
+/// Every view the kernel can be in, with a label.
+fn every_view() -> Vec<(&'static str, LinkRequest)> {
+    vec![
+        ("nothing observed", owned(vec![])),
+        (
+            "linked",
+            owned(vec![Observation::LinkOpened { target: target(2) }]),
+        ),
+        (
+            "linked and busy",
+            owned(vec![
+                Observation::LinkOpened { target: target(2) },
+                Observation::ActivitySeen { target: target(2) },
+            ]),
+        ),
+        (
+            "detached",
+            owned(vec![
+                Observation::LinkOpened { target: target(2) },
+                Observation::LinkClosed { target: target(2) },
+            ]),
+        ),
+        (
+            "detached twice over",
+            owned(vec![
+                Observation::LinkOpened { target: target(2) },
+                Observation::LinkClosed { target: target(2) },
+                Observation::LinkClosed { target: target(2) },
+            ]),
+        ),
+        (
+            "ended",
+            owned(vec![
+                Observation::LinkOpened { target: target(2) },
+                Observation::StopConfirmed { target: target(2) },
+            ]),
+        ),
+        (
+            "ended with a result",
+            owned(vec![
+                Observation::LinkOpened { target: target(2) },
+                Observation::ResultSeen {
+                    target: target(2),
+                    result: result_for(asker()),
+                },
+                Observation::StopConfirmed { target: target(2) },
+            ]),
+        ),
+    ]
+}
+
+/// The reviewer's case: `Intent::Close` had no state check, so an owned
+/// session with **no observations at all** — a link nobody ever opened —
+/// answered `ReleaseOwnLink`, releasing a link that does not exist.
+#[test]
+fn c6f_an_owned_session_with_no_observations_cannot_be_closed() {
+    let request = owned(vec![]);
+    let view = view_of(&request);
+    assert_eq!(view.connection, Connection::Unlinked);
+    assert!(!view.next.contains(&NextAction::CloseLink));
+    assert!(!view.next.contains(&NextAction::ReleaseOwnedLink));
+
+    assert_eq!(
+        decide_intent(&request, &Intent::Close { target: target(2) }),
+        Err(Refusal::NotLinked),
+        "a link nobody opened cannot be released"
+    );
+}
+
+/// The reviewer's second case: close is not offered twice. After `Detached`
+/// the link has already been let go, and `next_actions` says so.
+#[test]
+fn c6f_a_second_close_after_detached_is_refused() {
+    let request = owned(vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::LinkClosed { target: target(2) },
+    ]);
+    let view = view_of(&request);
+    assert_eq!(view.connection, Connection::Detached);
+    assert!(!view.next.contains(&NextAction::CloseLink));
+
+    assert_eq!(
+        decide_intent(&request, &Intent::Close { target: target(2) }),
+        Err(Refusal::LinkDetached),
+        "a link already let go cannot be let go again"
+    );
+}
+
+/// The invariant behind both: for every view and every intent, what
+/// `next_actions` withdrew is not plannable. One sweep, no exceptions, and
+/// each refusal is a refusal of *this* intent rather than a shared default.
+#[test]
+fn c6f_what_next_actions_withdrew_is_never_plannable() {
+    for (label, request) in every_view() {
+        let view = view_of(&request);
+        let plan_for = |intent: &Intent| decide_intent(&request, intent);
+
+        // Close: advertised as `CloseLink` (linked) or `ReleaseOwnedLink`
+        // (ended, for an owner).
+        let close_offered = view.next.contains(&NextAction::CloseLink)
+            || view.next.contains(&NextAction::ReleaseOwnedLink);
+        let close = plan_for(&Intent::Close { target: target(2) });
+        assert_eq!(
+            close.is_ok(),
+            close_offered,
+            "{label}: close answered {close:?} while next_actions says {:?}",
+            view.next
+        );
+
+        // Typing, both parts, against `SendInput`.
+        for part in [Typing::Deliver, Typing::Submit] {
+            let typed = plan_for(&Intent::Type {
+                target: target(2),
+                part,
+            });
+            assert_eq!(
+                typed.is_ok(),
+                view.next.contains(&NextAction::SendInput),
+                "{label}: typing {part:?} answered {typed:?} while next_actions says {:?}",
+                view.next
+            );
+        }
+
+        // Cancel, against `Cancel`.
+        let cancelled = plan_for(&Intent::Cancel { target: target(2) });
+        assert_eq!(
+            cancelled.is_ok(),
+            view.next.contains(&NextAction::Cancel),
+            "{label}: cancel answered {cancelled:?} while next_actions says {:?}",
+            view.next
+        );
+
+        // Confirming a stop, against `ConfirmStop`.
+        let confirmed = plan_for(&Intent::ConfirmStop { target: target(2) });
+        assert_eq!(
+            confirmed.is_ok(),
+            view.next.contains(&NextAction::ConfirmStop),
+            "{label}: confirm-stop answered {confirmed:?} while next_actions says {:?}",
+            view.next
+        );
+
+        // Reconnecting, against `Reconnect`.
+        let reconnected = plan_for(&Intent::Reconnect { target: target(2) });
+        assert_eq!(
+            reconnected.is_ok(),
+            view.next.contains(&NextAction::Reconnect),
+            "{label}: reconnect answered {reconnected:?} while next_actions says {:?}",
+            view.next
+        );
     }
 }

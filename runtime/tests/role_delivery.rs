@@ -1590,6 +1590,24 @@ impl World {
 /// scheduler's answers depend only on its state, so re-walking one would
 /// explore nothing new. Returns (sequences explored, distinct states seen).
 fn explore(world: World, bound: usize) -> (usize, usize) {
+    let walk = explore_counted(world, bound);
+    (walk.sequences, walk.states)
+}
+
+/// What one walk saw, including what it did *not* see: `truncated` is the
+/// number of states the bound cut off — states that were reached for the first
+/// time and whose successors were therefore never generated. A walk with
+/// `truncated == 0` has an empty frontier: every state reachable in this shape
+/// was expanded, so the search is exhaustive for the shape and not merely for
+/// the bound (h6g).
+struct Walk {
+    sequences: usize,
+    states: usize,
+    truncated: usize,
+    deepest: usize,
+}
+
+fn explore_counted(world: World, bound: usize) -> Walk {
     let steps: Vec<Step> = (0..world.slots.len())
         .flat_map(|i| {
             let per_target: Vec<Step> = (0..world.targets.len())
@@ -1609,12 +1627,21 @@ fn explore(world: World, bound: usize) -> (usize, usize) {
 
     let mut seen = std::collections::BTreeSet::new();
     let mut sequences = 0usize;
+    let mut truncated = 0usize;
+    let mut deepest = 0usize;
     let mut stack = vec![(world, Vec::<Step>::new())];
     while let Some((state, path)) = stack.pop() {
         if let Some(why) = state.breach() {
             panic!("after {path:?}: {why}");
         }
-        if !seen.insert(state.signature()) || path.len() == bound {
+        deepest = deepest.max(path.len());
+        let fresh = seen.insert(state.signature());
+        if !fresh || path.len() == bound {
+            // A state seen before needs no second walk; a state seen for the
+            // first time at the bound is the frontier, and is counted as such.
+            if fresh {
+                truncated += 1;
+            }
             sequences += 1;
             continue;
         }
@@ -1630,7 +1657,68 @@ fn explore(world: World, bound: usize) -> (usize, usize) {
         }
         sequences += 1;
     }
-    (sequences, seen.len())
+    Walk {
+        sequences,
+        states: seen.len(),
+        truncated,
+        deepest,
+    }
+}
+
+/// h6g — the smallest searched shape, taken to exhaustion.
+///
+/// Every shape above stops at a fixed bound, so each of them proves a property
+/// only for sequences no longer than that. Here the bound is raised until the
+/// frontier is empty: no state is reached for the first time at the bound, so
+/// every state this shape can reach has been expanded and the invariants hold
+/// for sequences of *any* length, not only short ones. The depth and the state
+/// count at which that happens are printed as measured.
+#[test]
+fn h6g_the_smallest_shape_searched_until_the_frontier_is_empty() {
+    let shape = || {
+        World::new(
+            &[
+                ("task-0", &["work/x", "work/y"]),
+                ("task-1", &["work/y"]),
+                ("task-2", &["work/x"]),
+            ],
+            &["work/x", "work/y"],
+        )
+    };
+    // Raised one step at a time from the bound the sealed case uses. The
+    // ceiling is what this search can afford in a test run; if it is reached
+    // with a non-empty frontier the case says so instead of claiming more.
+    const CEILING: usize = 64;
+    let mut last = None;
+    for bound in 22..=CEILING {
+        let walk = explore_counted(shape(), bound);
+        println!(
+            "h6g three over two: bound {bound}, {} sequences, {} states, \
+             frontier {}, deepest path {}",
+            walk.sequences, walk.states, walk.truncated, walk.deepest
+        );
+        if walk.truncated == 0 {
+            println!(
+                "h6g EXHAUSTIVE: the frontier empties at bound {bound}; \
+                 {} distinct states, deepest path {} steps",
+                walk.states, walk.deepest
+            );
+            assert!(
+                walk.states > 100,
+                "the exhausted search still has to have gone somewhere: {}",
+                walk.states
+            );
+            return;
+        }
+        last = Some((bound, walk));
+    }
+    let (bound, walk) = last.expect("at least one bound was walked");
+    panic!(
+        "NOT EXHAUSTIVE: at the largest bound this run could afford ({bound}) the frontier \
+         still holds {} states out of {} seen (deepest path {}); the invariants are proved \
+         only for sequences of at most {bound} steps",
+        walk.truncated, walk.states, walk.deepest
+    );
 }
 
 /// Three reservations over two targets, with the Wave11 B1 overlap in it:

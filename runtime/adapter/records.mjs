@@ -84,8 +84,25 @@ function canonical(value, depth = 0) {
     if (!Number.isFinite(value)) refuse('body_rejected', 'non-finite number');
     return value;
   }
-  if (Array.isArray(value)) return value.map((item) => canonical(item, depth + 1));
+  if (Array.isArray(value)) {
+    // Wave18 / C2d. The store requires arrays to be dense (`store.mjs:472`).
+    // `map` skips holes and `JSON.stringify` writes them as `null`, so a sparse
+    // array used to be digested here as though the holes were data: the engine
+    // decided over a document the store would then refuse to write. The
+    // pre-write rule and the write rule must refuse the same documents, not
+    // merely agree on the ones both accept.
+    if (Object.keys(value).length !== value.length) {
+      refuse('body_rejected', 'array has holes');
+    }
+    return value.map((item) => canonical(item, depth + 1));
+  }
   if (!plain(value)) refuse('body_rejected', 'not plain JSON data');
+  // The store's other unmirrored check (`store.mjs:476`). A symbol key is own
+  // and enumerable but invisible to `Object.keys`, so it never reached the
+  // digest and the store refused the write afterwards.
+  if (Object.getOwnPropertySymbols(value).length !== 0) {
+    refuse('body_rejected', 'symbol key');
+  }
   // `Object.create(null)`, not `{}` — and `define`, not assignment.
   //
   // Wave13 / Sweep1 `records.mjs:94`. A body that came off a wire can carry a
@@ -114,6 +131,19 @@ function canonical(value, depth = 0) {
     });
   }
   return out;
+}
+
+/**
+ * The digest `putRecord` will predict for one body, or the refusal that body
+ * earns — the single entry point to the rule above.
+ *
+ * Exported for the generated agreement check in
+ * `acceptance/records.test.mjs`, which compares this rule with the store's own
+ * over hundreds of documents. It is the function `putRecord` itself uses, so
+ * the check cannot drift from the behaviour it is about.
+ */
+export function predictBodyDigest(body) {
+  return sha256(JSON.stringify(canonical(body)));
 }
 
 /** Argument checking, before a store is opened and before any child runs. */
@@ -209,6 +239,28 @@ function factsOf(snapshot, durability) {
  * through as it always did (and still creates nothing). Only a store that
  * opened and then could not report its snapshot is `not-observed`.
  */
+/**
+ * rec5. The change-id namespace the metadata journal mints into
+ * (`journal.mjs`'s `j<layout>.<seq>.<32 hex>`). Matched on the shape of the
+ * namespace, not on one layout number, so a later layout is covered too.
+ */
+const RESERVED_CHANGE_ID = /^j\d+\./;
+
+/**
+ * Does this store hold the journal's own reserved record?
+ *
+ * The record key is read from `journal.mjs` itself, so there is one definition
+ * of it — but *lazily*, inside this call: `journal.mjs` already imports the
+ * sync-state adapter, and a load-time edge from here would drag that cycle
+ * into every importer of this file (the temporal-dead-zone failure g8e
+ * measured). The import is cached after the first call.
+ */
+async function holdsJournalRecord(snapshot) {
+  const { JOURNAL_RECORD } = await import('../../modules/sync/journal.mjs');
+  return snapshot.records.some((record) => record.source === JOURNAL_RECORD.source
+    && record.kind === JOURNAL_RECORD.kind && record.id === JOURNAL_RECORD.id);
+}
+
 function readFacts(directory) {
   // The one and only store this call opens, and never as a creation. A
   // failure here is the caller's own — a missing or unusable target — and is
@@ -310,6 +362,16 @@ export async function putRecord(options) {
   checkArguments(options);
   const { directory, artifact, intent, change, signal, limits } = options;
 
+  // rec5 (Wave22Review Group 1). This function takes the caller's directory
+  // *and* change id, and the metadata journal shares this store, so without
+  // these two refusals an in-tree writer can put a record into the journal's
+  // own directory and can spell its id in the journal's own namespace. g8e
+  // closed the read side; this is the write side, and it is closed outright
+  // rather than filtered, because neither is of any use to a records caller.
+  if (RESERVED_CHANGE_ID.test(change.changeId)) {
+    refuse('reserved_change_id', 'the metadata journal owns this change-id namespace');
+  }
+
   // Before the store is opened: a cancelled request must leave the target
   // untouched and start no child at all.
   signal?.throwIfAborted();
@@ -317,7 +379,10 @@ export async function putRecord(options) {
   // The one and only store this call ever opens, and never as a creation: a
   // write contract on an isolated copy still does not get to invent the copy.
   const { handle, snapshot, reported } = readFacts(directory);
-  const digest = sha256(JSON.stringify(canonical(change.body)));
+  if (snapshot !== null && (await holdsJournalRecord(snapshot))) {
+    refuse('journal_directory', 'this directory belongs to the metadata journal');
+  }
+  const digest = predictBodyDigest(change.body);
 
   // Wave9 Fix 1: when the store could not report a snapshot there is no
   // ledger to send, and the adapter does not invent an empty one — an empty

@@ -26,7 +26,10 @@
 
 import os from 'node:os';
 import { openStore } from '../../modules/tasks/store.mjs';
-import { backup, restore } from '../../modules/recovery/backup.mjs';
+import { backup } from '../../modules/recovery/backup.mjs';
+// Wave20 g7d (b): the backup kernel's own answers, rather than a label this
+// adapter composes from the module's boolean.
+import { backupStore, restoreStore } from './backup.mjs';
 import { requestBatch } from './client.mjs';
 
 /** Thrown for every refusal this adapter raises itself. Carries no path. */
@@ -127,29 +130,56 @@ export function readFormat(directory) {
  * Take a preserved copy of the whole current state through the existing backup
  * module, and report what that module says about it — never more.
  *
- * `backup()` returns `verified: true` only after it has re-read the published
- * copy and compared every slot digest against the source; this function does
- * not add a verdict of its own, and does not claim one when the module throws.
- * A throw becomes `absent()` — a copy that is not there — and never a verified
- * one.
+ * Wave16 Fix 1. This used to send `matches: true` unconditionally, so the
+ * kernel's "verified **and** still matching" rule had only one half to check
+ * and the other half was a constant. The copy's digest and the digest the
+ * source currently implies are now both reported, produced by two separate
+ * runs of the module's own manifest derivation, and the *kernel* compares
+ * them. `recheck` is a throwaway second copy, taken only to obtain that second
+ * digest; it is never offered to anyone as a backup.
+ *
+ * The module states `verified: true` whenever it does not throw, so that flag
+ * alone is not evidence; it is passed through as the verdict it is, and a
+ * throw becomes `absent()` — a copy that is not there — never a verdict this
+ * adapter made up.
  */
-export function preserveCurrentState(source, destination) {
+export async function preserveCurrentState(source, destination, artifact,
+  recheck = `${destination}-recheck`) {
+  // Wave20 g7d (b). This used to call the recovery module directly and write
+  // `verdict: 'verified'` whenever the module's own `verified` flag was true —
+  // a flag that is true whenever it does not throw. A label this adapter
+  // composes is not a verdict: the backup **kernel** has a closed set of
+  // states, and its answer is what must be carried. So the copy is made
+  // through the backup engine route, which runs that same module and then has
+  // the kernel judge what was published, and its `state` crosses verbatim.
+  const { state, verified, digest } =
+    await backupStore({ source, destination, intent: 'fresh', artifact });
+  if (verified !== true || typeof digest !== 'string' || digest.length === 0) {
+    return { preserved: absent(), storeDigest: unobserved(), digest: null, dest: null };
+  }
+  let implied;
   try {
-    const result = backup(source, destination);
-    return {
-      preserved: present({
-        verdict: result.verified ? 'verified' : 'refused',
-        matches: true,
-        slots: result.slots,
-      }),
-      digest: result.digest,
-      dest: result.dest,
-    };
+    // The other half, from the other side: a second, independent derivation of
+    // the manifest the *current store* implies. It is deliberately not read
+    // out of the copy, and it is not written into the preserved fact.
+    implied = backup(source, recheck).digest;
   } catch {
     // What failed is deliberately not relayed: the store's own sentences carry
-    // paths. The caller learns only that there is no preserved copy.
-    return { preserved: absent(), digest: null, dest: null };
+    // paths. The caller learns only that this half was not obtained.
+    return { preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
+      storeDigest: unobserved(), digest, dest: destination };
   }
+  return {
+    preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
+    storeDigest: present(implied),
+    digest,
+    dest: destination,
+  };
+}
+
+/** How many slots the current store holds, read through the unchanged store. */
+function slotsOf(source) {
+  return openStore(source, { openMode: 'existing' }).snapshot().slots;
 }
 
 /**
@@ -157,18 +187,35 @@ export function preserveCurrentState(source, destination) {
  * its manifest and compare — which is exactly what `restore()` does before it
  * writes anything. The restored directory is a *third* place; neither the
  * current store nor the copy is touched.
+ *
+ * Wave16 Fix 1. `verdict: 'verified'` used to be written here whenever
+ * `restore()` did not throw, and `matches` was a slot count. Restoring a copy
+ * proves the copy is internally whole; it says nothing about whether it still
+ * matches the store. `source` is that store, and the digest it currently
+ * implies is reported beside the copy's for the kernel to compare. A throw
+ * reports the copy as absent rather than as a verdict of refusal: this adapter
+ * has no verdicts of its own to give.
  */
-export function verifyPreservedCopy(copy, into, expectedSlots) {
-  try {
-    const result = restore(copy, into);
-    return present({
-      verdict: 'verified',
-      matches: expectedSlots === undefined || result.slots === expectedSlots,
-      slots: result.slots,
-    });
-  } catch {
-    return present({ verdict: 'refused', matches: false, slots: 0 });
+export async function verifyPreservedCopy(copy, into, source, artifact,
+  recheck = `${into}-recheck`) {
+  // Wave20 g7d (b), as above: the restore goes through the engine route and
+  // the kernel's own state is carried, never a label composed here.
+  const { state, verified, digest } =
+    await restoreStore({ source: copy, destination: into, intent: 'fresh', artifact });
+  if (verified !== true || typeof digest !== 'string' || digest.length === 0) {
+    return { preserved: absent(), storeDigest: unobserved() };
   }
+  let implied;
+  try {
+    implied = backup(source, recheck).digest;
+  } catch {
+    return { preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
+      storeDigest: unobserved() };
+  }
+  return {
+    preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
+    storeDigest: present(implied),
+  };
 }
 
 /**
@@ -185,6 +232,7 @@ export async function planDowngrade({
   target,
   referencePoint,
   preserved,
+  storeDigest,
   writersStopped,
   explicitChoice,
   cancelled,
@@ -202,6 +250,9 @@ export async function planDowngrade({
     target: target ?? unobserved(),
     referencePoint: referencePoint ?? unobserved(),
     preserved: preserved ?? unobserved(),
+    // Wave20 g7d: the other half of the preserved-copy comparison, and a fact
+    // of its own. Not supplied is "nobody looked", never a match.
+    storeDigest: storeDigest ?? unobserved(),
     writersStopped: writersStopped ?? unobserved(),
     explicitChoice: explicitChoice ?? unobserved(),
     cancelled: cancelled ?? unobserved(),

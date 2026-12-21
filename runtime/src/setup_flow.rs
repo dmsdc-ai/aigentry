@@ -252,7 +252,15 @@ pub struct SetupRequest {
     pub current: BTreeMap<String, Fingerprint>,
     /// The user's answer for each deferrable step.
     pub answers: BTreeMap<String, Answer>,
-    /// The plan the user last agreed to, when there is one.
+    /// The **tag** of the plan the user last agreed to, when there is one —
+    /// [`Plan::tag`], not [`Plan::fingerprint`].
+    ///
+    /// f2op2 (Wave23Review): this was compared against the raw fingerprint,
+    /// which no boundary publishes — the fingerprint names the files a plan
+    /// touches, so the JSON answer carries only its digest. A caller could
+    /// therefore hold nothing that would ever match, and `consent_still_valid`
+    /// was `false` for a plan agreed to a moment earlier. The comparison is now
+    /// on the value the caller is actually given.
     pub agreed_plan: Option<String>,
 }
 
@@ -541,7 +549,17 @@ pub struct Plan {
     pub first_use: FirstUse,
     /// A fingerprint of this plan, so a caller can tell whether the plan it
     /// agreed to is the plan it is about to apply. Not an attestation.
+    ///
+    /// Readable, and it names the files the plan touches: in-crate callers may
+    /// compare it, boundaries publish [`Plan::tag`] instead.
     pub fingerprint: String,
+    /// The published identity of this plan: the digest of `fingerprint`.
+    ///
+    /// The one value a caller outside the crate is given, and therefore the one
+    /// `agreed_plan` is compared against (f2op2). Computed here rather than at
+    /// each boundary so the comparison and the published value cannot drift
+    /// apart — which is exactly how they came apart before.
+    pub tag: String,
     /// Whether this plan may be applied without asking again.
     pub consent_still_valid: bool,
 }
@@ -751,6 +769,17 @@ pub fn plan_fingerprint(steps: &[PlannedStep]) -> String {
     out
 }
 
+/// The published identity of a plan: the digest of its fingerprint.
+///
+/// A fingerprint lists the files a plan creates and changes, so it is not a
+/// thing to hand out; its digest identifies the same plan and describes
+/// nothing. This is the value boundaries publish and the value `agreed_plan`
+/// is compared against — one function, so the two cannot differ (f2op2).
+#[must_use]
+pub fn plan_tag(fingerprint: &str) -> String {
+    crate::snapshot::sha256(fingerprint.as_bytes())
+}
+
 /// Build the plan for one request.
 ///
 /// Nothing is written, started or sent: the answer says what *would* happen.
@@ -786,16 +815,19 @@ pub fn plan(request: &SetupRequest) -> Plan {
     let resumption = resumption_of(&steps);
     let first_use = first_use_of(&steps, &status);
     let fingerprint = plan_fingerprint(&steps);
+    let tag = plan_tag(&fingerprint);
+    // Against the tag, which is what a caller can hold. See `agreed_plan`.
     let consent_still_valid = request
         .agreed_plan
         .as_ref()
-        .is_some_and(|agreed| *agreed == fingerprint);
+        .is_some_and(|agreed| *agreed == tag);
     Plan {
         steps,
         status,
         resumption,
         first_use,
         fingerprint,
+        tag,
         consent_still_valid,
     }
 }

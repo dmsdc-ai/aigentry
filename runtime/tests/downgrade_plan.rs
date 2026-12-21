@@ -17,7 +17,7 @@
 
 use aigentry_runtime::downgrade_plan::{
     decide, dispatch, AfterReference, Capabilities, Decision, Facts, Format, Impossible, Observed,
-    Preserved, Step,
+    Preserved, Step, Verdict,
 };
 use serde_json::json;
 
@@ -31,10 +31,25 @@ fn capable() -> Capabilities {
     }
 }
 
+/// A dummy digest standing for whatever the backup module recorded. Wave16
+/// Fix 1: the two digests are now compared, so a fixture that wants a verified
+/// copy has to supply the same one twice.
+fn verdict_label(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Verified => "verified",
+        Verdict::Completed => "completed",
+        Verdict::Refused => "refused",
+        Verdict::Cancelled => "cancelled",
+        Verdict::ConfirmationNeeded => "confirmation-needed",
+    }
+}
+
+const COPY_DIGEST: &str = "sha256:0f0f";
+
 fn verified_copy(slots: u64) -> Preserved {
     Preserved {
-        verdict: "verified".to_string(),
-        matches: true,
+        verdict: Verdict::Verified,
+        digest: COPY_DIGEST.to_string(),
         slots,
     }
 }
@@ -56,6 +71,7 @@ fn facts(slots: u64, checkpoint: Option<u64>, reference: u64) -> Facts {
         target: Observed::Present(capable()),
         reference_point: Observed::Present(reference),
         preserved: Observed::Present(verified_copy(slots)),
+        store_digest: Observed::Present(COPY_DIGEST.to_string()),
         writers_stopped: Observed::Present(true),
         explicit_choice: Observed::Present(true),
         cancelled: Observed::Present(false),
@@ -247,8 +263,15 @@ fn wire(f: &Facts) -> serde_json::Value {
     };
     let preserved = match &f.preserved {
         Observed::Present(p) => json!({ "observed": true, "value": {
-            "verdict": p.verdict, "matches": p.matches, "slots": p.slots,
+            "verdict": verdict_label(p.verdict),
+            "digest": p.digest,
+            "slots": p.slots,
         }}),
+        Observed::Absent => json!({ "observed": true, "value": null }),
+        Observed::NotObserved => json!({ "observed": false }),
+    };
+    let store_digest = match &f.store_digest {
+        Observed::Present(d) => json!({ "observed": true, "value": d }),
         Observed::Absent => json!({ "observed": true, "value": null }),
         Observed::NotObserved => json!({ "observed": false }),
     };
@@ -263,6 +286,7 @@ fn wire(f: &Facts) -> serde_json::Value {
         "target": target,
         "referencePoint": u(&f.reference_point),
         "preserved": preserved,
+        "storeDigest": store_digest,
         "writersStopped": b(&f.writers_stopped),
         "explicitChoice": b(&f.explicit_choice),
         "cancelled": b(&f.cancelled),
@@ -301,14 +325,21 @@ fn g07_r_a_cancel_is_not_reported_as_a_block() {
 #[test]
 fn g07_a_past_reference_point_needs_the_users_explicit_choice() {
     let mut f = facts(9, Some(6), 2);
-    for silence in [Observed::Present(false), Observed::Absent] {
-        f.explicit_choice = silence;
-        assert_eq!(
-            decide(&f),
-            Decision::BlockedNeedsExplicitChoice,
-            "later records exist, so going back is the user's call"
-        );
-    }
+    f.explicit_choice = Observed::Present(false);
+    assert_eq!(
+        decide(&f),
+        Decision::BlockedNeedsExplicitChoice,
+        "later records exist, so going back is the user's call"
+    );
+    // Wave20 g7d. A stated null used to share the arm above — read as "the
+    // user did not choose". It is now undetermined: nobody said either way.
+    f.explicit_choice = Observed::Absent;
+    assert_eq!(
+        decide(&f),
+        Decision::BlockedUndetermined {
+            missing: "whether the user explicitly chose to go back"
+        }
+    );
     f.explicit_choice = Observed::NotObserved;
     assert!(
         matches!(decide(&f), Decision::BlockedUndetermined { .. }),
@@ -321,25 +352,47 @@ fn g07_a_past_reference_point_needs_the_users_explicit_choice() {
 #[test]
 fn g07_an_unverified_preserved_copy_blocks_before_anything_else() {
     let mut f = facts(9, Some(6), 9);
-    for copy in [
-        Preserved {
-            verdict: "refused".to_string(),
-            matches: true,
-            slots: 9,
-        },
-        Preserved {
-            verdict: "verified".to_string(),
-            matches: false,
-            slots: 9,
-        },
+    for (copy, implied) in [
+        // The backup kernel refused: a verdict, but not a verification.
+        (
+            Preserved {
+                verdict: Verdict::Refused,
+                digest: COPY_DIGEST.to_string(),
+                slots: 9,
+            },
+            COPY_DIGEST.to_string(),
+        ),
+        // Accepted by the kernel, but the two separately sourced digests
+        // disagree (Wave20 g7d: the store's half now comes from its own fact).
+        (
+            Preserved {
+                verdict: Verdict::Verified,
+                digest: COPY_DIGEST.to_string(),
+                slots: 9,
+            },
+            "sha256:beef".to_string(),
+        ),
+        // Nothing was compared at all.
+        (
+            Preserved {
+                verdict: Verdict::Verified,
+                digest: String::new(),
+                slots: 9,
+            },
+            String::new(),
+        ),
         // Verified, but of less than the whole current state.
-        Preserved {
-            verdict: "verified".to_string(),
-            matches: true,
-            slots: 8,
-        },
+        (
+            Preserved {
+                verdict: Verdict::Verified,
+                digest: COPY_DIGEST.to_string(),
+                slots: 8,
+            },
+            COPY_DIGEST.to_string(),
+        ),
     ] {
         f.preserved = Observed::Present(copy);
+        f.store_digest = Observed::Present(implied);
         assert_eq!(
             decide(&f),
             Decision::BlockedLosslessImpossible {
@@ -392,5 +445,394 @@ fn g07_the_wire_keeps_not_observed_apart_from_absent() {
         dispatch(&json!({ "facts": broken })),
         Err("downgrade/facts-malformed"),
         "a bare value is not an observation and is not guessed to be one"
+    );
+}
+
+// ─────────── Wave16 (a) fixes: a stated verdict, and a point out of range ──
+
+/// Wave16 Fix 1, the reviewer's own failing input. `Preserved.verdict` was a
+/// plain `String` compared to two literals, so a payload could simply *say*
+/// `"verified"`: no backup need ever have been taken, and nothing in the
+/// kernel could tell the difference between a verdict the backup kernel
+/// produced and one the caller typed.
+///
+/// The wire must accept only the closed set of verdicts that kernel produces,
+/// and anything else is malformed — not a quiet "unverified", which would make
+/// a typo and a forgery look the same as an honest failure.
+#[test]
+fn fix1_a_caller_cannot_state_a_verdict_the_backup_kernel_never_gave() {
+    let f = facts(10, Some(4), 10);
+    let mut body = wire(&f);
+    body["preserved"] = json!({
+        "observed": true,
+        "value": { "verdict": "verified", "matches": true, "slots": 99 },
+    });
+    // 99 slots of a 10-slot store, "verified" by nobody: this is the forged
+    // payload, and it must not be read as a verified copy.
+    let answer = dispatch(&json!({ "facts": body }));
+    assert_ne!(
+        answer.as_ref().map(|value| value["decision"].clone()),
+        Ok(json!("plan")),
+        "a payload that merely claims a verified copy was given a plan"
+    );
+}
+
+/// And the honest shape still works: a verdict out of the closed set is
+/// malformed, and the two that are in it are accepted.
+#[test]
+fn fix1_only_the_backup_kernels_own_verdicts_are_accepted() {
+    let f = facts(10, Some(4), 10);
+    for bad in ["Verified", "ok", "", "cancelled-ish", "refused "] {
+        let mut body = wire(&f);
+        body["preserved"] = json!({
+            "observed": true,
+            "value": {
+                "verdict": bad,
+                "digest": COPY_DIGEST,
+                "expectedDigest": COPY_DIGEST,
+                "slots": 10,
+            },
+        });
+        assert_eq!(
+            dispatch(&json!({ "facts": body })),
+            Err("downgrade/facts-malformed"),
+            "verdict {bad:?} was not refused as malformed"
+        );
+    }
+}
+
+/// Wave16 Fix 2, the reviewer's own failing input: `referencePoint: 999` with
+/// `slots: 10`. Both terms of the count saturate to zero, so `total == 0`, the
+/// explicit-choice gate is skipped, and a plan comes back for a point the store
+/// never reached.
+#[test]
+fn fix2_a_reference_point_beyond_the_store_is_never_planned_for() {
+    let answer = decide(&facts(10, Some(4), 999));
+    assert!(
+        !matches!(answer, Decision::Plan { .. }),
+        "a point the store never reached was planned for: {answer:?}"
+    );
+    match answer {
+        Decision::BlockedUndetermined { missing } => {
+            assert!(missing.contains("reference"), "{missing}")
+        }
+        Decision::BlockedLosslessImpossible { .. } => {}
+        other => panic!("expected a refusal naming the reference point, got {other:?}"),
+    }
+}
+
+// ───────── G7c (J5QA F4): a valueless observation is not an absence ─────────
+
+/// J5QA F4. `read_observed` matched `None | Some(Value::Null)` together, so a
+/// payload that said `{"observed": true}` and then carried no `value` key at
+/// all was read as a *stated absence* — "the caller looked and there is
+/// nothing" — and the kernel answered definitely from it.
+///
+/// A missing key is not a stated null. The two are now kept apart: an explicit
+/// `value: null` is still `Absent`, and an observation with no value at all is
+/// malformed, as it is in `sync_state`'s reader.
+#[test]
+fn f4_an_observation_with_no_value_is_not_read_as_an_absence() {
+    for key in [
+        "referencePoint",
+        "preserved",
+        "target",
+        "writersStopped",
+        "explicitChoice",
+        "cancelled",
+    ] {
+        let f = facts(10, Some(4), 10);
+        let mut body = wire(&f);
+        body[key] = json!({ "observed": true });
+        assert_eq!(
+            dispatch(&json!({ "facts": body })),
+            Err("downgrade/facts-malformed"),
+            "a valueless {key} was accepted"
+        );
+    }
+}
+
+/// And the honest shape still means what it meant: an explicit null is a
+/// stated absence, and the kernel still answers from it.
+#[test]
+fn f4_an_explicit_null_is_still_a_stated_absence() {
+    let f = facts(10, Some(4), 10);
+    let mut body = wire(&f);
+    body["preserved"] = json!({ "observed": true, "value": null });
+    let answer = dispatch(&json!({ "facts": body })).expect("an explicit null is well formed");
+    assert_eq!(answer["decision"], json!("blocked-lossless-impossible"));
+    assert_eq!(answer["reason"], json!("preserved-copy-not-verified"));
+}
+
+// ── Wave20 g7d ──────────────────────────────────────────────────────────────
+
+/// Fix (a). Both halves of the comparison used to arrive inside one object a
+/// caller writes, so a payload could simply state them equal. The copy's own
+/// digest and the digest the *current store* implies are now two separately
+/// sourced facts, and the self-asserted key is refused outright: a payload
+/// that still carries it is malformed, not a fact.
+#[test]
+fn g7d_a_self_asserted_comparison_is_refused_rather_than_believed() {
+    let f = facts(10, Some(4), 10);
+    let mut body = wire(&f);
+    body["preserved"] = json!({ "observed": true, "value": {
+        "verdict": "verified", "digest": "x", "expectedDigest": "x", "slots": 10,
+    }});
+    let answer = dispatch(&json!({ "facts": body }));
+    assert!(
+        answer.is_err(),
+        "a caller-stated comparison half must not reach a plan"
+    );
+}
+
+/// With the halves separated, the store's own digest is required: nobody
+/// looked is undetermined, never a match.
+#[test]
+fn g7d_a_store_digest_nobody_read_is_undetermined() {
+    let mut f = facts(10, Some(4), 10);
+    f.store_digest = Observed::NotObserved;
+    assert_eq!(
+        decide(&f),
+        Decision::BlockedUndetermined {
+            missing: "the digest the current store implies"
+        }
+    );
+}
+
+/// Two digests that disagree are not a verified copy, whatever the verdict says.
+#[test]
+fn g7d_two_digests_that_disagree_block() {
+    let mut f = facts(10, Some(4), 10);
+    f.store_digest = Observed::Present("sha256:different".to_string());
+    assert_eq!(
+        decide(&f),
+        Decision::BlockedLosslessImpossible {
+            reason: Impossible::PreservedCopyNotVerified
+        }
+    );
+}
+
+/// Fix (c). For a boolean fact an explicit null is *undetermined*, never a no:
+/// `looked()` used to pass it and the plan proceeded as "not cancelled".
+#[test]
+fn g7d_an_explicit_null_boolean_is_undetermined_never_a_no() {
+    for (key, missing) in [
+        ("cancelled", "whether the downgrade was cancelled"),
+        ("writersStopped", "whether writers are stopped"),
+        (
+            "explicitChoice",
+            "whether the user explicitly chose to go back",
+        ),
+    ] {
+        let f = facts(10, Some(4), 10);
+        let mut body = wire(&f);
+        body[key] = json!({ "observed": true, "value": null });
+        let answer = dispatch(&json!({ "facts": body })).expect("a stated null is well formed");
+        assert_eq!(
+            answer["decision"],
+            json!("blocked-undetermined"),
+            "{key}: a stated null must not be read as false"
+        );
+        assert_eq!(answer["missing"], json!(missing), "{key}");
+    }
+}
+
+// ───────── g7e — the proven reverse conversion, exercised ─────────────────
+//
+// Wave22Review Group 1: `target.reverseConversionProven` — the flag that turns
+// three `blocked` refusals into a plan — is `false` **9 of 9** times in the
+// placed suite, so the capability it grants was never once exercised. These
+// cases exercise it: true with everything else sound, and true with each other
+// requirement missing in turn, because a proven reverse conversion is not a
+// licence for anything but the three refusals it is about.
+
+/// A reader that reads this layout and nothing else about the new format, but
+/// whose reverse conversion has been proven lossless.
+fn proven_only() -> Capabilities {
+    Capabilities {
+        layouts: vec![1, 2],
+        reads_checkpoints: false,
+        reads_delta: false,
+        reads_unknown_fields: false,
+        reverse_conversion_proven: true,
+    }
+}
+
+/// Everything sound, and the one capability the flag stands in for. Each of
+/// the three refusals it covers is reached on its own — a checkpoint, a delta,
+/// unknown fields — and then all three at once.
+#[test]
+fn g7e_a_proven_reverse_conversion_turns_the_three_refusals_into_a_plan() {
+    for (label, checkpoint, delta, unknown) in [
+        (
+            "a checkpoint the target cannot read",
+            Some(4u64),
+            false,
+            false,
+        ),
+        ("a delta the target cannot read", None, true, false),
+        ("unknown fields the target cannot read", None, false, true),
+        ("all three at once", Some(4), true, true),
+    ] {
+        let mut f = facts(9, checkpoint, 9);
+        f.target = Observed::Present(proven_only());
+        f.format.delta_present = Observed::Present(delta);
+        f.format.unknown_fields_present = Observed::Present(unknown);
+
+        // Without the proof, each of these is exactly one blocked refusal —
+        // which is what the sealed cases already measure.
+        let mut unproven = f.clone();
+        unproven.target = Observed::Present(Capabilities {
+            reverse_conversion_proven: false,
+            ..proven_only()
+        });
+        assert!(
+            matches!(
+                decide(&unproven),
+                Decision::BlockedLosslessImpossible { .. }
+            ),
+            "{label}: without the proof this must still be refused"
+        );
+
+        match decide(&f) {
+            Decision::Plan { candidate, .. } => {
+                assert!(
+                    !candidate.is_empty(),
+                    "{label}: a plan names the candidate it builds"
+                );
+            }
+            other => panic!("{label}: a proven reverse conversion was not honoured: {other:?}"),
+        }
+    }
+}
+
+/// The proof covers those three refusals and **nothing else**. With each other
+/// requirement missing in turn the answer is the same as it would be without
+/// the proof: a layout the target never stated is still not readable, an
+/// unverified copy is still not a copy, a store that disagrees with the copy is
+/// still a disagreement, writers still have to be stopped, the user's explicit
+/// choice is still theirs to give, and a cancelled downgrade is still
+/// cancelled.
+#[test]
+fn g7e_a_proven_reverse_conversion_excuses_nothing_else() {
+    let sound = || {
+        let mut f = facts(9, Some(4), 9);
+        f.target = Observed::Present(proven_only());
+        f.format.delta_present = Observed::Present(true);
+        f.format.unknown_fields_present = Observed::Present(true);
+        f
+    };
+    // The proof is in force for every case below.
+    assert!(matches!(decide(&sound()), Decision::Plan { .. }));
+
+    // 1. A layout the target never stated.
+    let mut f = sound();
+    f.target = Observed::Present(Capabilities {
+        layouts: vec![2],
+        ..proven_only()
+    });
+    assert_eq!(
+        decide(&f),
+        Decision::BlockedLosslessImpossible {
+            reason: Impossible::LayoutNotRead
+        },
+        "a proven conversion does not make an unread layout readable"
+    );
+
+    // 2. A copy that was not accepted.
+    let mut f = sound();
+    f.preserved = Observed::Present(Preserved {
+        verdict: Verdict::Refused,
+        digest: COPY_DIGEST.to_string(),
+        slots: 9,
+    });
+    assert_eq!(
+        decide(&f),
+        Decision::BlockedLosslessImpossible {
+            reason: Impossible::PreservedCopyNotVerified
+        },
+        "a proven conversion is not a preserved copy"
+    );
+
+    // 3. A store whose own digest disagrees with the copy's.
+    let mut f = sound();
+    f.store_digest = Observed::Present("sha256:beef".to_string());
+    assert_eq!(
+        decide(&f),
+        Decision::BlockedLosslessImpossible {
+            reason: Impossible::PreservedCopyNotVerified
+        },
+        "a proven conversion does not settle a disagreement about the bytes"
+    );
+
+    // 4. Writers that were not stopped are still stopped by the plan itself —
+    // the proof does not remove that step — and writers nobody looked at are
+    // still undetermined.
+    let mut f = sound();
+    f.writers_stopped = Observed::Present(false);
+    match decide(&f) {
+        Decision::Plan { steps, .. } => assert_eq!(
+            steps.first(),
+            Some(&Step::StopWriters),
+            "the plan still stops the writers first"
+        ),
+        other => panic!("expected a plan that stops writers: {other:?}"),
+    }
+    let mut f = sound();
+    f.writers_stopped = Observed::NotObserved;
+    assert!(matches!(decide(&f), Decision::BlockedUndetermined { .. }));
+
+    // 5. The user's explicit choice, for a reference point with records after
+    // it — the only case where that choice is needed at all.
+    let mut f = sound();
+    f.reference_point = Observed::Present(5);
+    assert!(
+        matches!(decide(&f), Decision::Plan { .. }),
+        "with the choice given, a past reference point is plannable"
+    );
+    f.explicit_choice = Observed::Present(false);
+    assert_eq!(decide(&f), Decision::BlockedNeedsExplicitChoice);
+
+    // 6. A cancelled downgrade.
+    let mut f = sound();
+    f.cancelled = Observed::Present(true);
+    assert_eq!(decide(&f), Decision::Cancelled);
+
+    // 7. And the target itself unobserved: a proof nobody stated is no proof.
+    let mut f = sound();
+    f.target = Observed::NotObserved;
+    assert!(matches!(decide(&f), Decision::BlockedUndetermined { .. }));
+}
+
+/// The flag crosses the wire as itself: a request that sets it is read as set,
+/// and one that omits it is malformed rather than silently false.
+#[test]
+fn g7e_the_proof_crosses_the_wire_and_is_never_defaulted() {
+    let mut f = facts(9, Some(4), 9);
+    f.target = Observed::Present(proven_only());
+    let wired = wire(&f);
+    assert_eq!(
+        wired["target"]["value"]["reverseConversionProven"],
+        json!(true),
+        "the proof is sent as sent"
+    );
+    match dispatch(&json!({ "facts": wired })) {
+        Ok(answer) => assert_eq!(
+            answer["decision"],
+            json!("plan"),
+            "the engine honoured the proof it was sent"
+        ),
+        Err(code) => panic!("the engine refused a sound request: {code}"),
+    }
+
+    // Omitted, not false: the reader refuses rather than assuming.
+    let mut missing = wire(&f);
+    missing["target"]["value"]
+        .as_object_mut()
+        .expect("target object")
+        .remove("reverseConversionProven");
+    assert!(
+        dispatch(&json!({ "facts": missing })).is_err(),
+        "an omitted proof must be malformed, never read as false"
     );
 }

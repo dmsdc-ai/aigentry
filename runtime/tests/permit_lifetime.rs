@@ -123,7 +123,7 @@ fn proof_for(verifier: &CountingVerifier, scope: &Scope) -> EnforcementProof {
 /// A live engine for `scope`: declared grant plus accepted enforcement proof.
 fn armed_engine(verifier: &CountingVerifier) -> PolicyEngine {
     let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-    engine.declare(scope(), read_grant());
+    assert!(engine.declare(scope(), read_grant()).accepted());
     engine
         .accept_enforcement(proof_for(verifier, &scope()))
         .expect("a trusted, same-platform, same-scope proof is accepted");
@@ -178,7 +178,7 @@ fn control_withdrawal_leaves_other_scopes_alone() {
     let verifier = CountingVerifier::new(VERIFIER, &[Capability::FilesystemRead]);
     let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
     for s in [scope(), other_scope()] {
-        engine.declare(s.clone(), read_grant());
+        assert!(engine.declare(s.clone(), read_grant()).accepted());
         engine
             .accept_enforcement(proof_for(&verifier, &s))
             .expect("each scope arms independently");
@@ -210,7 +210,7 @@ fn target_old_permit_dies_across_withdraw_and_redeclare() {
     // The scope's authority is torn down and then rebuilt, identically: same
     // grant, and a fresh proof from a fresh probe of the same verifier.
     engine.withdraw(&scope());
-    engine.declare(scope(), read_grant());
+    assert!(engine.declare(scope(), read_grant()).accepted());
     engine
         .accept_enforcement(proof_for(&verifier, &scope()))
         .expect("re-arming a scope is allowed");

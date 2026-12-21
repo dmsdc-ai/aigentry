@@ -45,7 +45,31 @@ export const ALLOWED_OPS = Object.freeze([
   // support. Neither route starts, authorises or contacts anything: no provider
   // is run, no session is created, delivered to or stopped, nothing is retried,
   // and no daemon is left behind. Both answer advisory statuses only.
-  'provider-result', 'session-check'
+  'provider-result', 'session-check',
+  // The decision ops. Every one is a pure classifier over evidence the CALLER
+  // supplies in the payload: each reads the facts it is given and reports what
+  // they support. None starts, authorises, contacts or stops anything, none
+  // reads disk or network from this route or from the engine's handler, and an
+  // answer never means the action it describes happened. That is the same
+  // ground 'provider-result' and 'session-check' stand on, which is why they
+  // belong on this list and the session verbs — which do perform IO — do not.
+  //
+  // **Being a classifier is necessary and not sufficient.** JoinLib16's rule:
+  // an op is here only if the reviewer's verdict on its module is ACCEPT, or
+  // its fixed version is placed in this join. Every other op keeps its engine
+  // arm and is refused by this route — a refusal, not an absence, because the
+  // arm exists. Both sets are pinned by one test
+  // (`tests/op_surface.rs::the_two_allowed_ops_sets_are_exactly_as_the_review_decided`).
+  //
+  // **Removed here, deliberately**: 'project-plan', 'status-checks',
+  // 'setup-flow', 'install-steps' and 'consent-plan'. Their findings are
+  // accepted but their modules are FIX and no fixed cut is staged; they were
+  // on this list before the review and come off it now. Their names and arms
+  // are unchanged, so restoring them is one line each once the fixes land.
+  //
+  // 'init-diagnosis' stays only because f6c and f6op2 — the fixed cut — are
+  // placed in this join. 'root-resolve' is new here: roots_op is ACCEPT.
+  'init-diagnosis', 'candidate-verdict', 'isolation', 'root-resolve'
 ]);
 
 /** Wire version spoken here. One request, one terminal, no retry. */

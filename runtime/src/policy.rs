@@ -35,6 +35,14 @@ fn next_identity() -> u64 {
 }
 
 /// Opaque identity of one engine instance.
+///
+/// Drawn from a **process-global** counter, so two engines in one process never
+/// share an id — but a freshly started process restarts the sequence and the
+/// ids repeat across processes. That is harmless only because a [`Permit`] has
+/// no serialisation and cannot leave the process: the cross-engine check it
+/// backs (see [`PolicyEngine::consume`]) is a within-process check. If a permit
+/// ever becomes something that can be written down or sent, this identity stops
+/// being sufficient and has to become one that is unique across processes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct EngineId(u64);
 
@@ -257,9 +265,78 @@ impl SessionRef {
     }
 }
 
-/// The two wind-down verbs. They are different acts, not two settings of one:
-/// each is separately declared-against, separately refusable, separately
-/// revocable, and neither permit is spendable as the other.
+/// Which *creation* a session was, as distinct from which name it answers to.
+///
+/// An id and a generation are both issued by the backend, so a backend that
+/// re-issues the same pair hands out a different session wearing a declared
+/// name: leg 1 then holds on the engine's record, leg 2 on a stale receipt and
+/// leg 3 on a backend answering about the new session, and the stop lands on
+/// something nobody declared. This is the fact that tells those apart — a mint
+/// nonce or creation time, opaque and minted at creation, recorded by the
+/// declaration and re-stated by the stop.
+///
+/// It is **not** a field of [`SessionRef`]: that is the declaration's lookup
+/// key, and a key that carried the witness would make an un-witnessed request
+/// a lookup miss (`WindDownUndeclared`) rather than the named refusal this
+/// is. It is a number rather than a string so the facts stay `Copy`, and it is
+/// never rendered, compared only for equality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CreationWitness(std::num::NonZeroU64);
+
+impl CreationWitness {
+    /// The witness for a creation identity the **transport observed** at
+    /// creation — `creation_identity` as
+    /// [`crate::session_client::Transport::creation_identity`] answers it.
+    ///
+    /// This is the only way to obtain one, and that is the point. A witness the
+    /// caller chose proves self-consistency and nothing else: the same caller
+    /// declares it and re-states it, so any number it likes passes both legs.
+    /// Derived here from the identity's digest, the comparison the stop makes
+    /// is between two readings of a fact neither the caller nor the engine
+    /// mints — if the backend re-issued the session, the identity differs and
+    /// the derived witness differs with it.
+    ///
+    /// `None` when the identity is blank, and when the transport supplies none
+    /// at all there is nothing to derive from: the declaration is un-witnessed,
+    /// and a stop for it is reachable only while the scope still holds current
+    /// enforceable evidence (see [`Denial::WindDownUnwitnessed`]). The engine
+    /// refuses rather than inventing a stand-in.
+    ///
+    /// Not reversible and never rendered: the identity is a backend string, and
+    /// 64 bits of its digest is all that crosses into the facts.
+    #[must_use]
+    pub fn observed(creation_identity: &str) -> Option<Self> {
+        if creation_identity.trim().is_empty() {
+            return None;
+        }
+        let digest = crate::snapshot::sha256(creation_identity.as_bytes());
+        let mut value: u64 = 0;
+        for byte in digest.as_bytes().iter().take(16) {
+            value = (value << 4) ^ u64::from(*byte);
+        }
+        Self::new(value)
+    }
+
+    /// The witness a creation minted, or `None` for zero.
+    ///
+    /// Zero is not a witness: it is what an uninitialised field, a default and
+    /// a dropped value all look like, and a witness that three different
+    /// absences can forge would compare equal to each of them. Rejecting it
+    /// here keeps "no witness" one thing — [`Option::None`] — rather than two,
+    /// and the niche it leaves means an optional witness costs no tag byte.
+    ///
+    /// **Private since pol11** (was `pub`): a public constructor over a caller's
+    /// own number is exactly the self-consistency hole
+    /// [`CreationWitness::observed`] closes. Callers derive; only `observed`
+    /// calls this.
+    fn new(value: u64) -> Option<Self> {
+        std::num::NonZeroU64::new(value).map(CreationWitness)
+    }
+}
+
+/// The three wind-down verbs. They are different acts, not three settings of
+/// one: each is separately declared-against, separately refusable, separately
+/// revocable, and no permit of one is spendable as another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WindDownVerb {
     /// Let go of this attempt's viewer. Destroys nothing: the session keeps
@@ -269,6 +346,18 @@ pub enum WindDownVerb {
     /// End the session. Irreversible, so it additionally requires that the stop
     /// be enforceable.
     Stop,
+    /// Confirm a stop that has already been asked for: it sends nothing, and
+    /// settles a session the entry has already seen end.
+    ///
+    /// Requires leg 1 (declared, and armed when the session was started) and
+    /// leg 2 (owned now), and **never** leg 3: there is no transport to judge,
+    /// because nothing is transmitted. Refusing it on a session that has gone
+    /// quiet would leave exactly the un-settled stop it exists to close.
+    ///
+    /// It is its own act end to end: its own consent target, so a refusal or
+    /// revocation of a stop does not answer it and its own does not answer a
+    /// stop, and its own permit record, so neither is spendable as the other.
+    ConfirmStop,
 }
 
 /// One observation the caller makes about the session being wound down.
@@ -306,22 +395,47 @@ pub struct WindDown {
     /// this is the caller's separate statement that the live session still
     /// answers to it, and **both** must agree.
     pub owns_session: Fact,
-    /// The session is still identified and reachable, so a stop issued now
-    /// would land rather than being sent into the dark. This is the one half of
-    /// enforceability the engine cannot know: whether the boundary was
-    /// enforceable when the session was declared is the engine's own record (see
-    /// [`PolicyEngine::declare_wind_down`]), and the engine does not take the
-    /// caller's word for that half. Not consulted for a [`WindDownVerb::Release`].
-    pub stop_enforceable: Fact,
+    /// The entry's observation, **now**, that the session still answers: a
+    /// stop sent at this moment would reach it rather than going into the dark.
+    ///
+    /// This is a *transport* fact and nothing else. The engine has no port, no
+    /// socket and no process, so it cannot see whether a session answers; what
+    /// it can see — that this scope held enforceable evidence when it declared
+    /// the session — it answers from its own record and never takes the
+    /// caller's word for (see [`PolicyEngine::declare_wind_down`]). Naming it
+    /// "enforceable" invited the two to be read as one assertion, which they
+    /// are not. Not consulted for a [`WindDownVerb::Release`].
+    pub session_reachable: Fact,
+    /// The creation the caller is winding down, re-stated from the session's
+    /// birth. `None` is "the port did not carry one", which is not a mismatch:
+    /// it is optional on the port, and it is *required* for a stop or a
+    /// confirm-stop of a witnessed declaration, or of any session the scope
+    /// holds no current enforceable evidence for — the case where leg 1 rests
+    /// on a record alone and nothing else would notice a re-issue.
+    pub creation_witness: Option<CreationWitness>,
 }
 
 impl WindDown {
-    /// The facts of an owned session whose stop is enforceable.
+    /// The two caller legs observed and true, and **no** creation witness: a
+    /// caller that re-states a witness says so by setting
+    /// [`WindDown::creation_witness`] itself. The engine's own leg 1 is not
+    /// here at all and cannot be stated from the caller's side.
     #[must_use]
-    pub fn owned_and_enforceable() -> Self {
+    pub fn owned_and_reachable() -> Self {
         WindDown {
             owns_session: Fact::ObservedTrue,
-            stop_enforceable: Fact::ObservedTrue,
+            session_reachable: Fact::ObservedTrue,
+            creation_witness: None,
+        }
+    }
+
+    /// The same two caller legs, re-stating the creation this wind-down is
+    /// about.
+    #[must_use]
+    pub fn owned_and_reachable_at(witness: CreationWitness) -> Self {
+        WindDown {
+            creation_witness: Some(witness),
+            ..WindDown::owned_and_reachable()
         }
     }
 }
@@ -340,6 +454,12 @@ pub const WIND_DOWN_TARGET_PREFIX: &str = "stop:";
 /// from every other prefix, so approving, refusing or revoking a release never
 /// answers for a stop.
 pub const RELEASE_TARGET_PREFIX: &str = "release:";
+
+/// The prefix a confirm-stop's consent target carries. Its own key, not the
+/// stop's: a human who refused `stop:tool-a` refused sending a stop, which is
+/// not an answer about settling one that was already sent, and an answer about
+/// settling is not permission to send. Neither direction borrows the other.
+pub const CONFIRM_STOP_TARGET_PREFIX: &str = "confirm-stop:";
 
 impl Action {
     /// The single canonical capability this action reduces to.
@@ -388,6 +508,11 @@ impl Action {
                 verb: WindDownVerb::Release,
                 ..
             } => format!("{RELEASE_TARGET_PREFIX}{tool}"),
+            Action::WindDown {
+                tool,
+                verb: WindDownVerb::ConfirmStop,
+                ..
+            } => format!("{CONFIRM_STOP_TARGET_PREFIX}{tool}"),
             other => other.target().to_string(),
         }
     }
@@ -417,10 +542,11 @@ impl Action {
 /// The prefixes a declared name may not start with, because each spells
 /// another act's consent target. Reserved, not merely discouraged: a name that
 /// collides is refused rather than quietly renamed or dropped.
-pub const RESERVED_TARGET_PREFIXES: [&str; 3] = [
+pub const RESERVED_TARGET_PREFIXES: [&str; 4] = [
     DELIVER_TARGET_PREFIX,
     WIND_DOWN_TARGET_PREFIX,
     RELEASE_TARGET_PREFIX,
+    CONFIRM_STOP_TARGET_PREFIX,
 ];
 
 /// The offered names that start with a reserved prefix, in the order given.
@@ -442,6 +568,7 @@ fn reserved_names<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
 /// them. Ignoring this value is safe by construction — a declaration that
 /// rejects anything declares *nothing*, so an unchecked caller gets a scope
 /// that fails closed rather than one that is partly armed.
+#[must_use]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Declaration {
     /// The names this declaration did not accept, in the order they were
@@ -709,9 +836,13 @@ impl ConsentLedger {
 
     /// Records a decision that names the act it answers.
     ///
-    /// The only way to answer a capability introduced after this change. For a
-    /// pre-existing capability it is an alternative to [`ConsentLedger::record`]
-    /// and both are honoured, so no caller has to migrate.
+    /// **The only way the gates read a decision.** Since the act cut, every
+    /// gate consults the act map alone (see [`ConsentLedger::state_for`]), so
+    /// an answer recorded through [`ConsentLedger::record`] is record-keeping
+    /// and nothing else: it answers no gate. The earlier claim here, that "both
+    /// are honoured, so no caller has to migrate", was false from that cut on
+    /// and is corrected rather than left standing — a caller still recording
+    /// act-blind is recording something ineffective.
     /// A refusal or revocation recorded here blocks the whole change, exactly
     /// as [`ConsentLedger::record`] does — with one stated exception. A
     /// decision about winding a session down is a decision about *that* act
@@ -850,22 +981,45 @@ pub enum Denial {
     /// The attempt does not own the session it asked to wind down, or the
     /// session could not be identified. Refused whatever consent exists.
     WindDownNotOwned,
-    /// The stop would not be enforceable. Either the engine's own record says
-    /// the scope was not armed when the session was declared, or the
-    /// caller reports the live session is no longer reachable. A
-    /// [`WindDownVerb::Release`] is never refused for this.
+    /// The engine's own leg of the stop rule failed: its record says this scope
+    /// did not hold *enforceable* evidence when it declared this session, so it
+    /// never had the authority to end it. Nothing the caller observes can
+    /// supply this. A [`WindDownVerb::Release`] is never refused for it.
     WindDownUnenforceable,
+    /// The caller's transport leg failed: the entry observed that the session
+    /// does not answer now, so a stop would be sent into the dark. Distinct
+    /// from [`Denial::WindDownUnenforceable`], which is the engine's own leg —
+    /// conflating the two made one refusal stand for two unrelated causes.
+    WindDownUnreachable,
     /// This scope declared no wind-down at all, or declared one that does not
     /// name this session. The engine checks its own record: a target it has
     /// nothing about is refused whatever facts the caller hands over.
     WindDownUndeclared,
+    /// The declaration and the request name the same id and generation but
+    /// different *creations*: a re-issued name, not the session that was
+    /// declared. Refused before any consent is consulted, and distinct from
+    /// [`Denial::WindDownNotOwned`] — the caller does own something, just not
+    /// this.
+    WindDownNotTheSameSession,
+    /// No [`CreationWitness`] was re-stated for an act that needs one: the
+    /// declaration recorded a creation, or the scope holds no current
+    /// enforceable evidence and the record is all leg 1 has left. Not having
+    /// stated one is its own answer, as with every other fact here, and it is
+    /// not a mismatch.
+    WindDownUnwitnessed,
 }
 
 /// A single-use authorisation to perform exactly one action in one scope.
 ///
 /// Holding a permit is not performing the action: the engine never acts. The
 /// `nonce` is what makes double-use detectable — see [`PolicyEngine::consume`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Deliberately **not** `Clone`. Double use was already caught by the shared
+/// [`SpendToken`] and the engine's nonce set, so a clone bought an attacker
+/// nothing, but it invited a caller to keep a copy and made "single use" read
+/// as a convention rather than as a property of the type. A permit is now a
+/// value you hold once and hand on by move.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Permit {
     scope: Scope,
     capability: Capability,
@@ -895,7 +1049,9 @@ pub struct Permit {
     /// comparison at spend, so without this a permit minted elsewhere would be
     /// accepted by any engine that happens to declare the same target.
     minted_by: EngineId,
-    /// Single use, shared by every clone. See [`SpendToken`].
+    /// Single use. There are no clones to share it with: [`Permit`] has no
+    /// `Clone`, no `Copy` and no serialisation, so the token is spent at most
+    /// once because the permit itself exists at most once. See [`SpendToken`].
     token: SpendToken,
 }
 
@@ -963,7 +1119,19 @@ impl Permit {
 }
 
 /// The answer to one request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Not `Clone`, because [`Permit`] is not: an answer that carries a permit is
+/// as single-use as the permit inside it.
+// The creation witness carried in a wind-down permit takes `Allow` past
+// clippy's size-difference threshold (256 → 272 bytes), and the lint's own
+// remedy — `Allow(Box<Permit>)` — is not available here: it is a public type,
+// it would put an allocation on the answer of every single request, and it
+// would hand out a `Box` of a type that deliberately has no `Clone` and no
+// public constructor. A `Decision` is returned once and consumed at once; the
+// size is paid on the stack for the length of one call. Named rather than
+// inherited: this is the only suppression in the file.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     Allow(Permit),
     /// Asked, unanswered. C08: unrelated work continues — this blocks only
@@ -1003,6 +1171,18 @@ pub struct PolicyEngine {
     /// [`PolicyEngine::withdraw`]: pulling a scope's authority must not take
     /// away its ability to end what it already started.
     wind_downs: BTreeMap<Scope, BTreeMap<SessionRef, DeclaredSession>>,
+    /// What each (scope, session) was recorded as the **first** time it was
+    /// ever declared, kept for the life of the engine and never removed.
+    ///
+    /// `wind_downs` alone made leg 1 write-once only while the declaration
+    /// stood: declaring the empty set removes the record, so a diagnostic-only
+    /// scope could declare (`false`), withdraw, arm itself and declare the same
+    /// session again to reach `true` — the late manufacture of authority that
+    /// [`PolicyEngine::declare_wind_down`] forbids, reached by withdrawing
+    /// first. A withdrawal still removes the declaration (a wind-down against
+    /// it is `WindDownUndeclared`); what it must not do is let the next
+    /// declaration *re-measure* a session that already has an answer.
+    wind_down_firsts: BTreeMap<Scope, BTreeMap<SessionRef, DeclaredSession>>,
     proofs: BTreeMap<Scope, Installed>,
     consent: ConsentLedger,
     used: BTreeSet<u64>,
@@ -1027,6 +1207,9 @@ pub struct PolicyEngine {
 }
 
 /// What the engine itself recorded about a session when it was declared.
+///
+/// Written once, at the session's **first** declaration, and never rewritten:
+/// see [`PolicyEngine::declare_wind_down`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeclaredSession {
     /// The scope was *armed* when this session was declared: it held accepted
@@ -1035,6 +1218,10 @@ struct DeclaredSession {
     /// it keeps answering it after `withdraw` has dropped the evidence — which
     /// is the point: a session created under a boundary stays stoppable.
     armed_at_declaration: bool,
+    /// Which creation this declaration was made about, when the caller stated
+    /// one. `None` is an un-witnessed declaration, which a stop may only reach
+    /// while the scope still holds current enforceable evidence.
+    witness: Option<CreationWitness>,
 }
 
 /// One scope's installed evidence, with how it arrived and how long it lasts.
@@ -1077,6 +1264,7 @@ impl PolicyEngine {
             grants: BTreeMap::new(),
             deliveries: BTreeMap::new(),
             wind_downs: BTreeMap::new(),
+            wind_down_firsts: BTreeMap::new(),
             proofs: BTreeMap::new(),
             consent: ConsentLedger::new(),
             used: BTreeSet::new(),
@@ -1162,9 +1350,11 @@ impl PolicyEngine {
     /// Each session is named by id *and* generation, and is meant to be
     /// declared **at creation**, because that is when the engine can see the
     /// boundary. What the engine records is its own answer to
-    /// "is this scope armed" — does it hold accepted enforcement evidence for
-    /// its current generation — at that moment, and that record is half of what
-    /// a later stop is judged on, in place of the caller's word.
+    /// "is this scope armed in **enforceable** mode" at that moment, and that
+    /// record is leg 1 of the stop rule, in place of the caller's word.
+    /// Diagnostic evidence does not arm: it records that a trusted verifier
+    /// once answered and binds no boundary, so a scope holding only that could
+    /// never have enforced anything it started.
     ///
     /// Two consequences, stated rather than discovered:
     ///
@@ -1177,20 +1367,82 @@ impl PolicyEngine {
     /// * A scope that started nothing declares nothing, and every wind-down
     ///   against it is refused [`Denial::WindDownUndeclared`]. An absent or
     ///   emptied declaration is a refusal, never an open door.
+    /// * A session already declared keeps the record it was **first** declared
+    ///   with. Re-declaring it is not an error and is not a re-measurement: the
+    ///   flag says "armed when this session started", so a later declaration
+    ///   can never raise it. Without that, a diagnostic-only scope could
+    ///   declare (`false`), probe — which needs only a live grant — and declare
+    ///   the same session again to reach `true`, which is precisely the late
+    ///   manufacture of authority the paragraph above forbids.
+    /// * **A withdrawal does not reopen that record.** Calling this with the
+    ///   empty set removes the declaration, so a wind-down against the scope is
+    ///   then refused [`Denial::WindDownUndeclared`] — but declaring the same
+    ///   session again restores exactly what it was first recorded with, not a
+    ///   fresh measurement. Otherwise write-once would hold only while the
+    ///   declaration stood, and withdrawing first would be the way round it.
+    ///   The memory is per (scope, session) and lasts the engine's life.
+    ///
+    /// Declared without a creation witness, which the port may not carry. See
+    /// [`PolicyEngine::declare_wind_down_witnessed`] for the witnessed form,
+    /// and [`CreationWitness`] for why an un-witnessed stop is reachable only
+    /// while the scope still holds current enforceable evidence.
     pub fn declare_wind_down(&mut self, scope: Scope, sessions: BTreeSet<SessionRef>) {
-        if sessions.is_empty() {
+        self.record_wind_down(scope, sessions.into_iter().map(|session| (session, None)));
+    }
+
+    /// Declares which sessions this scope may wind down, each with the
+    /// [`CreationWitness`] its creation minted.
+    ///
+    /// Identical to [`PolicyEngine::declare_wind_down`] in every other
+    /// respect, including that a session already declared keeps its first
+    /// record — witness included. A second declaration therefore cannot
+    /// re-point a declared name at a different creation.
+    pub fn declare_wind_down_witnessed(
+        &mut self,
+        scope: Scope,
+        sessions: BTreeMap<SessionRef, CreationWitness>,
+    ) {
+        self.record_wind_down(
+            scope,
+            sessions
+                .into_iter()
+                .map(|(session, witness)| (session, Some(witness))),
+        );
+    }
+
+    /// The one writer of the declaration record, so both entry points record
+    /// the same thing in the same order.
+    fn record_wind_down(
+        &mut self,
+        scope: Scope,
+        sessions: impl Iterator<Item = (SessionRef, Option<CreationWitness>)>,
+    ) {
+        let mut sessions = sessions.peekable();
+        if sessions.peek().is_none() {
             self.wind_downs.remove(&scope);
             return;
         }
-        let armed_at_declaration = self.valid(&scope).is_some();
+        // Enforceable mode, not merely *some* accepted evidence. Diagnostic
+        // evidence records that a trusted verifier once answered; it binds no
+        // boundary, so a scope holding only that never had the authority to end
+        // anything. Accepting it here would leave the caller's own observation
+        // as the only real requirement, which is one assertion wearing two hats.
+        let armed_at_declaration =
+            self.enforcement_mode(&scope) == Some(EnforcementMode::Enforceable);
+        let firsts = self.wind_down_firsts.entry(scope.clone()).or_default();
         let entry = self.wind_downs.entry(scope).or_default();
-        for session in sessions {
-            entry.insert(
-                session,
-                DeclaredSession {
-                    armed_at_declaration,
-                },
-            );
+        for (session, witness) in sessions {
+            // First declaration wins, and "first" outlives a withdrawal: the
+            // answer comes from `wind_down_firsts`, which records this moment
+            // only when the pair has never been declared before. `insert`
+            // against `wind_downs` would restate leg 1 at whatever this moment
+            // happens to look like, and so would re-reading the scope after the
+            // record had been emptied.
+            let first = *firsts.entry(session.clone()).or_insert(DeclaredSession {
+                armed_at_declaration,
+                witness,
+            });
+            entry.entry(session).or_insert(first);
         }
     }
 
@@ -1457,14 +1709,34 @@ impl PolicyEngine {
     /// * **The verb.** `Release` and `Stop` are different acts with different
     ///   requirements and different consent targets. The act names which; the
     ///   entry does not get to decide what the policy permits.
-    /// * **Half of enforceability.** Whether the scope was armed when the
-    ///   session was declared is the engine's record, and it survives
-    ///   `withdraw`. Only "is the live session still reachable" is left to the
-    ///   caller, because only the caller can see it.
+    /// * **Leg 1 of the stop rule.** Whether the scope held enforceable
+    ///   evidence when the session was declared is the engine's own record, and
+    ///   it survives `withdraw`. Only "does the session answer now" is left to
+    ///   the caller, because only the caller can see it.
     ///
     /// Ownership is required *twice over*: the engine's declaration must name
     /// the session, and the caller must separately observe that it still owns
     /// it. Either one missing refuses.
+    ///
+    /// **The stop rule, in full — three legs, each required and each refusable
+    /// on its own.** Ending the scope's own declared session does *not* require
+    /// a current enforcement proof: a scope that lost its proof must still be
+    /// able to end what it started. What it requires is
+    ///
+    /// 1. the engine's own record of this session, made while the scope held
+    ///    **enforceable-mode** evidence ([`Denial::WindDownUnenforceable`] when
+    ///    it is absent — diagnostic evidence is not this leg);
+    /// 2. ownership observed **now**, by the caller
+    ///    ([`Denial::WindDownNotOwned`]);
+    /// 3. the session observed reachable **now**, by the caller
+    ///    ([`Denial::WindDownUnreachable`]) — a transport fact, see
+    ///    [`WindDown::session_reachable`].
+    ///
+    /// Leg 1 is the engine's and is never taken from the caller; legs 2 and 3
+    /// are the caller's because nothing else can see them. Not-observed on
+    /// either caller leg refuses before both negatives. A release requires leg
+    /// 1's *declaration* and leg 2 only.
+    ///
     ///
     /// No fresh approval is required and none is waited for.
     fn wind_down_gate(
@@ -1486,9 +1758,9 @@ impl PolicyEngine {
         // before either negative, so a caller learns it never probed rather
         // than believing the session is someone else's. Only the facts this
         // verb actually rests on are required: a release never consults
-        // `stop_enforceable`, so an unobserved one does not refuse it.
+        // `session_reachable`, so an unobserved one does not refuse it.
         let unobserved = facts.owns_session == Fact::NotObserved
-            || (verb == WindDownVerb::Stop && facts.stop_enforceable == Fact::NotObserved);
+            || (verb == WindDownVerb::Stop && facts.session_reachable == Fact::NotObserved);
         if unobserved {
             return deny(Denial::WindDownUnobserved);
         }
@@ -1497,13 +1769,42 @@ impl PolicyEngine {
         if facts.owns_session == Fact::ObservedFalse {
             return deny(Denial::WindDownNotOwned);
         }
-        // Enforceability is a stop's requirement alone. A release destroys
-        // nothing — the session keeps running and stays readable — so refusing
-        // it on a lost proof would only leave a viewer nobody can put down.
-        if verb == WindDownVerb::Stop
-            && (!declared.armed_at_declaration || facts.stop_enforceable != Fact::ObservedTrue)
-        {
+        // The two remaining legs, each refusable on its own and each naming its
+        // own cause. Leg 1 is required by everything that ends or settles a
+        // session; leg 3 by a stop alone, because a confirm-stop transmits
+        // nothing. A release consults neither: it destroys nothing, so refusing
+        // it on a lost proof or on a session that has gone quiet would only
+        // leave a viewer nobody can put down.
+        if verb != WindDownVerb::Release && !declared.armed_at_declaration {
             return deny(Denial::WindDownUnenforceable);
+        }
+        if verb == WindDownVerb::Stop && facts.session_reachable != Fact::ObservedTrue {
+            return deny(Denial::WindDownUnreachable);
+        }
+        // Which creation this is — asked last of the legs, so a scope that
+        // never had the authority at all still learns *that* rather than being
+        // told about a witness it would never have been able to use. Checked
+        // for everything that ends or settles a session, and never for a
+        // release: a release drops a viewer, so landing one on a re-issued name
+        // destroys nothing. Still before consent, as with ownership.
+        if verb != WindDownVerb::Release {
+            match (declared.witness, facts.creation_witness) {
+                (Some(declared_at), Some(stated)) if declared_at != stated => {
+                    return deny(Denial::WindDownNotTheSameSession);
+                }
+                (Some(_), None) => return deny(Denial::WindDownUnwitnessed),
+                (Some(_), Some(_)) => {}
+                // Nothing recorded at creation: the port did not carry one.
+                // That is tolerable only while the scope still holds current
+                // enforceable evidence, which is a live boundary around this
+                // very session. Once leg 1 rests on the record alone, the
+                // witness is the only thing left that would notice a re-issue.
+                (None, _) => {
+                    if self.enforcement_mode(&request.scope) != Some(EnforcementMode::Enforceable) {
+                        return deny(Denial::WindDownUnwitnessed);
+                    }
+                }
+            }
         }
 
         // A decision recorded against the wind-down act itself still binds. The
@@ -2160,7 +2461,7 @@ mod tests {
     /// enforcement verified by the trusted synthetic probe.
     fn engine_ready() -> PolicyEngine {
         let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         let verifier = SyntheticVerifier::all(VERIFIER);
         let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin)
             .expect("supported platform with a confining probe yields a proof");
@@ -2263,7 +2564,7 @@ mod tests {
     #[test]
     fn ch_declaration_alone_is_not_enforcement_and_platform_gates_first() {
         let mut declared = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        declared.declare(scope(), grant());
+        assert!(declared.declare(scope(), grant()).accepted());
         let read = request(
             Action::Read {
                 path: "/in/spec.md".into(),
@@ -2356,7 +2657,7 @@ mod tests {
         assert_eq!(engine.evaluate(&read), Decision::Deny(Denial::UnknownScope));
 
         // Declaring the new attempt is still not enough; proof is per-scope.
-        engine.declare(next.clone(), grant());
+        assert!(engine.declare(next.clone(), grant()).accepted());
         assert_eq!(
             engine.evaluate(&read),
             Decision::Deny(Denial::EnforcementUnverified)
@@ -2386,7 +2687,7 @@ mod tests {
         assert_eq!(verifier.probes(), 0, "an unfalsifiable probe is not run");
 
         let mut engine = PolicyEngine::new(Platform::Unsupported, [verifier_id()]);
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         let mut fake = FakeExecutor::default();
         let spawn = request(
             Action::Spawn {
@@ -2452,7 +2753,7 @@ mod tests {
         let mut engine = engine_ready();
         let mut other = scope();
         other.attempt = "attempt-b".into();
-        engine.declare(other.clone(), grant());
+        assert!(engine.declare(other.clone(), grant()).accepted());
         let verifier = SyntheticVerifier::all(VERIFIER);
         engine
             .accept_enforcement(verify_enforcement(&verifier, &other, Platform::Darwin).unwrap())
@@ -2597,12 +2898,14 @@ mod tests {
     #[test]
     fn x_refusal_holds_across_providers() {
         let mut engine = engine_ready();
-        engine.declare(scope(), {
-            let mut g = grant();
-            g.tools.insert("provider-b".into());
-            g.hosts.insert("provider-b.invalid".into());
-            g
-        });
+        assert!(engine
+            .declare(scope(), {
+                let mut g = grant();
+                g.tools.insert("provider-b".into());
+                g.hosts.insert("provider-b.invalid".into());
+                g
+            })
+            .accepted());
         engine.consent_mut().record(
             ConsentKey {
                 change: "c1".into(),
@@ -2758,7 +3061,9 @@ mod tests {
 
     fn deliver_ready() -> PolicyEngine {
         let mut engine = engine_ready();
-        engine.declare_delivery(scope(), ["provider-a".to_string()].into_iter().collect());
+        assert!(engine
+            .declare_delivery(scope(), ["provider-a".to_string()].into_iter().collect())
+            .accepted());
         // Re-arm: declaring delivery bumps the generation, as any authority
         // change does, so the evidence is re-installed for this scope.
         let verifier = SyntheticVerifier::all(VERIFIER);
@@ -2909,7 +3214,7 @@ mod tests {
             },
             "user",
         );
-        engine.declare_delivery(scope(), BTreeSet::new());
+        assert!(engine.declare_delivery(scope(), BTreeSet::new()).accepted());
         let verifier = SyntheticVerifier::all(VERIFIER);
         let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin).expect("proof");
         engine.accept_enforcement(proof).expect("installed");
@@ -2978,8 +3283,10 @@ mod tests {
         // The structural guarantee is unchanged, and is what this case is
         // about: declare the ordinary tool, declare delivery for "x", approve
         // the *spawn* act, and the delivery is still unanswered.
-        engine.declare(scope(), grant());
-        engine.declare_delivery(scope(), ["x".to_string()].into_iter().collect());
+        assert!(engine.declare(scope(), grant()).accepted());
+        assert!(engine
+            .declare_delivery(scope(), ["x".to_string()].into_iter().collect())
+            .accepted());
         let verifier = SyntheticVerifier::all(VERIFIER);
         let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin).expect("proof");
         engine.accept_enforcement(proof).expect("installed");
@@ -3120,10 +3427,53 @@ mod tests {
         SessionRef::new("session-a", 7)
     }
 
+    /// A scope armed with **enforceable** evidence, with delivery declared.
+    ///
+    /// The wind-down fixtures used `deliver_ready`, which arms through the
+    /// legacy `accept_enforcement` path — diagnostic evidence. Since pol9 that
+    /// does not arm leg 1 of the stop rule, so the fixtures that mean to test
+    /// something else are re-armed here rather than retired; the one case that
+    /// means to show the diagnostic refusal keeps `deliver_ready` and is named
+    /// for it.
+    fn armed_ready() -> PolicyEngine {
+        let (mut engine, _clock, _verifier) = booted();
+        assert!(engine
+            .declare_delivery(scope(), ["provider-a".to_string()].into_iter().collect())
+            .accepted());
+        // Declaring delivery bumps the generation, so the probe comes after it.
+        engine
+            .probe_enforcement(&scope(), life())
+            .expect("a declared scope with a confining probe is enforceable");
+        engine
+    }
+
+    /// What the transport observed when `session()` was created.
+    const CREATION_IDENTITY: &str = "mint-9f2c:1700000000";
+
+    /// What the transport observed after the backend re-issued the same id and
+    /// generation: a different creation wearing a declared name.
+    const REISSUED_IDENTITY: &str = "mint-41ab:1700000600";
+
+    /// The witness `session()`'s creation minted. Opaque; never rendered.
+    fn witness() -> CreationWitness {
+        CreationWitness::observed(CREATION_IDENTITY).expect("an observed identity")
+    }
+
+    /// A witness no creation of `session()` ever minted.
+    fn other_witness() -> CreationWitness {
+        CreationWitness::observed(REISSUED_IDENTITY).expect("an observed identity")
+    }
+
+    /// The one session `scope()` created, with the witness it was born with.
+    fn declared_sessions() -> BTreeMap<SessionRef, CreationWitness> {
+        [(session(), witness())].into_iter().collect()
+    }
+
     fn wind_down_ready() -> PolicyEngine {
-        let mut engine = deliver_ready();
-        // Declared at creation, while the scope is armed.
-        engine.declare_wind_down(scope(), [session()].into_iter().collect());
+        let mut engine = armed_ready();
+        // Declared at creation, while the scope is armed in enforceable mode,
+        // and about the creation the session was actually born as.
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
         engine
     }
 
@@ -3141,7 +3491,24 @@ mod tests {
     }
 
     fn wind_down(change: &str) -> Request {
-        wind_down_with(WindDown::owned_and_enforceable(), change)
+        wind_down_with(WindDown::owned_and_reachable_at(witness()), change)
+    }
+
+    /// A confirm-stop of the same declared session: owned, witnessed, and with
+    /// nothing said about transport, because it sends nothing.
+    fn confirm_stop(change: &str) -> Request {
+        request(
+            verb_act(
+                WindDownVerb::ConfirmStop,
+                WindDown {
+                    owns_session: Fact::ObservedTrue,
+                    session_reachable: Fact::NotObserved,
+                    creation_witness: Some(witness()),
+                },
+            ),
+            Some(change),
+            1,
+        )
     }
 
     /// A release of the same declared session.
@@ -3200,14 +3567,15 @@ mod tests {
     #[test]
     fn an_unowned_session_is_refused_with_every_consent_present() {
         let mut engine = wind_down_ready();
-        let act = verb_act(WindDownVerb::Stop, WindDown::owned_and_enforceable());
+        let act = verb_act(WindDownVerb::Stop, WindDown::owned_and_reachable());
         approve_act(&mut engine, "c1", 1, &act, "user");
         approve_spawn(&mut engine, "c1", 1, "provider-a", "user");
         approve(&mut engine, "c1", 1, "stop:provider-a", "user");
 
         let facts = WindDown {
+            creation_witness: None,
             owns_session: Fact::ObservedFalse,
-            stop_enforceable: Fact::ObservedTrue,
+            session_reachable: Fact::ObservedTrue,
         };
         assert_eq!(
             engine.evaluate(&wind_down_with(facts, "c1")),
@@ -3223,12 +3591,14 @@ mod tests {
         for facts in [
             WindDown::default(),
             WindDown {
+                creation_witness: None,
                 owns_session: Fact::NotObserved,
-                stop_enforceable: Fact::ObservedTrue,
+                session_reachable: Fact::ObservedTrue,
             },
             WindDown {
+                creation_witness: None,
                 owns_session: Fact::ObservedTrue,
-                stop_enforceable: Fact::NotObserved,
+                session_reachable: Fact::NotObserved,
             },
         ] {
             assert_eq!(
@@ -3240,12 +3610,15 @@ mod tests {
         assert_eq!(
             engine.evaluate(&wind_down_with(
                 WindDown {
+                    creation_witness: None,
                     owns_session: Fact::ObservedTrue,
-                    stop_enforceable: Fact::ObservedFalse,
+                    session_reachable: Fact::ObservedFalse,
                 },
                 "c1"
             )),
-            Decision::Deny(Denial::WindDownUnenforceable)
+            // Changed expectation (pol8: `WindDownUnenforceable`): reachability
+            // observed false is the caller's transport leg, not the engine's.
+            Decision::Deny(Denial::WindDownUnreachable)
         );
         assert!(!Fact::NotObserved.holds() && !Fact::ObservedFalse.holds());
         assert!(Fact::ObservedTrue.holds());
@@ -3259,7 +3632,7 @@ mod tests {
         let deliver_act = Action::Deliver {
             tool: "provider-a".into(),
         };
-        let stop_act = verb_act(WindDownVerb::Stop, WindDown::owned_and_enforceable());
+        let stop_act = verb_act(WindDownVerb::Stop, WindDown::owned_and_reachable());
 
         // Wind-down revoked; delivery stays allowed.
         let mut engine = wind_down_ready();
@@ -3303,7 +3676,7 @@ mod tests {
     /// none of them — at the same target string in both directions.
     #[test]
     fn no_other_act_answers_a_wind_down_and_a_wind_down_answers_no_other_act() {
-        let stop_act = verb_act(WindDownVerb::Stop, WindDown::owned_and_enforceable());
+        let stop_act = verb_act(WindDownVerb::Stop, WindDown::owned_and_reachable());
 
         // A spawn approval at the same target does not answer a wind-down: the
         // wind-down is allowed on its declaration and facts, and refused the
@@ -3367,7 +3740,7 @@ mod tests {
     /// The wind-down target is its own, and the capability is its own.
     #[test]
     fn a_wind_down_has_its_own_target_and_capability() {
-        let act = verb_act(WindDownVerb::Stop, WindDown::owned_and_enforceable());
+        let act = verb_act(WindDownVerb::Stop, WindDown::owned_and_reachable());
         assert_eq!(act.capability(), Capability::ProcessStop);
         assert_eq!(act.target(), "provider-a");
         assert_eq!(act.consent_target(), "stop:provider-a");
@@ -3400,7 +3773,7 @@ mod tests {
     /// refused, and declaring one does not touch any other act's authority.
     #[test]
     fn a_wind_down_must_be_declared_and_declaring_one_widens_nothing() {
-        let mut engine = deliver_ready();
+        let mut engine = armed_ready();
         // Changed expectation (pol7: `OutsideGrant`): an undeclared session now
         // has its own reason, because it is the engine's own record that is
         // missing rather than a grant the caller stepped outside of.
@@ -3453,7 +3826,7 @@ mod tests {
                 tool: "provider-a".into(),
                 session: unknown,
                 verb: WindDownVerb::Stop,
-                facts: WindDown::owned_and_enforceable(),
+                facts: WindDown::owned_and_reachable(),
             };
             assert_eq!(
                 engine.evaluate(&request(act, Some("c1"), 1)),
@@ -3471,8 +3844,9 @@ mod tests {
         let mut engine = wind_down_ready();
         // Declared, but the caller says it does not own it.
         let honest = WindDown {
+            creation_witness: None,
             owns_session: Fact::ObservedFalse,
-            stop_enforceable: Fact::ObservedTrue,
+            session_reachable: Fact::ObservedTrue,
         };
         assert_eq!(
             engine.evaluate(&wind_down_with(honest, "c1")),
@@ -3500,7 +3874,7 @@ mod tests {
             "declaring late cannot manufacture the authority to stop"
         );
         assert!(matches!(
-            engine.evaluate(&release_with(WindDown::owned_and_enforceable(), "c1")),
+            engine.evaluate(&release_with(WindDown::owned_and_reachable(), "c1")),
             Decision::Allow(_)
         ));
     }
@@ -3514,7 +3888,7 @@ mod tests {
         engine
             .probe_enforcement(&scope(), life())
             .expect("enforceable");
-        engine.declare_wind_down(scope(), [session()].into_iter().collect());
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
         engine.withdraw(&scope());
 
         let Some(mut strict) = engine.strict(&scope()) else {
@@ -3556,10 +3930,11 @@ mod tests {
     #[test]
     fn a_release_and_a_stop_are_refused_and_revoked_separately() {
         let unreachable = WindDown {
+            creation_witness: None,
             owns_session: Fact::ObservedTrue,
-            stop_enforceable: Fact::ObservedFalse,
+            session_reachable: Fact::ObservedFalse,
         };
-        // A release does not consult enforceability at all.
+        // A release consults neither of the stop's own legs.
         let mut engine = wind_down_ready();
         assert!(matches!(
             engine.evaluate(&release_with(unreachable, "c1")),
@@ -3567,7 +3942,9 @@ mod tests {
         ));
         assert_eq!(
             engine.evaluate(&wind_down_with(unreachable, "c1")),
-            Decision::Deny(Denial::WindDownUnenforceable)
+            // Changed expectation (pol8: `WindDownUnenforceable`): the engine's
+            // leg held here, so the refusal names the transport leg.
+            Decision::Deny(Denial::WindDownUnreachable)
         );
         assert_eq!(
             verb_act(WindDownVerb::Release, unreachable).consent_target(),
@@ -3580,14 +3957,14 @@ mod tests {
             &mut engine,
             "c1",
             1,
-            &verb_act(WindDownVerb::Stop, WindDown::owned_and_enforceable()),
+            &verb_act(WindDownVerb::Stop, WindDown::owned_and_reachable()),
         );
         assert_eq!(
             engine.evaluate(&wind_down("c1")),
             Decision::Deny(Denial::ConsentRevoked)
         );
         assert!(matches!(
-            engine.evaluate(&release_with(WindDown::owned_and_enforceable(), "c1")),
+            engine.evaluate(&release_with(WindDown::owned_and_reachable(), "c1")),
             Decision::Allow(_)
         ));
 
@@ -3597,10 +3974,10 @@ mod tests {
             &mut engine,
             "c1",
             1,
-            &verb_act(WindDownVerb::Release, WindDown::owned_and_enforceable()),
+            &verb_act(WindDownVerb::Release, WindDown::owned_and_reachable()),
         );
         assert_eq!(
-            engine.evaluate(&release_with(WindDown::owned_and_enforceable(), "c1")),
+            engine.evaluate(&release_with(WindDown::owned_and_reachable(), "c1")),
             Decision::Deny(Denial::ConsentRevoked)
         );
         assert!(matches!(
@@ -3616,8 +3993,9 @@ mod tests {
         let mut engine = wind_down_ready();
         let Decision::Allow(permit) = engine.evaluate(&release_with(
             WindDown {
+                creation_witness: None,
                 owns_session: Fact::ObservedTrue,
-                stop_enforceable: Fact::ObservedFalse,
+                session_reachable: Fact::ObservedFalse,
             },
             "c1",
         )) else {
@@ -3628,12 +4006,12 @@ mod tests {
             &mut engine,
             "c1",
             1,
-            &verb_act(WindDownVerb::Stop, WindDown::owned_and_enforceable()),
+            &verb_act(WindDownVerb::Stop, WindDown::owned_and_reachable()),
         );
         assert_eq!(engine.consume(&permit), Ok(()));
         // Revoking the release does stop it, had it not already been spent.
         let Decision::Allow(second) =
-            engine.evaluate(&release_with(WindDown::owned_and_enforceable(), "c1"))
+            engine.evaluate(&release_with(WindDown::owned_and_reachable(), "c1"))
         else {
             panic!("expected an allow");
         };
@@ -3641,7 +4019,7 @@ mod tests {
             &mut engine,
             "c1",
             1,
-            &verb_act(WindDownVerb::Release, WindDown::owned_and_enforceable()),
+            &verb_act(WindDownVerb::Release, WindDown::owned_and_reachable()),
         );
         assert_eq!(engine.consume(&second), Err(Denial::ConsentRevoked));
     }
@@ -3662,8 +4040,9 @@ mod tests {
         // A release never consults enforceability, so an unobserved one does
         // not refuse it — unobserved *ownership* still does.
         let half = WindDown {
+            creation_witness: None,
             owns_session: Fact::ObservedTrue,
-            stop_enforceable: Fact::NotObserved,
+            session_reachable: Fact::NotObserved,
         };
         assert!(matches!(
             engine.evaluate(&release_with(half, "c1")),
@@ -3673,6 +4052,504 @@ mod tests {
             engine.evaluate(&wind_down_with(half, "c1")),
             Decision::Deny(Denial::WindDownUnobserved)
         );
+    }
+
+    // ── Pol9: the stop rule has three legs ──────────────────────────────
+
+    /// Leg 1 is the engine's own, and diagnostic evidence does not arm it. The
+    /// case that keeps the legacy path, deliberately: it is the one that shows
+    /// the refusal rather than testing something else.
+    #[test]
+    fn diagnostic_evidence_does_not_arm_a_stop() {
+        let mut engine = deliver_ready();
+        assert_eq!(
+            engine.enforcement_mode(&scope()),
+            Some(EnforcementMode::Diagnostic),
+            "the legacy accept_enforcement path is diagnostic evidence"
+        );
+        engine.declare_wind_down(scope(), [session()].into_iter().collect());
+        assert_eq!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::WindDownUnenforceable),
+            "a scope that never held enforceable evidence cannot end anything"
+        );
+        // And the caller cannot supply it: these are the most confident facts
+        // there are, and leg 1 is still the engine's.
+        assert_eq!(
+            engine.evaluate(&wind_down_with(WindDown::owned_and_reachable(), "c1")),
+            Decision::Deny(Denial::WindDownUnenforceable)
+        );
+        // A release is unaffected: it does not rest on leg 1's evidence.
+        assert!(matches!(
+            engine.evaluate(&release_with(WindDown::owned_and_reachable(), "c1")),
+            Decision::Allow(_)
+        ));
+    }
+
+    // ── Pol10: leg 1 is written once ────────────────────────────────────
+
+    /// Leg 1 is "armed when the session was started", so a declaration made
+    /// later may never raise it: a diagnostic-only scope must not reach a stop
+    /// by declaring, probing, and declaring the same session again.
+    #[test]
+    fn a_later_declaration_cannot_raise_leg_one() {
+        let (mut engine, _clock, _verifier) = booted();
+        let verifier = SyntheticVerifier::all(VERIFIER);
+        let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin).expect("proof");
+        engine.accept_enforcement(proof).expect("installed");
+        assert_eq!(
+            engine.enforcement_mode(&scope()),
+            Some(EnforcementMode::Diagnostic),
+            "the legacy accept_enforcement path is diagnostic evidence"
+        );
+        // Declared while the scope was not armed: this is when the session
+        // started.
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+        assert_eq!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::WindDownUnenforceable)
+        );
+
+        // A probe needs only a live grant, and arms the scope *now*.
+        engine
+            .probe_enforcement(&scope(), life())
+            .expect("a declared scope with a confining probe is enforceable");
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+
+        assert_eq!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::WindDownUnenforceable),
+            "a later declaration cannot manufacture the authority to stop"
+        );
+    }
+
+    /// Wave23Review: leg 1 must be write-once for good, not only while the
+    /// declaration stands. Declaring the empty set withdraws the record; the
+    /// next declaration of the same session must restore what it was first
+    /// recorded with, or a diagnostic-only scope reaches a stop by declaring,
+    /// withdrawing, arming and declaring again — for a session that started
+    /// while nothing was enforced.
+    #[test]
+    fn a_withdrawal_cannot_let_leg_one_be_manufactured_later() {
+        let (mut engine, _clock, _verifier) = booted();
+        let verifier = SyntheticVerifier::all(VERIFIER);
+        let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin).expect("proof");
+        engine.accept_enforcement(proof).expect("installed");
+        assert_eq!(
+            engine.enforcement_mode(&scope()),
+            Some(EnforcementMode::Diagnostic),
+            "the legacy accept_enforcement path is diagnostic evidence"
+        );
+
+        // The session starts here, while the scope is not armed.
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+        assert_eq!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::WindDownUnenforceable)
+        );
+
+        // The withdrawal: declaring the empty set removes the record.
+        engine.declare_wind_down(scope(), BTreeSet::new());
+        assert_eq!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::WindDownUndeclared),
+            "an emptied declaration is a refusal"
+        );
+
+        // The scope now gains enforceable evidence, which a probe needs only a
+        // live grant for.
+        engine
+            .probe_enforcement(&scope(), life())
+            .expect("a declared scope with a confining probe is enforceable");
+
+        // And the same session is declared again.
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+        assert_eq!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::WindDownUnenforceable),
+            "a withdrawal must not let leg 1 be manufactured later"
+        );
+    }
+
+    /// Wave23Review: a caller-chosen witness proves self-consistency only. The
+    /// witness is derived from what the transport observed at creation, so a
+    /// re-issued creation cannot wear a declared one, and nothing the caller
+    /// invents is a witness at all — there is no constructor over a number.
+    #[test]
+    fn a_witness_is_derived_from_an_observed_creation_not_chosen() {
+        assert_ne!(
+            CreationWitness::observed(CREATION_IDENTITY),
+            CreationWitness::observed(REISSUED_IDENTITY),
+            "a re-issued creation derives a different witness"
+        );
+        assert_eq!(
+            CreationWitness::observed(CREATION_IDENTITY),
+            CreationWitness::observed(CREATION_IDENTITY),
+            "the same observation derives the same witness, at create and at stop"
+        );
+        // Nothing to derive from is no witness, not a stand-in.
+        assert_eq!(CreationWitness::observed(""), None);
+        assert_eq!(CreationWitness::observed("   "), None);
+        // And an un-witnessed declaration is refused a stop by name once the
+        // scope no longer holds current enforceable evidence.
+        let mut engine = wind_down_ready();
+        engine.declare_wind_down(scope(), [session()].into_iter().collect());
+        engine.withdraw(&scope());
+        assert_eq!(
+            engine.evaluate(&wind_down_with(WindDown::owned_and_reachable(), "c1")),
+            Decision::Deny(Denial::WindDownUnwitnessed)
+        );
+    }
+
+    /// The same, with the two declarations the other way round: a session
+    /// declared while armed keeps its record even if the evidence is gone by
+    /// the time it is declared again. Re-declaring is not a re-measurement in
+    /// either direction.
+    #[test]
+    fn a_later_declaration_cannot_lower_leg_one_either() {
+        let (mut engine, clock, _verifier) = booted();
+        engine
+            .probe_enforcement(&scope(), life())
+            .expect("enforceable");
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+        clock.advance(LIFETIME_MS);
+        assert_eq!(engine.enforcement_mode(&scope()), None, "evidence lapsed");
+
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+        let Decision::Allow(permit) = engine.evaluate(&wind_down("c1")) else {
+            panic!("the session was armed when it started, and that is the record");
+        };
+        assert_eq!(engine.consume(&permit), Ok(()));
+    }
+
+    // ── Pol10: which creation, not merely which name ─────────────────────
+
+    /// The re-issue: a backend hands out the declared id *and* generation for a
+    /// different creation. Every leg the declaration can check still holds, so
+    /// the witness is the only thing that tells them apart.
+    #[test]
+    fn a_re_issued_id_and_generation_is_not_the_declared_session() {
+        let mut engine = wind_down_ready();
+        let facts = WindDown::owned_and_reachable_at(other_witness());
+        assert_eq!(
+            engine.evaluate(&wind_down_with(facts, "c1")),
+            Decision::Deny(Denial::WindDownNotTheSameSession),
+            "a re-issued name is not the creation that was declared"
+        );
+        // It is not the same refusal as an unowned session: the caller owns
+        // something, just not this — and the declared creation still passes.
+        assert_ne!(
+            Decision::Deny(Denial::WindDownNotTheSameSession),
+            Decision::Deny(Denial::WindDownNotOwned)
+        );
+        assert!(matches!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Allow(_)
+        ));
+    }
+
+    /// Not having re-stated the witness is its own answer, and it is not a
+    /// mismatch. A release is unaffected: it destroys nothing.
+    #[test]
+    fn a_witnessed_declaration_requires_the_witness_back() {
+        let mut engine = wind_down_ready();
+        assert_eq!(
+            engine.evaluate(&wind_down_with(WindDown::owned_and_reachable(), "c1")),
+            Decision::Deny(Denial::WindDownUnwitnessed)
+        );
+        assert!(matches!(
+            engine.evaluate(&release_with(WindDown::owned_and_reachable(), "c1")),
+            Decision::Allow(_)
+        ));
+        assert!(matches!(
+            engine.evaluate(&release_with(
+                WindDown::owned_and_reachable_at(other_witness()),
+                "c1"
+            )),
+            Decision::Allow(_)
+        ));
+    }
+
+    /// An un-witnessed declaration is still stoppable while the scope holds
+    /// current enforceable evidence — a live boundary around this very session
+    /// — and not once that evidence is gone, which is exactly when the record
+    /// is all leg 1 has left.
+    #[test]
+    fn an_unwitnessed_declaration_is_stoppable_only_while_the_evidence_is_live() {
+        let (mut engine, clock, _verifier) = booted();
+        engine
+            .probe_enforcement(&scope(), life())
+            .expect("enforceable");
+        engine.declare_wind_down(scope(), [session()].into_iter().collect());
+
+        let unwitnessed = WindDown::owned_and_reachable();
+        let Decision::Allow(permit) = engine.evaluate(&wind_down_with(unwitnessed, "c1")) else {
+            panic!("a live boundary is itself the check the witness replaces");
+        };
+        assert_eq!(engine.consume(&permit), Ok(()));
+
+        clock.advance(LIFETIME_MS);
+        assert_eq!(engine.enforcement_mode(&scope()), None, "evidence lapsed");
+        assert_eq!(
+            engine.evaluate(&wind_down_with(unwitnessed, "c1")),
+            Decision::Deny(Denial::WindDownUnwitnessed),
+            "with the evidence gone, nothing else would notice a re-issue"
+        );
+        // Still not stranded in the safe direction.
+        assert!(matches!(
+            engine.evaluate(&release_with(unwitnessed, "c1")),
+            Decision::Allow(_)
+        ));
+    }
+
+    // ── Pol10: confirm-stop is its own verb ──────────────────────────────
+
+    /// A confirm-stop sends nothing, so leg 3 is never consulted: a session
+    /// that has gone quiet is exactly the one whose stop needs settling.
+    #[test]
+    fn a_confirm_stop_needs_the_first_two_legs_and_never_the_third() {
+        let mut engine = wind_down_ready();
+        let Decision::Allow(permit) = engine.evaluate(&confirm_stop("c1")) else {
+            panic!("an owned, armed, witnessed session must be confirmable");
+        };
+        assert_eq!(permit.capability(), Capability::ProcessStop);
+        assert_eq!(engine.consume(&permit), Ok(()));
+        // Even observed *un*reachable, which refuses a stop.
+        let quiet = WindDown {
+            owns_session: Fact::ObservedTrue,
+            session_reachable: Fact::ObservedFalse,
+            creation_witness: Some(witness()),
+        };
+        assert!(matches!(
+            engine.evaluate(&request(
+                verb_act(WindDownVerb::ConfirmStop, quiet),
+                Some("c1"),
+                1
+            )),
+            Decision::Allow(_)
+        ));
+        assert_eq!(
+            engine.evaluate(&wind_down_with(quiet, "c1")),
+            Decision::Deny(Denial::WindDownUnreachable),
+            "the same facts refuse the verb that transmits"
+        );
+    }
+
+    /// Each leg a confirm-stop does rest on, refused alone and by its own name.
+    #[test]
+    fn each_leg_of_the_confirm_stop_rule_refuses_alone() {
+        // Leg 1 — never armed when the session started.
+        let mut unarmed = deliver_ready();
+        unarmed.declare_wind_down_witnessed(scope(), declared_sessions());
+        assert_eq!(
+            unarmed.evaluate(&confirm_stop("c1")),
+            Decision::Deny(Denial::WindDownUnenforceable)
+        );
+
+        // Leg 2 — not owned now, and separately not observed at all.
+        let mut engine = wind_down_ready();
+        for (owns, expected) in [
+            (Fact::ObservedFalse, Denial::WindDownNotOwned),
+            (Fact::NotObserved, Denial::WindDownUnobserved),
+        ] {
+            let facts = WindDown {
+                owns_session: owns,
+                session_reachable: Fact::NotObserved,
+                creation_witness: Some(witness()),
+            };
+            assert_eq!(
+                engine.evaluate(&request(
+                    verb_act(WindDownVerb::ConfirmStop, facts),
+                    Some("c1"),
+                    1
+                )),
+                Decision::Deny(expected)
+            );
+        }
+
+        // Undeclared at all, and the re-issued creation.
+        let mut undeclared = armed_ready();
+        assert_eq!(
+            undeclared.evaluate(&confirm_stop("c1")),
+            Decision::Deny(Denial::WindDownUndeclared)
+        );
+        let reissued = WindDown {
+            owns_session: Fact::ObservedTrue,
+            session_reachable: Fact::NotObserved,
+            creation_witness: Some(other_witness()),
+        };
+        assert_eq!(
+            engine.evaluate(&request(
+                verb_act(WindDownVerb::ConfirmStop, reissued),
+                Some("c1"),
+                1
+            )),
+            Decision::Deny(Denial::WindDownNotTheSameSession)
+        );
+    }
+
+    /// A confirm-stop has its own consent target, so no answer about one act is
+    /// an answer about the other — in either direction. Three acts, three
+    /// targets, no borrowing.
+    #[test]
+    fn a_confirm_stop_consent_and_a_stop_consent_never_answer_for_each_other() {
+        let confirm_act = verb_act(
+            WindDownVerb::ConfirmStop,
+            WindDown::owned_and_reachable_at(witness()),
+        );
+        let stop_act = verb_act(
+            WindDownVerb::Stop,
+            WindDown::owned_and_reachable_at(witness()),
+        );
+        let release_act = verb_act(
+            WindDownVerb::Release,
+            WindDown::owned_and_reachable_at(witness()),
+        );
+        assert_eq!(
+            confirm_act.consent_target(),
+            format!("{CONFIRM_STOP_TARGET_PREFIX}provider-a")
+        );
+        assert_ne!(confirm_act.consent_target(), stop_act.consent_target());
+        assert_ne!(confirm_act.consent_target(), release_act.consent_target());
+
+        // A refused stop does not refuse the confirmation of one.
+        let mut engine = wind_down_ready();
+        revoke_act(&mut engine, "c1", 1, &stop_act);
+        assert_eq!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::ConsentRevoked)
+        );
+        assert!(matches!(
+            engine.evaluate(&confirm_stop("c1")),
+            Decision::Allow(_)
+        ));
+
+        // And a refused confirmation does not refuse the stop, nor a release.
+        let mut engine = wind_down_ready();
+        revoke_act(&mut engine, "c1", 1, &confirm_act);
+        assert_eq!(
+            engine.evaluate(&confirm_stop("c1")),
+            Decision::Deny(Denial::ConsentRevoked)
+        );
+        assert!(matches!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Allow(_)
+        ));
+        assert!(matches!(
+            engine.evaluate(&release_with(
+                WindDown::owned_and_reachable_at(witness()),
+                "c1"
+            )),
+            Decision::Allow(_)
+        ));
+    }
+
+    /// A confirm-stop permit is a confirm-stop and nothing else: the verb is
+    /// recorded, so spending re-checks the same statement.
+    #[test]
+    fn a_confirm_stop_permit_is_not_spendable_as_a_stop() {
+        let mut engine = wind_down_ready();
+        let Decision::Allow(permit) = engine.evaluate(&confirm_stop("c1")) else {
+            panic!("expected an allow");
+        };
+        assert_eq!(
+            permit.target(),
+            "provider-a",
+            "the target is the tool; the verbs are told apart by the record"
+        );
+        assert_eq!(engine.consume(&permit), Ok(()));
+        assert_eq!(engine.consume(&permit), Err(Denial::PermitAlreadyUsed));
+    }
+
+    /// A tool named with the confirm-stop prefix is refused, like every other
+    /// act's target prefix.
+    #[test]
+    fn a_tool_named_with_the_confirm_stop_prefix_is_not_declared() {
+        let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
+        let reserved = format!("{CONFIRM_STOP_TARGET_PREFIX}x");
+        let report = engine.declare(
+            scope(),
+            Grant {
+                tools: [reserved.clone()].into_iter().collect(),
+                ..grant()
+            },
+        );
+        assert_eq!(report.rejected, vec![reserved]);
+        assert!(engine.grant_for(&scope()).is_none());
+    }
+
+    /// Both routes by which a proof goes away: it expires, or the scope is
+    /// withdrawn. In each the stop is still allowed and still spendable — that
+    /// is the whole point of the rule.
+    #[test]
+    fn a_stop_survives_both_an_expired_proof_and_a_withdrawal() {
+        // Route 1 — the evidence expires.
+        let (mut engine, clock, _verifier) = booted();
+        engine
+            .probe_enforcement(&scope(), life())
+            .expect("enforceable");
+        engine.declare_wind_down_witnessed(scope(), declared_sessions());
+        clock.advance(LIFETIME_MS);
+        assert_eq!(engine.enforcement_mode(&scope()), None, "evidence lapsed");
+        let Decision::Allow(permit) = engine.evaluate(&wind_down("c1")) else {
+            panic!("an expired proof must not strand the session");
+        };
+        assert_eq!(engine.consume(&permit), Ok(()));
+
+        // Route 2 — the scope is withdrawn.
+        let mut engine = wind_down_ready();
+        engine.withdraw(&scope());
+        let Decision::Allow(permit) = engine.evaluate(&wind_down("c1")) else {
+            panic!("a withdrawal must not strand the session");
+        };
+        assert_eq!(engine.consume(&permit), Ok(()));
+    }
+
+    /// Each leg refuses on its own, with its own reason, while the other two
+    /// hold. Three cases, one per leg.
+    #[test]
+    fn each_leg_of_the_stop_rule_refuses_alone() {
+        // Leg 1 alone: armed only diagnostically, ownership and reachability
+        // both observed true. Covered above; asserted here as the triple.
+        let mut unarmed = deliver_ready();
+        unarmed.declare_wind_down(scope(), [session()].into_iter().collect());
+        assert_eq!(
+            unarmed.evaluate(&wind_down("c1")),
+            Decision::Deny(Denial::WindDownUnenforceable)
+        );
+
+        // Leg 2 alone: armed enforceable, reachable, ownership observed false.
+        let mut engine = wind_down_ready();
+        assert_eq!(
+            engine.evaluate(&wind_down_with(
+                WindDown {
+                    creation_witness: None,
+                    owns_session: Fact::ObservedFalse,
+                    session_reachable: Fact::ObservedTrue,
+                },
+                "c1"
+            )),
+            Decision::Deny(Denial::WindDownNotOwned)
+        );
+
+        // Leg 3 alone: armed enforceable, owned, session observed unreachable.
+        assert_eq!(
+            engine.evaluate(&wind_down_with(
+                WindDown {
+                    creation_witness: None,
+                    owns_session: Fact::ObservedTrue,
+                    session_reachable: Fact::ObservedFalse,
+                },
+                "c1"
+            )),
+            Decision::Deny(Denial::WindDownUnreachable)
+        );
+
+        // All three legs together: allowed.
+        assert!(matches!(
+            engine.evaluate(&wind_down("c1")),
+            Decision::Allow(_)
+        ));
     }
 
     /// A wind-down permit is single-use and re-judged on spending, against the
@@ -3776,7 +4653,7 @@ mod tests {
 
     fn crossing_engine() -> PolicyEngine {
         let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        engine.declare(scope(), crossing_grant());
+        assert!(engine.declare(scope(), crossing_grant()).accepted());
         let verifier = SyntheticVerifier::all(VERIFIER);
         let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin).expect("proof");
         engine.accept_enforcement(proof).expect("installed");
@@ -3929,10 +4806,8 @@ mod tests {
         assert!(Action::Spawn { tool: "t".into() }.needs_consent());
         assert!(Action::Deliver { tool: "t".into() }.needs_consent());
         assert!(Action::Egress { host: "h".into() }.needs_consent());
-        assert!(!verb_act(WindDownVerb::Stop, WindDown::owned_and_enforceable()).needs_consent());
-        assert!(
-            !verb_act(WindDownVerb::Release, WindDown::owned_and_enforceable()).needs_consent()
-        );
+        assert!(!verb_act(WindDownVerb::Stop, WindDown::owned_and_reachable()).needs_consent());
+        assert!(!verb_act(WindDownVerb::Release, WindDown::owned_and_reachable()).needs_consent());
     }
 
     /// External-send coverage is untouched by any of this.
@@ -4029,7 +4904,7 @@ mod tests {
     #[test]
     fn enforcement_evidence_must_be_trusted_and_scope_bound() {
         let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
 
         let impostor = SyntheticVerifier::all("worker-says-so");
         let forged = verify_enforcement(&impostor, &scope(), Platform::Darwin).unwrap();
@@ -4067,7 +4942,7 @@ mod tests {
     #[test]
     fn enforcement_evidence_must_match_the_engine_platform() {
         let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
 
         let verifier = SyntheticVerifier::all(VERIFIER);
         let foreign = verify_enforcement(&verifier, &scope(), Platform::Linux)
@@ -4104,7 +4979,7 @@ mod tests {
     #[test]
     fn partial_enforcement_covers_only_what_was_probed() {
         let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         let partial = SyntheticVerifier::new(VERIFIER, &[Capability::FilesystemRead]);
         engine
             .accept_enforcement(verify_enforcement(&partial, &scope(), Platform::Darwin).unwrap())
@@ -4185,7 +5060,7 @@ mod tests {
         let mut engine = engine_ready();
         let stale = read_permit(&mut engine);
         engine.withdraw(&scope());
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         reprobe(&mut engine);
         assert_eq!(
             engine.consume(&stale),
@@ -4214,14 +5089,14 @@ mod tests {
     fn re_accepting_a_retained_proof_also_supersedes_old_permits() {
         let verifier = SyntheticVerifier::all(VERIFIER);
         let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin).expect("a proof");
         engine.accept_enforcement(proof.clone()).expect("accepted");
         let before = verifier.probes();
         let stale = read_permit(&mut engine);
 
         engine.withdraw(&scope());
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         // Strengthened (EpochQA.md residual, EpochReview.md residual 1). The
         // epoch version of this test recorded that re-accepting the retained
         // proof was *allowed* and only the permit died; that evidence is
@@ -4274,15 +5149,16 @@ mod tests {
         assert_eq!(elsewhere.consume(&permit), Err(Denial::PermitAlreadyUsed));
     }
 
-    /// Cloning a permit must not buy a second use: a clone is the same
-    /// authorisation, which is why the spend state is shared by pointer.
+    /// A permit cannot be duplicated at all: `Permit` is no longer `Clone`, so
+    /// the copy this case used to make does not compile. What is left to assert
+    /// is that the one permit spends exactly once — the property the clone was
+    /// standing in for.
     #[test]
-    fn cloning_a_permit_does_not_buy_a_second_use() {
+    fn a_permit_spends_exactly_once_and_cannot_be_duplicated() {
         let mut engine = engine_ready();
         let permit = read_permit(&mut engine);
-        let copy = permit.clone();
         assert_eq!(engine.consume(&permit), Ok(()));
-        assert_eq!(engine.consume(&copy), Err(Denial::PermitAlreadyUsed));
+        assert_eq!(engine.consume(&permit), Err(Denial::PermitAlreadyUsed));
     }
 
     /// Two permits issued independently are never equal, even for the same
@@ -4293,7 +5169,6 @@ mod tests {
         let first = read_permit(&mut engine);
         let second = read_permit(&mut engine);
         assert_ne!(first, second);
-        assert_eq!(first, first.clone());
     }
     // -- C07 · a proof installs exactly once (EpochQA.md, EpochReview.md) ---
 
@@ -4313,7 +5188,7 @@ mod tests {
     /// An engine with `scope()` declared but no evidence accepted yet.
     fn engine_declared() -> PolicyEngine {
         let mut engine = PolicyEngine::new(Platform::Darwin, [verifier_id()]);
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         engine
     }
 
@@ -4367,7 +5242,7 @@ mod tests {
         let stale = read_permit(&mut engine);
 
         engine.withdraw(&scope());
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         let reinstalled = engine.accept_enforcement(retained);
         assert_eq!(
             reinstalled,
@@ -4419,7 +5294,7 @@ mod tests {
         assert_eq!(engine.consume(&first), Ok(()));
 
         engine.withdraw(&scope());
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         engine
             .accept_enforcement(minted(&verifier))
             .expect("a fresh probe re-arms the scope");
@@ -4508,7 +5383,7 @@ mod tests {
             Box::new(clock.clone()),
             bootstrap_with(verifier.boxed()),
         );
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         (engine, clock, verifier)
     }
 
@@ -4518,7 +5393,7 @@ mod tests {
         let clock = TestClock::new();
         let mut engine =
             PolicyEngine::with_clock(Platform::Darwin, [verifier_id()], Box::new(clock.clone()));
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         (engine, clock)
     }
 
@@ -4560,7 +5435,7 @@ mod tests {
             Box::new(clock),
             bootstrap_with(verifier.boxed()),
         );
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         assert_eq!(
             engine.probe_enforcement(&scope(), life()),
             Err(Denial::EnforcementUnverified)
@@ -4682,7 +5557,7 @@ mod tests {
             Box::new(clock.clone()),
             bootstrap_with(Box::new(verifier)),
         );
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         assert_eq!(
             engine.probe_enforcement(&scope(), life()),
             Err(Denial::EnforcementExpired)
@@ -4718,7 +5593,7 @@ mod tests {
 
         // Re-declaring the same grant does not bring the old evidence back:
         // the scope's generation moved, so a new probe is required.
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         assert_eq!(
             engine.enforcement_mode(&scope()),
             None,
@@ -4810,8 +5685,8 @@ mod tests {
             bootstrap_with(verifier.boxed()),
         );
         let neighbour = Scope::new("1384", "coder", "r75guards2-1", "attempt-b");
-        engine.declare(scope(), grant());
-        engine.declare(neighbour.clone(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
+        assert!(engine.declare(neighbour.clone(), grant()).accepted());
         engine
             .probe_enforcement(&scope(), life())
             .expect("enforceable here");
@@ -4892,7 +5767,7 @@ mod tests {
                 calls: std::cell::Cell::new(0),
             })),
         );
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         assert_eq!(
             engine.probe_enforcement(&scope(), life()),
             Err(Denial::EnforcementUnverified)
@@ -4952,7 +5827,7 @@ mod tests {
                 fail_after: 1,
             })),
         );
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         engine
             .probe_enforcement(&scope(), life())
             .expect("the first probe confines something");
@@ -5036,7 +5911,7 @@ mod tests {
             Box::new(clock.clone()),
             bootstrap_with(verifier.boxed()),
         );
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
         (engine, clock, verifier)
     }
 
@@ -5121,7 +5996,7 @@ mod tests {
             Box::new(clock),
             bootstrap_with(fading.boxed()),
         );
-        engine.declare(scope(), grant());
+        assert!(engine.declare(scope(), grant()).accepted());
 
         // Legacy, caller-supplied evidence: diagnostic by construction.
         let legacy_prober = SyntheticVerifier::all(VERIFIER);

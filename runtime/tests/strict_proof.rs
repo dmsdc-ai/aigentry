@@ -167,7 +167,7 @@ fn engine_with(clock: &ClockHandle, v: &CountingVerifier, ceiling_ms: u64) -> Po
         Box::new(clock.clone()),
         EnforcementBootstrap::new(Box::new(v.clone()), lifetime(ceiling_ms)),
     );
-    e.declare(scope(), read_grant());
+    assert!(e.declare(scope(), read_grant()).accepted());
     e
 }
 
@@ -262,7 +262,7 @@ fn a_probe_that_finds_nothing_confined_installs_nothing() {
 fn evidence_for_one_scope_grants_nothing_to_another() {
     let clock = ClockHandle::new();
     let (mut e, _v) = engine(&clock);
-    e.declare(other_scope(), read_grant());
+    assert!(e.declare(other_scope(), read_grant()).accepted());
     e.probe_enforcement(&scope(), lifetime(60 * SECOND))
         .expect("ours installs");
 
@@ -397,7 +397,7 @@ fn replacing_the_grant_supersedes_authority_issued_under_the_old_one() {
     // The same grant, re-declared: the declaration generation moves, so the
     // permit is from a superseded authority even though nothing was withdrawn
     // and the evidence has not expired.
-    e.declare(scope(), read_grant());
+    assert!(e.declare(scope(), read_grant()).accepted());
 
     // Measured on W4b and re-measured here: the refusal is
     // `EnforcementUnverified`, not `AuthoritySuperseded` as I first expected.
@@ -502,7 +502,7 @@ fn an_engine_without_a_bootstrap_has_no_enforceable_path_at_all() {
     let clock = ClockHandle::new();
     let mut e =
         PolicyEngine::with_clock(Platform::Darwin, [verifier_id()], Box::new(clock.clone()));
-    e.declare(scope(), read_grant());
+    assert!(e.declare(scope(), read_grant()).accepted());
 
     assert_eq!(
         e.probe_enforcement(&scope(), lifetime(60 * SECOND)),

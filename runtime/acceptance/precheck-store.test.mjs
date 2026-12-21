@@ -93,15 +93,67 @@ test('the report carries identities and a tag, never store content', async () =>
   const directory = populated(scratch(), [change({ body: { title: 'SECRET-BODY-MARKER' } })]);
   const report = await ask(directory);
 
-  // The tag is checked separately and by shape: it is a hex digest, so a short
-  // identifier like `c1` occurs inside it by chance and a substring probe over
-  // it would be a false alarm rather than a leak.
+  // Every opaque field is checked by shape and then kept out of the substring
+  // probe, because a fixed-width hex digest contains a short identifier like
+  // `c1` or `t1` by chance: in twenty runs of this file the two-character probe
+  // hit `observedSource.rootIdentity` twice, which was a false alarm and not a
+  // leak. `contentTag` was already excluded by name for exactly this reason;
+  // the exclusion is now by shape, so an opaque field added later cannot slip
+  // into the probe and flake there instead.
+  //
+  // What the shapes do and do not guarantee (Wave23Review; the old wording
+  // here claimed "no title, id, change id or path can **ever** satisfy these
+  // shapes", which is a property of this fixture's values and not of the
+  // shapes). A store value *can* be 64 lowercase hex characters or
+  // `store-` plus 32 of them — nothing stops a caller choosing one — so the
+  // set-aside values are probed too, rather than trusted:
+  //
+  //   * against every long leak class by substring, and
+  //   * against every known store value of this fixture by exact equality,
+  //     which is what catches "a digest published as an id".
+  //
+  // Not covered, exactly: the two-character probes (`c1`, `t1`) and the word
+  // `title` are **not** probed inside a set-aside value, because a 64-character
+  // hex digest contains such a substring by chance — in twenty runs of this
+  // file the two-character probe hit `observedSource.rootIdentity` twice. A
+  // store value that is itself exactly digest-shaped is therefore caught by
+  // equality, not by substring, and a two-character store value hiding inside
+  // an opaque field is indistinguishable from chance and is not claimed.
+  const OPAQUE = [/^[0-9a-f]{64}$/, /^store-[0-9a-f]{32}$/];
+  const opaque = [];
+  const setAside = (value) => {
+    if (typeof value === 'string') {
+      const shape = OPAQUE.find((one) => one.test(value));
+      if (shape === undefined) return value;
+      opaque.push(value);
+      return '<opaque>';
+    }
+    if (Array.isArray(value)) return value.map(setAside);
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, setAside(one)]));
+    }
+    return value;
+  };
+
   assert.match(report.contentTag, /^[0-9a-f]{64}$/,
     'the tag must be an opaque fixed-width digest, which cannot carry content');
-  const { contentTag, ...rest } = report;
-  const text = JSON.stringify(rest);
+  const probed = setAside(report);
+  assert.ok(opaque.length >= 3,
+    'the tag and both observed identities must be opaque, not absent');
+  const text = JSON.stringify(probed);
   for (const leak of ['SECRET-BODY-MARKER', 'c1', directory, BIN, 't1', 'title']) {
     assert.ok(!text.includes(leak), `the report leaked ${leak}`);
+  }
+  // And the fields set aside are probed as well, against every leak class that
+  // cannot be matched by chance: every long one by substring, and every known
+  // store value by equality.
+  for (const value of opaque) {
+    for (const leak of ['SECRET-BODY-MARKER', directory, BIN]) {
+      assert.ok(!value.includes(leak), `an opaque field carried ${leak}`);
+    }
+    for (const known of ['SECRET-BODY-MARKER', 'c1', 't1', 'title', directory, BIN]) {
+      assert.notEqual(value, known, `an opaque field *was* ${known}`);
+    }
   }
   assert.deepEqual(report.source, SOURCE, 'the caller\'s own identities come back');
   assert.deepEqual(report.destination, DESTINATION);
@@ -338,3 +390,48 @@ test('the engine plan is bound to the observed origin, not to the label', async 
   assert.equal(report.sourceBinding.space, report.observedSource.space);
   assert.ok(Object.isFrozen(report.sourceBinding));
 });
+
+/**
+ * flake2 (Wave23Review) — store content that is *itself* digest-shaped.
+ *
+ * The exclusion keeps a value out of the substring probe when it matches
+ * `^[0-9a-f]{64}$` or `^store-[0-9a-f]{32}$`. The sealed comment said no title,
+ * id, change id or path could ever satisfy those shapes; that is a property of
+ * the fixture's values, not of the shapes. This case puts content into the
+ * store that satisfies them exactly, so "a digest published as an id" is
+ * measured rather than argued.
+ */
+const HEX_TITLE = 'deadbeef'.repeat(8);                 // 64 lowercase hex
+const HEX_ID = `store-${'ab'.repeat(16)}`;              // store- + 32 hex
+
+test('flake2 content shaped exactly like a digest is still not in the report',
+  async () => {
+    // First, the proof that the old claim was false: these *are* the shapes.
+    assert.match(HEX_TITLE, /^[0-9a-f]{64}$/);
+    assert.match(HEX_ID, /^store-[0-9a-f]{32}$/);
+
+    const directory = populated(scratch(), [change({
+      id: HEX_ID, body: { title: HEX_TITLE, state: 'open' },
+    })]);
+    const report = await ask(directory);
+
+    // Probed by equality against every field of the report, at any depth, so
+    // the exclusion cannot hide it: a digest-shaped title would be set aside
+    // by shape, and is caught here by being the very value it is.
+    const values = [];
+    const walk = (value) => {
+      if (typeof value === 'string') values.push(value);
+      else if (Array.isArray(value)) value.forEach(walk);
+      else if (value !== null && typeof value === 'object') Object.values(value).forEach(walk);
+    };
+    walk(report);
+    assert.ok(values.length > 0, 'the report has fields to probe');
+    for (const value of values) {
+      assert.notEqual(value, HEX_TITLE, 'a digest-shaped title reached the report');
+      assert.notEqual(value, HEX_ID, 'a digest-shaped id reached the report');
+    }
+    // And by substring, which is safe here because both are long.
+    const text = JSON.stringify(report);
+    assert.ok(!text.includes(HEX_TITLE), 'a digest-shaped title reached the report');
+    assert.ok(!text.includes(HEX_ID), 'a digest-shaped id reached the report');
+  });

@@ -172,7 +172,9 @@ fn i07_gaps_alone_are_undetermined() {
         Verdict::Undetermined {
             pending: vec![
                 blocker("ci", Reason::RevisionNotObserved),
-                blocker("signature", Reason::OutcomeNotObserved),
+                // No row at all for "signature" — which is now its own reason,
+                // distinct from a row that reports no outcome.
+                blocker("signature", Reason::NoRowReported),
             ]
         }
     );
@@ -238,4 +240,110 @@ fn i07_no_input_produces_a_verdict_of_complete() {
             );
         }
     }
+}
+
+/// A candidate with no revision label is never a candidate, however complete
+/// the table reads — including the case where every row claims to have run on
+/// the same blank label. It is a gap, not a rejection: nothing was observed to
+/// be wrong with the build.
+#[test]
+fn i07_a_nameless_candidate_is_never_a_candidate() {
+    for label in ["", "   "] {
+        let mut evidence = complete();
+        evidence.candidate = label.to_string();
+        for row in &mut evidence.rows {
+            row.ran_on = on(label);
+        }
+        let got = verdict(&evidence);
+        assert!(!got.is_candidate(), "label {label:?}");
+        assert_eq!(
+            got,
+            Verdict::Undetermined {
+                pending: vec![
+                    blocker("ci", Reason::CandidateNotNamed),
+                    blocker("install", Reason::CandidateNotNamed),
+                    blocker("signature", Reason::CandidateNotNamed),
+                ]
+            },
+            "label {label:?}"
+        );
+    }
+}
+
+/// A row that ran on a blank revision names no revision: it is neither this
+/// one nor another one, and it never counts as a pass.
+#[test]
+fn i07_a_row_on_a_blank_revision_counts_for_nothing() {
+    assert_eq!(
+        judge(&row("ci", Outcome::Passed, on("")), REV),
+        Some(Reason::RevisionNotNamed)
+    );
+    assert_eq!(
+        judge(&row("ci", Outcome::Passed, on("  ")), REV),
+        Some(Reason::RevisionNotNamed)
+    );
+    // Told apart from both neighbouring answers.
+    assert_ne!(
+        judge(&row("ci", Outcome::Passed, on("")), REV),
+        judge(&row("ci", Outcome::Passed, on("1.2.4")), REV)
+    );
+    assert_ne!(
+        judge(&row("ci", Outcome::Passed, on("")), REV),
+        judge(&row("ci", Outcome::Passed, RanOn::NotObserved), REV)
+    );
+    assert!(!Reason::RevisionNotNamed.is_observed());
+
+    let mut evidence = complete();
+    for r in &mut evidence.rows {
+        if r.check == "ci" {
+            r.ran_on = on("");
+        }
+    }
+    assert_eq!(
+        verdict(&evidence),
+        Verdict::Undetermined {
+            pending: vec![blocker("ci", Reason::RevisionNotNamed)]
+        }
+    );
+}
+
+/// A row reporting no outcome is a different state of the record from a
+/// required check nobody filed a row for, and the verdict says which.
+#[test]
+fn i07_a_reported_silence_is_not_a_missing_row() {
+    let mut evidence = complete();
+    for r in &mut evidence.rows {
+        if r.check == "install" {
+            r.outcome = Outcome::NotObserved;
+        }
+    }
+    evidence.rows.retain(|r| r.check != "signature");
+    assert_eq!(
+        verdict(&evidence),
+        Verdict::Undetermined {
+            pending: vec![
+                blocker("install", Reason::OutcomeNotObserved),
+                blocker("signature", Reason::NoRowReported),
+            ]
+        }
+    );
+    assert_ne!(Reason::OutcomeNotObserved, Reason::NoRowReported);
+    assert!(!Reason::NoRowReported.is_observed());
+
+    // And once a row exists, the answer stops saying nobody reported: a row
+    // whose outcome is silent replaces the seed, in either direction.
+    let mut twice = complete();
+    twice.rows.retain(|r| r.check != "install");
+    twice
+        .rows
+        .push(row("install", Outcome::NotObserved, on(REV)));
+    twice
+        .rows
+        .push(row("install", Outcome::NotObserved, on(REV)));
+    assert_eq!(
+        verdict(&twice),
+        Verdict::Undetermined {
+            pending: vec![blocker("install", Reason::OutcomeNotObserved)]
+        }
+    );
 }

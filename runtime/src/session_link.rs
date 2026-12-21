@@ -118,6 +118,13 @@ pub enum Observation {
     ResultSeen { target: Target, result: ResultRef },
     /// A viewer was closed. Not the session ending.
     ViewerClosed { target: Target },
+    /// This attempt asked the terminal service to stop the session.
+    ///
+    /// c6g: recorded when the stop was actually *sent* — the entry adds it on
+    /// the request, not on the answer. Without it a caller that states only
+    /// `StopConfirmed` settles a stop nobody asked for, which is a confirmation
+    /// standing in for the act it is supposed to be about (Wave23Review).
+    StopRequested { target: Target },
     /// The terminal service confirmed the session stopped.
     StopConfirmed { target: Target },
     /// An observation whose generation the caller could not state. Holds.
@@ -134,6 +141,7 @@ impl Observation {
             | Self::ActivitySeen { target }
             | Self::ResultSeen { target, .. }
             | Self::ViewerClosed { target }
+            | Self::StopRequested { target }
             | Self::StopConfirmed { target } => Some(target),
             Self::GenerationUnknown { .. } => None,
         }
@@ -149,11 +157,40 @@ pub struct ResultRef {
     pub attempt: AttemptRef,
 }
 
+/// Which half of typing an intent is about. Explicit names, because "send" is
+/// two acts and a caller that means one of them never means both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typing {
+    /// Put text in front of the session's input, committing nothing.
+    Deliver,
+    /// Commit what was delivered. Nothing is delivered by this.
+    Submit,
+}
+
+impl Typing {
+    /// The stable name this part crosses the wire under.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Typing::Deliver => "deliver",
+            Typing::Submit => "submit",
+        }
+    }
+}
+
 /// What the caller wants to do next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     /// Re-attach to the existing session. Never a new execution.
     Reconnect { target: Target },
+    /// Type into the session's input. Two parts, named separately because they
+    /// are two different acts: putting text in front of the session, and
+    /// committing it. Neither carries the text — this kernel judges whether
+    /// typing is possible, never what is typed.
+    Type { target: Target, part: Typing },
+    /// Confirm a stop the terminal service already confirmed. Sends nothing:
+    /// it asks whether the observations settle the stop (see [`Settlement`]).
+    ConfirmStop { target: Target },
     /// Stop the work in the session.
     Cancel { target: Target },
     /// Close this attempt's link and release only what it owns.
@@ -164,7 +201,11 @@ impl Intent {
     #[must_use]
     pub fn target(&self) -> &Target {
         match self {
-            Self::Reconnect { target } | Self::Cancel { target } | Self::Close { target } => target,
+            Self::Reconnect { target }
+            | Self::Cancel { target }
+            | Self::Close { target }
+            | Self::Type { target, .. }
+            | Self::ConfirmStop { target } => target,
         }
     }
 }
@@ -273,9 +314,14 @@ pub enum NextAction {
     OpenLink,
     Reconnect,
     ReadScreen,
+    /// Type into the session: deliver, or submit what was delivered. One action
+    /// for both parts, because both need the same thing — a live link.
+    SendInput,
     Cancel,
     CloseLink,
     ReleaseOwnedLink,
+    /// Confirm a stop the service already confirmed. Sends nothing.
+    ConfirmStop,
 }
 
 impl NextAction {
@@ -286,9 +332,11 @@ impl NextAction {
             NextAction::OpenLink => "open_link",
             NextAction::Reconnect => "reconnect",
             NextAction::ReadScreen => "read_screen",
+            NextAction::SendInput => "send_input",
             NextAction::Cancel => "cancel",
             NextAction::CloseLink => "close_link",
             NextAction::ReleaseOwnedLink => "release_owned_link",
+            NextAction::ConfirmStop => "confirm_stop",
         }
     }
 }
@@ -329,6 +377,18 @@ pub enum Refusal {
     AlreadyEnded,
     /// A result was reported for another attempt than the one asking.
     ResultForAnotherAttempt,
+    /// Typing needs a link that is up. The link was released, so there is
+    /// nothing to type into — a reconnect comes first.
+    LinkReleasedForTyping,
+    /// Nothing observed says the session stopped, so there is no stop to
+    /// confirm. Distinct from [`Refusal::AlreadyEnded`], which is the opposite
+    /// complaint.
+    StopNotConfirmed,
+    /// Nothing observed says a stop was ever **asked for**, so a confirmation
+    /// has nothing to be a confirmation of (c6g, Wave23Review). Distinct from
+    /// [`Refusal::StopNotConfirmed`]: that one is "the service has not
+    /// answered"; this one is "nobody asked".
+    StopNotRequested,
 }
 
 impl Refusal {
@@ -355,6 +415,65 @@ impl Refusal {
             Refusal::OutOfOrder => "out_of_order",
             Refusal::AlreadyEnded => "already_ended",
             Refusal::ResultForAnotherAttempt => "result_for_another_attempt",
+            Refusal::LinkReleasedForTyping => "link_released_for_typing",
+            Refusal::StopNotConfirmed => "stop_not_confirmed",
+            Refusal::StopNotRequested => "stop_not_requested",
+        }
+    }
+}
+
+/// What an answer stands on. Part of the answer, not advice beside it: an
+/// action advertised or planned in the released state is advertised *under*
+/// its condition, and a caller that ignores the condition is acting on
+/// something this kernel did not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Condition {
+    /// The link is up now, and these observations are about this session. The
+    /// answer needs nothing further.
+    LinkIsLive,
+    /// The link was released. Nothing in this request proves the session still
+    /// exists under this host and generation — only that it did when the link
+    /// was up. The caller must re-identify both with the terminal service
+    /// immediately before acting, and must abandon the action if either
+    /// differs. (C06: input must never reach another session.)
+    ConfirmHostAndGeneration,
+    /// The session stopped, as the service confirmed. Nothing is reached into.
+    SessionAlreadyStopped,
+}
+
+impl Condition {
+    /// The stable name this condition crosses the wire under.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Condition::LinkIsLive => "link_is_live",
+            Condition::ConfirmHostAndGeneration => "confirm_host_and_generation",
+            Condition::SessionAlreadyStopped => "session_already_stopped",
+        }
+    }
+}
+
+/// Whether an answer still needs something to happen elsewhere before the
+/// session's state is settled. Modelled because one verb — confirming a stop —
+/// sends nothing at all, and "it sent nothing" and "it is not settled" were
+/// previously the same silence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Settlement {
+    /// The caller must ask the terminal service, and nothing is settled until
+    /// the service answers.
+    AwaitsService,
+    /// Nothing is sent and nothing is awaited: the observations in hand settle
+    /// it. Confirming a stop the service confirmed is exactly this.
+    NothingToSend,
+}
+
+impl Settlement {
+    /// The stable name this settlement crosses the wire under.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Settlement::AwaitsService => "awaits_service",
+            Settlement::NothingToSend => "nothing_to_send",
         }
     }
 }
@@ -384,8 +503,19 @@ pub struct LinkView {
     pub quarantined: Vec<(usize, Refusal)>,
     /// What is possible next, in a stable order.
     pub next: Vec<NextAction>,
+    /// The condition each advertised action stands on, in the same order as
+    /// `next` and with exactly one entry per action. An action is advertised
+    /// *under* a condition, never bare.
+    pub conditions: Vec<(NextAction, Condition)>,
     /// Holds that stopped the state advancing.
     pub holds: Vec<Refusal>,
+    /// This attempt asked for a stop, and saw itself do it (c6g).
+    ///
+    /// A fact of its own rather than something read off `connection`: `Ended`
+    /// says the service confirmed *a* stop, which is not the same as there
+    /// having been one to confirm. `false` is "not observed" — the caller
+    /// stated no such observation — and never "no stop happened".
+    pub stop_requested: bool,
 }
 
 impl LinkView {
@@ -394,6 +524,16 @@ impl LinkView {
     #[must_use]
     pub fn is_completed(&self) -> bool {
         matches!(self.completion, Completion::Completed { .. })
+    }
+
+    /// The condition one advertised action stands on. `None` means the action
+    /// is not advertised at all — not that it is unconditional.
+    #[must_use]
+    pub fn condition_for(&self, action: NextAction) -> Option<Condition> {
+        self.conditions
+            .iter()
+            .find(|(advertised, _)| *advertised == action)
+            .map(|(_, condition)| *condition)
     }
 }
 
@@ -474,6 +614,8 @@ pub fn observe(request: &LinkRequest) -> Result<LinkView, Refusal> {
     }
 
     let mut connection = Connection::Unlinked;
+    // Not observed until the caller states it: no stop is assumed either way.
+    let mut stop_requested = false;
     let mut activity = Activity::Unobserved;
     let mut completion = Completion::NoResult;
     let mut quarantined = Vec::new();
@@ -546,6 +688,7 @@ pub fn observe(request: &LinkRequest) -> Result<LinkView, Refusal> {
                     evidence: result.clone(),
                 };
             }
+            Observation::StopRequested { .. } => stop_requested = true,
             Observation::StopConfirmed { .. } => connection = Connection::Ended,
             Observation::GenerationUnknown { .. } => {
                 // `belongs` already set this aside as `GenerationUnstated`.
@@ -554,14 +697,20 @@ pub fn observe(request: &LinkRequest) -> Result<LinkView, Refusal> {
         }
     }
 
-    let next = next_actions(request, connection, &holds);
+    let next = next_actions(request, connection, stop_requested, &holds);
+    let conditions = next
+        .iter()
+        .map(|action| (*action, condition_of(connection)))
+        .collect();
     Ok(LinkView {
         connection,
         activity,
         completion,
         quarantined,
         next,
+        conditions,
         holds: holds.into_iter().collect(),
+        stop_requested,
     })
 }
 
@@ -600,6 +749,7 @@ fn cancel_refusal(view: &LinkView) -> Refusal {
 fn next_actions(
     request: &LinkRequest,
     connection: Connection,
+    stop_requested: bool,
     holds: &BTreeSet<Refusal>,
 ) -> Vec<NextAction> {
     let mut next = BTreeSet::new();
@@ -611,6 +761,8 @@ fn next_actions(
         Connection::Linked => {
             next.insert(NextAction::ReadScreen);
             next.insert(NextAction::CloseLink);
+            // Typing needs a link that is up, and nothing else does it.
+            next.insert(NextAction::SendInput);
             if owned {
                 next.insert(NextAction::Cancel);
             }
@@ -618,21 +770,57 @@ fn next_actions(
         Connection::Detached => {
             // The session is still there: re-attach, never re-execute.
             next.insert(NextAction::Reconnect);
+            // Closing a viewer or the link is not ending the session (C06), and
+            // detaching does not delete it (D04): its screen is still readable
+            // and the owner still ends what it made. Both stand on a fresh
+            // identity check — see `condition_of`.
+            next.insert(NextAction::ReadScreen);
+            if owned {
+                next.insert(NextAction::Cancel);
+            }
+            // `CloseLink` is deliberately absent: close is not offered twice.
         }
         Connection::Ended => {
             // Only a link this attempt owns is released. A protected or
             // unstated session is never a cleanup target.
             if owned {
                 next.insert(NextAction::ReleaseOwnedLink);
+                // The stop is already confirmed, so confirming it reaches into
+                // nothing and sends nothing — but only a stop this attempt
+                // actually asked for is a stop there is anything to confirm
+                // (c6g). Withdrawn here as well as refused in `decide_intent`,
+                // because what the view advertises is what is plannable and the
+                // two may not disagree (c6f).
+                if stop_requested {
+                    next.insert(NextAction::ConfirmStop);
+                }
             }
         }
     }
     if !holds.is_empty() {
-        // A hold never adds to what is possible, and takes the one action that
-        // reaches into the session off the table.
+        // A hold never adds to what is possible, and takes the actions that
+        // reach into the session off the table.
         next.remove(&NextAction::Cancel);
+        next.remove(&NextAction::SendInput);
     }
     next.into_iter().collect()
+}
+
+/// The condition the answers in one connection state stand on. One arm per
+/// state, no wildcard: a state added later must say what its answers rest on.
+/// It is a property of the state, not of the action — every way back into a
+/// released session needs the same proof that it is still that session.
+fn condition_of(connection: Connection) -> Condition {
+    match connection {
+        // Nothing is linked yet, so nothing is being reached into: opening a
+        // link identifies the session as it goes.
+        Connection::Unlinked | Connection::Linked => Condition::LinkIsLive,
+        // The link was let go. These observations say the session existed under
+        // this host and generation while the link was up, and nothing more, so
+        // anything that reaches it again must prove that first.
+        Connection::Detached => Condition::ConfirmHostAndGeneration,
+        Connection::Ended => Condition::SessionAlreadyStopped,
+    }
 }
 
 /// What a permitted intent amounts to.
@@ -642,10 +830,40 @@ pub enum Planned {
     /// and it carries no command.
     ReattachExisting { target: Target },
     /// Ask the terminal service to stop the work. This kernel sends nothing.
-    RequestStop { target: Target },
+    /// The condition is part of the answer: after a release the stop stands on
+    /// re-identifying host and generation first.
+    RequestStop {
+        target: Target,
+        condition: Condition,
+    },
     /// Release this attempt's own link. Named so a caller cannot mistake it
     /// for stopping somebody's session.
     ReleaseOwnLink { target: Target },
+    /// Type into the session: deliver text, or submit what was delivered. The
+    /// text itself is the caller's and never passes through here.
+    SendInput { target: Target, part: Typing },
+    /// The stop is settled by the observations in hand. Nothing is sent, and
+    /// this is not a second stop: it is the answer to "is it stopped".
+    StopSettled { target: Target },
+}
+
+impl Planned {
+    /// Whether this answer still awaits the terminal service. One arm per
+    /// variant, no wildcard.
+    #[must_use]
+    pub fn settlement(&self) -> Settlement {
+        match self {
+            // Each of these is a request the service has yet to answer.
+            Planned::ReattachExisting { .. }
+            | Planned::RequestStop { .. }
+            | Planned::SendInput { .. } => Settlement::AwaitsService,
+            // Releasing this attempt's own link asks the service for nothing,
+            // and a confirmed stop is already confirmed.
+            Planned::ReleaseOwnLink { .. } | Planned::StopSettled { .. } => {
+                Settlement::NothingToSend
+            }
+        }
+    }
 }
 
 /// Decide one intent against the session as observed.
@@ -702,6 +920,14 @@ pub fn decide_intent(request: &LinkRequest, intent: &Intent) -> Result<Planned, 
             if view.connection == Connection::Ended {
                 return Err(Refusal::AlreadyEnded);
             }
+            // Same rule as `Close` and `Cancel`: what `next_actions` withdrew
+            // is not plannable. An `Unlinked` view advertises `OpenLink` and
+            // not `Reconnect`, and re-attaching to a link nobody opened is a
+            // plan for a link that does not exist — the kernel's own answer to
+            // "what now" said to open one.
+            if !view.next.contains(&NextAction::Reconnect) {
+                return Err(Refusal::NotLinked);
+            }
             Ok(Planned::ReattachExisting {
                 target: target.clone(),
             })
@@ -717,12 +943,92 @@ pub fn decide_intent(request: &LinkRequest, intent: &Intent) -> Result<Planned, 
             if !view.next.contains(&NextAction::Cancel) {
                 return Err(cancel_refusal(&view));
             }
+            // The owner still ends what it made, released link or not — but the
+            // answer says what it stands on, and after a release that is a
+            // fresh identity check rather than this request's own history.
             Ok(Planned::RequestStop {
+                target: target.clone(),
+                condition: condition_of(view.connection),
+            })
+        }
+        Intent::Close { target } => {
+            // Close is not offered twice. What `next_actions` advertises is
+            // what is plannable: a link already let go cannot be let go again,
+            // and a link nobody opened cannot be closed.
+            if !view.next.contains(&NextAction::CloseLink)
+                && !view.next.contains(&NextAction::ReleaseOwnedLink)
+            {
+                return Err(close_refusal(&view));
+            }
+            Ok(Planned::ReleaseOwnLink {
                 target: target.clone(),
             })
         }
-        Intent::Close { target } => Ok(Planned::ReleaseOwnLink {
-            target: target.clone(),
-        }),
+        Intent::Type { target, part } => {
+            // Typing needs a link that is up: there is no way to put input in
+            // front of a session this attempt let go, and guessing would be
+            // exactly the input-reaching-another-session C06 forbids.
+            if !view.next.contains(&NextAction::SendInput) {
+                return Err(typing_refusal(&view));
+            }
+            Ok(Planned::SendInput {
+                target: target.clone(),
+                part: *part,
+            })
+        }
+        Intent::ConfirmStop { target } => {
+            // Two facts, and both of them the caller's own observations: this
+            // attempt asked the service to stop the session, and the service
+            // confirmed a stop. c6g: `Ended` alone let a caller settle a stop
+            // nobody ever requested, which made the confirmation stand in for
+            // the act it is about. "Not observed" is not "did not happen" —
+            // the answer is a refusal either way, never a settlement.
+            // The service's answer is asked about first, so a state where
+            // neither fact holds keeps the refusal it always had
+            // (`StopNotConfirmed`); `StopNotRequested` is reserved for the case
+            // that was wrong — a confirmation in hand for a stop nobody asked
+            // for.
+            if view.connection != Connection::Ended {
+                return Err(Refusal::StopNotConfirmed);
+            }
+            if !view.stop_requested {
+                return Err(Refusal::StopNotRequested);
+            }
+            Ok(Planned::StopSettled {
+                target: target.clone(),
+            })
+        }
+    }
+}
+
+/// Why a close that was not advertised is refused. One arm per state, no
+/// wildcard. Ownership was validated before this is reached.
+fn close_refusal(view: &LinkView) -> Refusal {
+    match view.connection {
+        Connection::Unlinked => Refusal::NotLinked,
+        // Already let go: this is the second close.
+        Connection::Detached => Refusal::LinkDetached,
+        // Ended advertises `ReleaseOwnedLink` for an owner, so only a
+        // non-owner reaches here — and ownership was already validated, which
+        // leaves an ended session nobody may release.
+        Connection::Ended => Refusal::AlreadyEnded,
+        // Linked advertises `CloseLink` unconditionally, so this gate did not
+        // fire there.
+        Connection::Linked => Refusal::NotLinked,
+    }
+}
+
+/// Why typing that was not advertised is refused. A hold is reported as
+/// itself; otherwise the state is the reason, one arm each.
+fn typing_refusal(view: &LinkView) -> Refusal {
+    if let Some(hold) = first_hold(view) {
+        return hold;
+    }
+    match view.connection {
+        Connection::Unlinked => Refusal::NotLinked,
+        Connection::Detached => Refusal::LinkReleasedForTyping,
+        Connection::Ended => Refusal::AlreadyEnded,
+        // Linked and unheld advertises `SendInput`, so this gate did not fire.
+        Connection::Linked => Refusal::NotLinked,
     }
 }

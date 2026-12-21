@@ -175,8 +175,19 @@ pub enum Concurrent {
 /// Whether a step touches an existing service at all.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TouchesService {
-    /// This step does not go near a running service.
+    /// **Nobody said.** The default, and not the same as `No` (f4op2,
+    /// Wave23Review).
+    ///
+    /// `No` used to be the default, so a step whose facts were never filled in
+    /// — or a boundary that read an absent JSON field as `false` — went near a
+    /// running service without ever awaiting the user's agreement. The field
+    /// exists to prevent exactly that answer, so its unknown state must not be
+    /// the permissive one. Treated as `Yes` is wrong too in general, but it is
+    /// wrong in the direction that asks rather than acts, and that is the
+    /// direction this kernel takes everywhere else.
     #[default]
+    NotObserved,
+    /// This step does not go near a running service.
     No,
     /// This step would change a running service's process, port, session or
     /// configuration. Needs a stated agreement, every time.
@@ -514,8 +525,11 @@ pub fn judge_step(facts: &StepFacts) -> StepReport {
 
 /// The step rules, once the names are known to be labels.
 fn outcome_of(facts: &StepFacts, step: &str) -> StepOutcome {
-    // 1. An existing service, first and before anything is touched.
-    if facts.touches_service == TouchesService::Yes {
+    // 1. An existing service, first and before anything is touched. An
+    //    unobserved touch is judged as a touch: the question is asked, which is
+    //    the safe direction, and only a stated `No` skips the service rules
+    //    (f4op2).
+    if facts.touches_service != TouchesService::No {
         if let Some(outcome) = service_outcome(facts, step) {
             return outcome;
         }

@@ -182,6 +182,79 @@ fn h07_n_a_disturbed_pre_existing_service_is_refused() {
     );
 }
 
+/// Wave23Review: a release must be the holder's own.
+///
+/// h7e made `assign` crate-visible so nothing could record a claim it was not
+/// granted. `Ledger::release` was still public over any `test_id`, so a refused
+/// attempt cleared the holder's claims and was then adopted legitimately. A
+/// release now needs the [`Holding`] the adoption returned, and a test id is no
+/// longer an argument anywhere — there is nothing here for a caller to forge.
+#[test]
+fn h07_a_release_is_only_the_holders_own() {
+    let first = clean_attempt();
+    let mut ledger = Ledger::new();
+    let first_grant = admit(&first, &mut ledger)
+        .into_holding()
+        .expect("the first attempt holds it");
+    assert_eq!(ledger.holder("store-a"), Some("h07-a"));
+
+    let second = Attempt {
+        test_id: "h07-b".to_string(),
+        ..clean_attempt()
+    };
+    let refused = admit(&second, &mut ledger);
+    assert_eq!(
+        refused.decision(),
+        &Decision::Refused {
+            reasons: vec![Reason::ResourceAlreadyAssigned]
+        }
+    );
+    // A refusal is handed no grant at all, so there is nothing it may release:
+    // the hole is closed by there being no key, not by a check on the id.
+    assert_eq!(refused.into_holding(), None);
+    assert_eq!(
+        ledger.holder("store-a"),
+        Some("h07-a"),
+        "another attempt's claims are not a caller's to clear"
+    );
+
+    // The holder's own grant does release them, and only once: a spent grant is
+    // not a second key, and the claims are the next attempt's to take through
+    // the entry point.
+    assert!(ledger.release(&first_grant));
+    assert_eq!(ledger.holder("store-a"), None);
+    assert!(
+        !ledger.release(&first_grant),
+        "a spent grant releases nothing"
+    );
+    assert!(admit(&second, &mut ledger).is_adopt());
+}
+
+/// A grant is to one adoption, not to a name: re-admitting the same attempt
+/// supersedes the old grant, so a grant kept from an earlier run of the same
+/// test id cannot release what the current run holds.
+#[test]
+fn h07_a_superseded_grant_releases_nothing() {
+    let attempt = clean_attempt();
+    let mut ledger = Ledger::new();
+    let old = admit(&attempt, &mut ledger)
+        .into_holding()
+        .expect("adopted once");
+    let current = admit(&attempt, &mut ledger)
+        .into_holding()
+        .expect("re-admitting the holder is not a collision with itself");
+    assert_ne!(old, current);
+
+    assert!(!ledger.release(&old), "the old grant is not current");
+    assert_eq!(
+        ledger.holder("store-a"),
+        Some("h07-a"),
+        "and the current run still holds its claims"
+    );
+    assert!(ledger.release(&current));
+    assert_eq!(ledger.holder("store-a"), None);
+}
+
 /// Two attempts may never share one service or store.
 #[test]
 fn h07_n_two_attempts_never_share_one_service_or_store() {
@@ -191,10 +264,9 @@ fn h07_n_two_attempts_never_share_one_service_or_store() {
     // and recording are one step, so nothing can record a claim it was not
     // granted. `Ledger::assign` is crate-visible and this call does not
     // compile from outside — see `logs22/2310-probe-pol9e-assign.log`.
-    assert!(
-        admit(&first, &mut ledger).is_adopt(),
-        "the first attempt holds it"
-    );
+    let held = admit(&first, &mut ledger)
+        .into_holding()
+        .expect("the first attempt holds it, and holds the grant for it");
     assert_eq!(ledger.holder("store-a"), Some("h07-a"));
 
     let second = Attempt {
@@ -209,9 +281,12 @@ fn h07_n_two_attempts_never_share_one_service_or_store() {
     );
     // Through the entry point the refusal records nothing at all, instead of
     // relying on the caller to notice the claims it could not take.
+    // Changed expectation (h7e: `admit(..)` was the `Decision`). h7f answers
+    // with `Admitted`, which carries the grant an adoption was given; the
+    // judgement itself is unchanged.
     assert_eq!(
-        admit(&second, &mut ledger),
-        Decision::Refused {
+        admit(&second, &mut ledger).decision(),
+        &Decision::Refused {
             reasons: vec![Reason::ResourceAlreadyAssigned]
         }
     );
@@ -221,9 +296,56 @@ fn h07_n_two_attempts_never_share_one_service_or_store() {
         "and it still holds"
     );
 
-    // Once the first attempt is done, the store is free again.
-    ledger.release("h07-a");
+    // Once the first attempt is done, the store is free again — released with
+    // the grant its own adoption was given (h7f).
+    assert!(ledger.release(&held));
     assert_eq!(decide_with(&second, &ledger), Decision::Adopt);
+}
+
+/// An `Adopt` is the recording step's own answer, not a judgement that hopes
+/// the recording agreed with it.
+///
+/// h7d guarded this with a `debug_assert!` on `assign`'s return and discarded
+/// the value. A `debug_assert!` is not compiled under `--release`, which is
+/// the profile this ships in, so a disagreement there would have returned
+/// `Adopt` with the claims held by nobody — an attempt owning a store the
+/// ledger says is free, which is the half-ownership the single-writer rule
+/// exists to prevent. This case states the invariant the return value now
+/// carries, and the suite is run under both profiles.
+#[test]
+fn h07_n_an_adoption_is_recorded_by_the_very_step_that_answers_it() {
+    let first = clean_attempt();
+    let mut ledger = Ledger::new();
+
+    assert_eq!(admit(&first, &mut ledger).decision(), &Decision::Adopt);
+    for claim in &first.claims {
+        assert_eq!(
+            ledger.holder(claim),
+            Some(first.test_id.as_str()),
+            "an adoption that recorded nothing is not an adoption"
+        );
+    }
+
+    // A second attempt collides, and the answer comes back as a refusal with
+    // the ledger untouched — whatever the profile, because nothing about this
+    // path is an assertion.
+    let second = Attempt {
+        test_id: "h07-b".to_string(),
+        ..clean_attempt()
+    };
+    assert_eq!(
+        admit(&second, &mut ledger).decision(),
+        &Decision::Refused {
+            reasons: vec![Reason::ResourceAlreadyAssigned]
+        }
+    );
+    for claim in &second.claims {
+        assert_eq!(ledger.holder(claim), Some(first.test_id.as_str()));
+    }
+
+    // And re-admitting the holder itself is not a collision with itself.
+    assert_eq!(admit(&first, &mut ledger).decision(), &Decision::Adopt);
+    assert_eq!(ledger.holder("store-a"), Some("h07-a"));
 }
 
 // ── H07-B · an occupied port ───────────────────────────────────────────────

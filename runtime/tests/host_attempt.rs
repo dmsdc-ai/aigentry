@@ -259,6 +259,24 @@ fn verb_decision(verb: WindDownVerb, state: ConsentState) -> &'static ApprovalRe
     ))
 }
 
+/// The **same decision about the same act**, read through the other spelling:
+/// the act-named general reader `ApprovalRecord::read_for`, which pol7 calls
+/// "the only read whose answer can authorise anything". J6QA F3: a refusal read
+/// this way must refuse the wind-down exactly as `read_wind_down` does.
+fn verb_decision_read_for(verb: WindDownVerb, state: ConsentState) -> &'static ApprovalRecord {
+    let action = Action::WindDown {
+        tool: COMMAND.to_string(),
+        session: SessionRef::new(SESSION, GENERATION),
+        verb,
+        facts: WindDown::default(),
+    };
+    let mut ledger = ConsentLedger::new();
+    ledger.record_for(ActKey::for_action(&action, CHANGE, REVISION), state);
+    Box::leak(Box::new(
+        ApprovalRecord::read_for(&ledger, CHANGE, REVISION, &action).expect("a decision"),
+    ))
+}
+
 /// The consent target a delivery decision binds to.
 fn delivery_target() -> String {
     format!("{DELIVER_TARGET_PREFIX}{COMMAND}")
@@ -389,9 +407,53 @@ struct FakeSessions {
     /// What the listing becomes once a stop's answer has been lost — how a
     /// re-used id is staged for D04-R. `None` leaves the listing as it was.
     after_lost_stop: Option<Vec<SessionView>>,
+    /// The creation identity this backend reports (D04-R, pol10's witness).
+    /// `None` is the trait default and what every pre-pol10 case here uses:
+    /// a backend that supplies none leaves the re-use hole open and, from
+    /// pol10 on, cannot stop on a record alone once its evidence has lapsed.
+    creation_identity: Option<String>,
+    /// Whether this backend mints an identity for a target it was not given an
+    /// explicit one for (pol11 §4). `true` everywhere except the pol10 cases
+    /// that exist **to** exercise a backend declaring nothing — those pass
+    /// `born: None` to `d04_host` and must keep answering `None`, or the
+    /// narrowing they pin would stop being measurable.
+    mints_creation_identity: bool,
+    /// How the next delivery answers: `Some(true)` landed, `Some(false)` the
+    /// target was not writable, `None` **the text landed and the answer was
+    /// lost** (D03-R). The default is `Some(true)`, so no existing case moves.
+    deliver_answer: Option<bool>,
+    /// Whether the delivery's text actually reaches the terminal. `true` is the
+    /// ordinary case. `false` with `deliver_answer: None` is the other half of
+    /// a lost answer: **nothing arrived and the caller cannot know it** — which
+    /// is the case a re-send exists for.
+    deliver_lands: bool,
 }
 
 impl SessionBackend for FakeSessions {
+    /// **pol10's witness, from an observation.** The entry derives the witness
+    /// from whatever this reports; a backend reporting `None` gets no witness,
+    /// which is the honest state and not a zero.
+    fn creation_identity(
+        &mut self,
+        machine: &str,
+        session_id: &str,
+        generation: u64,
+    ) -> Option<String> {
+        // **pol11 §4.** An explicit identity wins; otherwise this backend mints
+        // the obvious one from the target it was asked about. Before pol11 the
+        // default was `None`, and two cases that stop *after* their scope's
+        // evidence has lapsed then refused `wind_down_unwitnessed` — correctly,
+        // since a backend declaring nothing about its creations keeps exactly
+        // pol9's authority. Minting it here restores those two cases without
+        // changing a single assertion in either, and the `None` backend is
+        // still covered where it belongs, in `session_client`.
+        if let Some(explicit) = self.creation_identity.clone() {
+            return Some(explicit);
+        }
+        self.mints_creation_identity
+            .then(|| format!("mint:{machine}:{session_id}:{generation}"))
+    }
+
     fn create_only(&mut self, plan: &PlannedSession) -> CreateAnswer {
         self.creates.fetch_add(1, Ordering::Relaxed);
         self.seen.lock().expect("lock").push((
@@ -421,9 +483,14 @@ impl SessionBackend for FakeSessions {
         let found = sessions
             .iter_mut()
             .find(|t| t.session_id == session_id && t.generation == generation)?;
-        found.delivered.push(text.to_string());
-        found.screen.push(text.to_string());
-        Some(true)
+        // The text goes onto the screen first, and only then the answer is
+        // decided. That ordering is the whole point of the `None` case: the
+        // delivery really happened and the caller cannot know it.
+        if self.deliver_lands {
+            found.delivered.push(text.to_string());
+            found.screen.push(text.to_string());
+        }
+        self.deliver_answer
     }
 
     fn submit(&mut self, _machine: &str, session_id: &str, generation: u64) -> Option<bool> {
@@ -937,6 +1004,10 @@ fn sessions_counted(
             detach_answer: Some(true),
             stop_answer: Some(true),
             after_lost_stop: None,
+            creation_identity: None,
+            mints_creation_identity: true,
+            deliver_answer: Some(true),
+            deliver_lands: true,
         },
         creates,
         seen,
@@ -2518,7 +2589,36 @@ fn d04_host_decided(
     wind_down: Option<&'static ApprovalRecord>,
     delivery: Option<&'static ApprovalRecord>,
 ) -> D04 {
+    // `None`: the backend supplies no creation identity, so pol10 records no
+    // witness. Every pre-pol10 case here keeps that, unchanged.
+    d04_host_full(
+        root,
+        listing,
+        stop_answer,
+        after_lost_stop,
+        wind_down,
+        delivery,
+        None,
+    )
+}
+
+/// The same, with the creation identity the backend reports. `Some` is a
+/// backend that witnesses its own creations, which is what lets a stop stand on
+/// leg 1 after the scope's enforceable evidence has lapsed (pol10).
+#[allow(clippy::too_many_arguments)]
+fn d04_host_full(
+    root: &std::path::Path,
+    listing: Vec<SessionView>,
+    stop_answer: Option<bool>,
+    after_lost_stop: Option<Vec<SessionView>>,
+    wind_down: Option<&'static ApprovalRecord>,
+    delivery: Option<&'static ApprovalRecord>,
+    born: Option<&str>,
+) -> D04 {
     let (mut backend, _creates, _seen, _reads) = sessions_counted(CreateAnswer::Created, listing);
+    backend.creation_identity = born.map(str::to_string);
+    // `born: None` means "this backend declares nothing about its creations".
+    backend.mints_creation_identity = born.is_some();
     let sessions: Terminals = std::sync::Arc::new(std::sync::Mutex::new(vec![
         FakeTerminal::new(SESSION, GENERATION),
         FakeTerminal::new(NEIGHBOUR, GENERATION),
@@ -2860,15 +2960,32 @@ fn d04_a_submission_and_a_stop_settle_on_separate_records() {
     );
     assert_eq!(f.stops.load(Ordering::Relaxed), 0);
 
-    // And the stop still has its own gate to take afterwards.
-    assert_eq!(f.host.stop(), IoReport::Done);
-    assert_eq!(f.stops.load(Ordering::Relaxed), 1);
+    // Nor did the confirm settle the submission's own record: a second submit
+    // still meets the first one's open record.
     assert_eq!(
         f.host.submit(),
         IoReport::Refused {
             reason: "submission_in_flight"
         },
-        "and the stop did not reopen the submission's record"
+        "the stop gate did not reopen the submission's record"
+    );
+
+    // And the stop still has its own gate to take afterwards.
+    assert_eq!(f.host.stop(), IoReport::Done);
+    assert_eq!(f.stops.load(Ordering::Relaxed), 1);
+
+    // **Host16 (c) supersedes the reason here, not the fact.** This assertion
+    // read `submission_in_flight` after the stop; typing is now asked of the
+    // C06 kernel first, and the kernel answers about a session this entry
+    // watched end. That answer is the more accurate one — there is nothing
+    // left to submit into — and the record separation this case exists for is
+    // pinned above, while the link was still live.
+    assert_eq!(
+        f.host.submit(),
+        IoReport::Refused {
+            reason: "already_ended"
+        },
+        "and nothing may be typed into a session this entry saw end"
     );
 }
 
@@ -3161,7 +3278,23 @@ fn refusing_delivery_alone_leaves_creation_as_it_was() {
 #[test]
 fn a_withdrawn_approval_still_lets_an_attempt_stop_its_own_session() {
     let root = journal_root();
-    let mut f = d04_host(&root, d04_listing(), Some(true), None);
+    // **pol10, and this test measured the change.** With no witness it now
+    // answers `Refused { wind_down_unwitnessed }`, because after a withdrawal
+    // leg 1 rests on a record alone and the witness is the only thing that
+    // would notice a re-issued id *and* generation. The capability itself is
+    // not lost — it is conditioned on having observed the creation — so the
+    // backend here reports a creation identity, the entry derives the witness
+    // from it, and cleanup survives as the D04 decision requires. The
+    // unwitnessed half is pinned separately, below.
+    let mut f = d04_host_full(
+        &root,
+        d04_listing(),
+        Some(true),
+        None,
+        Some(wind_down_approval(APPROVER)),
+        Some(delivery_approval(APPROVER)),
+        Some("birth-1"),
+    );
 
     f.host.withdraw();
 
@@ -3415,6 +3548,10 @@ fn a_stop_still_proceeds_once_its_enforcement_proof_has_expired() {
         FakeTerminal::new(SERVICE, 1),
     ]));
     backend.sessions = sessions.clone();
+    // **pol10.** This backend witnesses its own creations, so once the proof
+    // expires leg 1 rests on the record *and* the witness. Without one the
+    // answer is now `wind_down_unwitnessed`, pinned in its own case below.
+    backend.creation_identity = Some("birth-1".to_string());
     let stops = backend.stops.clone();
     let mut host = SessionHost::bootstrap(
         Allowance::new(spec_winding_down(Operation::SessionCreate)),
@@ -3869,4 +4006,628 @@ fn a_stop_after_the_link_was_released_still_proceeds() {
     );
     assert_eq!(d.stops.load(Ordering::Relaxed), 1);
     assert!(!alive(&d.sessions, SESSION));
+}
+
+// ---------------------------------------------------------------------------
+// J6QA F3 / J5QA F3 — one approval seam for every act.
+//
+// `read_for` is documented as the act-named reader for every capability, and
+// `read_wind_down` as pol6's special case for one act. Both must answer the
+// same question the same way. They do not: `read_for` stores
+// `Action::target()` (the bare tool) while every consumer compares
+// `Action::consent_target()` (`stop:<tool>`, `release:<tool>`, pol8). The two
+// findings are the two halves of that one mismatch.
+// ---------------------------------------------------------------------------
+
+/// **J6QA F3 — the fail-open half.** A revocation of the stop act, read through
+/// `read_for`, must refuse the stop. A wind-down needs no consent to *proceed*,
+/// so a dropped refusal is not a missing approval — it is somebody's "no"
+/// turned into a "yes", with the session actually ended.
+#[test]
+fn j6qa_f3_a_stop_revoked_and_read_the_other_way_still_refuses() {
+    let root = journal_root();
+    let mut d = d04_host_decided(
+        &root,
+        vec![created_view()],
+        Some(true),
+        None,
+        Some(verb_decision_read_for(
+            WindDownVerb::Stop,
+            ConsentState::Revoked,
+        )),
+        Some(delivery_approval(APPROVER)),
+    );
+
+    assert_eq!(
+        d.host.stop(),
+        IoReport::Refused {
+            reason: "consent_revoked"
+        },
+        "the revocation refuses the stop whichever reader found it"
+    );
+    assert_eq!(d.stops.load(Ordering::Relaxed), 0, "nothing was sent");
+    assert!(
+        alive(&d.sessions, SESSION),
+        "and the session is still alive"
+    );
+    assert_eq!(stop_stage(&root), "Ok(Absent)", "and no row was reserved");
+}
+
+/// The **delivery** approval for the very same act, read through `read_for`
+/// instead of `read_delivery`.
+fn delivery_approval_read_for(approver: &str) -> &'static ApprovalRecord {
+    let action = Action::Deliver {
+        tool: COMMAND.to_string(),
+    };
+    let mut ledger = ConsentLedger::new();
+    ledger.record_for(
+        ActKey::for_action(&action, CHANGE, REVISION),
+        ConsentState::Approved {
+            approver: approver.to_string(),
+        },
+    );
+    Box::leak(Box::new(
+        ApprovalRecord::read_for(&ledger, CHANGE, REVISION, &action).expect("a decision"),
+    ))
+}
+
+/// **J5QA F3 — the fail-closed half, on delivery.** The same approval for the
+/// same delivery act, read through `read_for`, must deliver exactly as
+/// `read_delivery` does. Today it is refused for naming "another target"
+/// although it names precisely this one.
+///
+/// Measured on the stop first and **it was not a Red there**: a wind-down needs
+/// no approval to proceed, so a dropped approval changes nothing. Delivery is
+/// where the dropped approval is visible, which is what J5QA reported.
+#[test]
+fn j5qa_f3_a_delivery_approved_and_read_the_other_way_is_still_an_approval() {
+    let root = journal_root();
+    let mut d = d04_host_decided(
+        &root,
+        vec![created_view()],
+        Some(true),
+        None,
+        None,
+        Some(delivery_approval_read_for(APPROVER)),
+    );
+
+    assert_eq!(
+        d.host.deliver("ls -la"),
+        IoReport::Done,
+        "an approval for this act is an approval whichever reader found it"
+    );
+    assert!(
+        !terminal(&d.sessions, SESSION).delivered.is_empty(),
+        "and the text really reached the session"
+    );
+}
+
+// ===========================================================================
+// pol10 — the birth witness
+// ===========================================================================
+
+/// **The documented narrowing, pinned rather than discovered.** pol10: a scope
+/// that declared without a witness may stop while it holds *current*
+/// enforceable evidence, and once that evidence is withdrawn leg 1 would rest
+/// on a record alone — so the answer is `WindDownUnwitnessed`.
+///
+/// Measured: before this field existed both this and the witnessed case above
+/// answered `Done`. The difference between them is one fact, the creation
+/// identity the backend reports, and nothing the entry chose.
+#[test]
+fn pol10_an_unwitnessed_scope_cannot_stop_once_its_approval_is_withdrawn() {
+    let root = journal_root();
+    let mut f = d04_host(&root, d04_listing(), Some(true), None);
+    f.host.withdraw();
+
+    assert_eq!(
+        f.host.stop(),
+        IoReport::Refused {
+            reason: "wind_down_unwitnessed"
+        },
+        "no witness, no current evidence: leg 1 would rest on a record alone"
+    );
+    assert_eq!(
+        f.stops.load(Ordering::Relaxed),
+        0,
+        "and nothing was sent: that is what the refusal means"
+    );
+    assert!(alive(&f.sessions, SESSION), "the session is untouched");
+}
+
+/// And the refusal is **its own**, not folded into `wind_down_undeclared`.
+/// pol10 keeps the witness out of `SessionRef` precisely so that an unwitnessed
+/// request says it is unwitnessed instead of claiming nothing was declared —
+/// the two would send a reader looking in different places.
+#[test]
+fn pol10_unwitnessed_is_not_reported_as_undeclared() {
+    let root = journal_root();
+    let mut f = d04_host(&root, d04_listing(), Some(true), None);
+    f.host.withdraw();
+    let refused = f.host.stop();
+    assert_ne!(
+        refused,
+        IoReport::Refused {
+            reason: "wind_down_undeclared"
+        },
+        "the session WAS declared; only the witness is missing"
+    );
+    assert_eq!(
+        refused,
+        IoReport::Refused {
+            reason: "wind_down_unwitnessed"
+        }
+    );
+}
+
+/// The witness is **derived, not chosen**: two different observed creation
+/// identities give two different witnesses, and the same one gives the same.
+/// Wave23Review asked for the derivation to be named; this is it measured
+/// through the entry rather than asserted in prose.
+#[test]
+fn pol10_the_witness_follows_the_observed_creation_identity() {
+    let first = journal_root();
+    let mut a = d04_host_full(
+        &first,
+        d04_listing(),
+        Some(true),
+        None,
+        Some(wind_down_approval(APPROVER)),
+        Some(delivery_approval(APPROVER)),
+        Some("birth-1"),
+    );
+    a.host.withdraw();
+    assert_eq!(a.host.stop(), IoReport::Done, "a witnessed scope may stop");
+
+    // A backend that reports nothing is the only difference.
+    let second = journal_root();
+    let mut b = d04_host_full(
+        &second,
+        d04_listing(),
+        Some(true),
+        None,
+        Some(wind_down_approval(APPROVER)),
+        Some(delivery_approval(APPROVER)),
+        None,
+    );
+    b.host.withdraw();
+    assert_eq!(
+        b.host.stop(),
+        IoReport::Refused {
+            reason: "wind_down_unwitnessed"
+        },
+        "and an unwitnessed one may not — one observed fact apart"
+    );
+}
+
+// ===========================================================================
+// Host16 (b) — a delivery whose answer was lost
+// ===========================================================================
+
+/// **The Red, stated as what today's code does before anything changes.**
+///
+/// Wave23Review (iii): `deliver_no_enter` records into `delivered` only on
+/// `Outcome::Done`, so after an `Unknown` answer a second `deliver` passes both
+/// gates and fires the transport again. The text is then on the line twice and
+/// the one gated keystroke submits doubled text — `10-journeys.md:40` requires
+/// "정확한 대상만 1회 수신".
+///
+/// The controller's decision for this cut: after a delivery whose answer was
+/// lost, the same target refuses a further delivery **until the screen has been
+/// read**. This case pins the refusal and the send count.
+#[test]
+fn host16_a_delivery_with_a_lost_answer_refuses_a_blind_second_delivery() {
+    let root = journal_root();
+    let mut f = d04_host_delivering(&root, None, true);
+
+    // The text lands; the acknowledgement does not come back.
+    assert_eq!(
+        f.host.deliver("ls -l"),
+        IoReport::Unresolved {
+            reason: "deliver_ack"
+        },
+        "a lost delivery answer is unresolved, not done and not refused"
+    );
+    assert_eq!(
+        terminal(&f.sessions, SESSION).delivered,
+        vec!["ls -l".to_string()],
+        "and it really did land: that is why a blind re-send doubles it"
+    );
+
+    // The caller, knowing nothing, asks again.
+    let second = f.host.deliver("ls -l");
+
+    assert_eq!(
+        second,
+        IoReport::Refused {
+            reason: "delivery_unresolved"
+        },
+        "MEASURED BEFORE THE FIX: this returned Unresolved{{deliver_ack}} and \
+         the transport fired a second time"
+    );
+    assert_eq!(
+        terminal(&f.sessions, SESSION).delivered,
+        vec!["ls -l".to_string()],
+        "exactly once on the line (E2E08: 정확한 대상만 1회 수신)"
+    );
+}
+
+/// Reading the screen is what resolves it, and the two answers differ.
+///
+/// **Seen** — the delivery is done and is not re-sent: a further delivery of
+/// the same text is still refused, because repeating it would be the second
+/// receipt E2E08 forbids.
+#[test]
+fn host16_a_screen_that_shows_the_delivery_closes_it_without_a_resend() {
+    let root = journal_root();
+    let mut f = d04_host_delivering(&root, None, true);
+    assert!(matches!(
+        f.host.deliver("ls -l"),
+        IoReport::Unresolved { .. }
+    ));
+
+    let seen = f
+        .host
+        .read_screen(4, "ls -l")
+        .expect("the screen is readable");
+    assert!(seen.seen, "the text is on the screen");
+
+    assert_eq!(
+        f.host.deliver("ls -l"),
+        IoReport::Refused {
+            reason: "delivery_already_landed"
+        },
+        "seen means done, and done is not re-sent"
+    );
+    assert_eq!(
+        terminal(&f.sessions, SESSION).delivered.len(),
+        1,
+        "still once"
+    );
+}
+
+/// **Not seen** — a re-send is allowed, and is recorded as a re-send rather
+/// than as a first delivery.
+#[test]
+fn host16_a_screen_without_the_delivery_allows_a_recorded_resend() {
+    let root = journal_root();
+    // The other half of a lost answer: nothing arrived at all.
+    let mut f = d04_host_delivering(&root, None, false);
+    assert!(matches!(
+        f.host.deliver("ls -l"),
+        IoReport::Unresolved { .. }
+    ));
+    assert!(
+        terminal(&f.sessions, SESSION).delivered.is_empty(),
+        "nothing landed, and the caller has no way to know that"
+    );
+
+    // Read for the delivered text itself. Only that answers the question the
+    // uncertainty is about — a read for some unrelated marker says nothing
+    // either way and must leave the delivery exactly as unresolved as it was,
+    // which `host16_an_unrelated_read_resolves_nothing` pins.
+    let unseen = f
+        .host
+        .read_screen(4, "ls -l")
+        .expect("the screen is readable");
+    assert!(!unseen.seen, "the delivery is not on the screen");
+
+    // The re-send is permitted. This fixture's transport keeps losing its
+    // answer, so the second attempt is unresolved too — what matters is that it
+    // was *not refused*, and that it is recorded as a re-send rather than
+    // passing for a first delivery.
+    let again = f.host.deliver("ls -l");
+    assert_eq!(
+        again,
+        IoReport::Unresolved {
+            reason: "deliver_ack"
+        },
+        "not seen: the caller may try again, and this transport loses that \
+         answer as well"
+    );
+    assert_eq!(
+        f.host.delivery_resends(),
+        1,
+        "and it is recorded as a re-send, not as a first delivery"
+    );
+}
+
+/// A read about something else leaves the uncertainty alone. Without this the
+/// rule would be trivially escapable: read for any string, see nothing, re-send.
+#[test]
+fn host16_an_unrelated_read_resolves_nothing() {
+    let root = journal_root();
+    let mut f = d04_host_delivering(&root, None, true);
+    assert!(matches!(
+        f.host.deliver("ls -l"),
+        IoReport::Unresolved { .. }
+    ));
+
+    let other = f
+        .host
+        .read_screen(4, "not-this-text")
+        .expect("the screen is readable");
+    assert!(!other.seen);
+
+    assert_eq!(
+        f.host.deliver("ls -l"),
+        IoReport::Refused {
+            reason: "delivery_unresolved"
+        },
+        "a read about another string is not a read about this delivery"
+    );
+    assert_eq!(terminal(&f.sessions, SESSION).delivered.len(), 1);
+}
+
+/// A handle whose delivery answer is chosen by the case, with the delivery act
+/// approved. `None` is the lost acknowledgement.
+fn d04_host_delivering(root: &std::path::Path, deliver_answer: Option<bool>, lands: bool) -> D04 {
+    let (mut backend, _creates, _seen, _reads) =
+        sessions_counted(CreateAnswer::Created, d04_listing());
+    let sessions: Terminals = std::sync::Arc::new(std::sync::Mutex::new(vec![
+        FakeTerminal::new(SESSION, GENERATION),
+        FakeTerminal::new(NEIGHBOUR, GENERATION),
+        FakeTerminal::new(SERVICE, 1),
+    ]));
+    backend.sessions = sessions.clone();
+    backend.deliver_answer = deliver_answer;
+    backend.deliver_lands = lands;
+    backend.screen_answer = true;
+    let (detaches, stops) = (backend.detaches.clone(), backend.stops.clone());
+    let listing = backend.listing.clone();
+    let boot = TrustedBootstrap {
+        wind_down_decision: Some(wind_down_approval(APPROVER)),
+        delivery_decision: Some(delivery_approval(APPROVER)),
+        ..winding_down(root)
+    };
+    let mut host = SessionHost::bootstrap(
+        Allowance::new(spec_winding_down(Operation::SessionCreate)),
+        boot,
+        &enabling_report(),
+        Consumer::Orchestrator,
+        backend,
+    )
+    .expect("enforceable and approved");
+    assert!(matches!(host.create(), CreateReport::Created { .. }));
+    D04 {
+        host,
+        sessions,
+        detaches,
+        stops,
+        listing,
+    }
+}
+
+// ===========================================================================
+// Host16 (f) — the condition the kernel attaches to a planned stop
+// ===========================================================================
+
+/// **Wave22Review (ii).** `link_allows` was `Ok(_) => None`: it threw away the
+/// kernel's plan, and with it the `Condition`. A stop planned after a release
+/// carries `ConfirmHostAndGeneration` — re-identify host and generation
+/// immediately before acting — and nothing read it, so nothing enforced it.
+///
+/// The condition is now taken **before** the re-query and discharged against
+/// the witness the re-query mints, so the ordering is carried by the type.
+/// This case runs that path end to end: release the link, then stop.
+#[test]
+fn host16_a_stop_after_a_release_is_discharged_by_the_requery() {
+    let root = journal_root();
+    let mut f = d04_host(&root, d04_listing(), Some(true), None);
+
+    // Let go of the viewer. The session is still running and still ours.
+    assert_eq!(f.host.detach(), IoReport::Done);
+    assert!(alive(&f.sessions, SESSION), "a release destroys nothing");
+
+    // The stop still proceeds — the condition is satisfiable and satisfied,
+    // not a refusal. An attempt must be able to end what it started.
+    assert_eq!(
+        f.host.stop(),
+        IoReport::Done,
+        "the re-query discharges ConfirmHostAndGeneration"
+    );
+    assert_eq!(f.stops.load(Ordering::Relaxed), 1, "sent exactly once");
+    assert!(!alive(&f.sessions, SESSION));
+}
+
+/// And the discharge is a real gate, not a formality: with the backend no
+/// longer able to identify the target, the re-query fails and the stop is
+/// refused with nothing sent. The witness is never minted, so there is no way
+/// to reach the destructive verb at all.
+#[test]
+fn host16_a_stop_whose_requery_fails_sends_nothing() {
+    let root = journal_root();
+    // An empty listing: the backend cannot identify this target any more.
+    let mut f = d04_host(&root, Vec::new(), Some(true), None);
+    assert_eq!(f.host.detach(), IoReport::Done);
+
+    let report = f.host.stop();
+    assert!(
+        matches!(report, IoReport::Refused { .. }),
+        "no re-identification, no stop: {report:?}"
+    );
+    assert_eq!(
+        f.stops.load(Ordering::Relaxed),
+        0,
+        "and nothing was sent: that is what the refusal means"
+    );
+}
+
+/// The entry reads the condition from the kernel's own plan rather than
+/// deciding it. Pinned in source, because the failure mode being guarded is
+/// precisely a plan that is computed and then discarded.
+#[test]
+fn host16_the_entry_reads_the_plans_condition_instead_of_dropping_it() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host.rs"),
+    )
+    .expect("host.rs is readable");
+    assert!(
+        src.contains("Planned::RequestStop { condition, .. }"),
+        "the condition must be read off the kernel's plan"
+    );
+    assert!(
+        src.contains("fn discharge_condition("),
+        "and discharged somewhere nameable"
+    );
+    assert!(
+        !src.contains("decide_intent(&self.link_request(), intent) {\n            Ok(_) => None,"),
+        "the plan must not be dropped again"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Host16 (c) — typing behind the C06 live-link gate.
+//
+// JoinLib15 did not do this: `link_allows` had exactly one call site, the
+// `Close` in `detach`, so no typing path ever consulted the kernel and
+// `Refusal::LinkReleasedForTyping` was unreachable from the entry. The kernel
+// names the two parts separately (`Typing::Deliver`, `Typing::Submit`)
+// because they are two different acts, and both are asked for separately
+// here.
+//
+// The gate is the kernel's, not the entry's: a released viewer cannot type,
+// and the reason reported is the kernel's own name. This is distinct from the
+// stop, which deliberately does **not** honour the kernel's `Cancel` refusal
+// (an attempt must be able to end what it started); typing into a link one has
+// let go has no such justification — there is no viewer to type through.
+// ---------------------------------------------------------------------------
+
+/// After the entry releases its own link, a delivery is refused with the
+/// kernel's name and nothing reaches the session.
+#[test]
+fn host16_a_released_link_cannot_be_typed_into() {
+    let root = journal_root();
+    let mut f = d04_host(&root, vec![created_view()], Some(true), None);
+
+    assert_eq!(f.host.detach(), IoReport::Done, "the viewer is let go");
+
+    assert_eq!(
+        f.host.deliver("after-the-release"),
+        IoReport::Refused {
+            reason: "link_released_for_typing",
+        },
+        "there is no viewer left to type through"
+    );
+    assert!(
+        terminal(&f.sessions, SESSION).delivered.is_empty(),
+        "and nothing was sent"
+    );
+}
+
+/// The submit half is gated under its own part name, not covered incidentally
+/// by the delivery's.
+#[test]
+fn host16_a_released_link_cannot_be_submitted_through() {
+    let root = journal_root();
+    let mut f = d04_host(&root, vec![created_view()], Some(true), None);
+
+    assert_eq!(f.host.detach(), IoReport::Done);
+
+    assert_eq!(
+        f.host.submit(),
+        IoReport::Refused {
+            reason: "link_released_for_typing",
+        },
+        "committing needs a live link just as much as delivering does"
+    );
+}
+
+/// And the gate is a gate, not a blanket refusal: with the link still live,
+/// typing proceeds exactly as before.
+#[test]
+fn host16_a_live_link_still_types() {
+    let root = journal_root();
+    let mut f = d04_host(&root, vec![created_view()], Some(true), None);
+
+    assert_eq!(f.host.deliver("while-live"), IoReport::Done);
+    assert_eq!(
+        terminal(&f.sessions, SESSION).delivered,
+        vec!["while-live".to_string()]
+    );
+}
+
+// ------------------------- the durable send-attempt fact, re-homed (Host16)
+//
+// These two were written into store8's `tests/journal_recovery.rs` in Host16,
+// which store10 rightly replaced in this join. They are the entry's questions,
+// not the store's, so they live in the entry's own file now. The store9 calls
+// they rest on all survive in store10 (`reserve_write_ahead`,
+// `mark_dispatched`, `dispatch` at `attempt_store.rs:766`, `:786`, `:821`).
+
+fn departure_root(name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = journal_root().join(name);
+    std::fs::create_dir_all(&dir).expect("root");
+    // The journal refuses a root reachable beyond its owner, which is the
+    // behaviour under test elsewhere; 0700 is what a real caller must give it.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    dir
+}
+
+/// A fresh process can tell a refused submit from one whose answer was lost.
+/// `status` says `Pending` for both; only `dispatch` distinguishes them.
+#[test]
+fn j16_a_fresh_journal_tells_a_refusal_from_a_lost_answer() {
+    use aigentry_runtime::attempt_store::{Dispatch, Journal};
+
+    let root = departure_root("j16-departure");
+
+    // Story A: reserved with the promise, then refused. Nothing left.
+    {
+        let j = Journal::open(&root).expect("journal opens");
+        j.reserve_write_ahead("t-1", "refused", "submit")
+            .expect("reserved and promised");
+        // …and then a refusal: no `mark_dispatched` call at all.
+    }
+    // Story B: reserved with the promise, and the departure recorded.
+    {
+        let j = Journal::open(&root).expect("journal opens");
+        j.reserve_write_ahead("t-1", "lost", "submit")
+            .expect("reserved and promised");
+        j.mark_dispatched("t-1", "lost", "submit")
+            .expect("the action is now leaving");
+        // …and the answer never came back: no `complete`.
+    }
+
+    // A process that was not there for either.
+    let later = Journal::open(&root).expect("a fresh journal over the same root");
+    assert_eq!(
+        later.status("t-1", "refused", "submit").expect("readable"),
+        later.status("t-1", "lost", "submit").expect("readable"),
+        "both are Pending: this is exactly why `status` alone cannot answer it"
+    );
+    assert_eq!(
+        later
+            .dispatch("t-1", "refused", "submit")
+            .expect("readable"),
+        Dispatch::NotSent,
+        "provably nothing left"
+    );
+    assert_eq!(
+        later.dispatch("t-1", "lost", "submit").expect("readable"),
+        Dispatch::Sent,
+        "a departure is recorded: possibly performed, never read as performed"
+    );
+}
+
+/// A gate reserved **without** the promise is `Unknown`, never `NotSent`: the
+/// absence of a record nobody undertook to write proves nothing, so the entry
+/// keeps treating it as possibly sent. That is the fail-closed direction, and
+/// it is what every pre-store9 row gets.
+#[test]
+fn j16_a_gate_reserved_without_the_promise_is_unknown_not_notsent() {
+    use aigentry_runtime::attempt_store::{Dispatch, Journal};
+
+    let root = departure_root("j16-no-promise");
+    let j = Journal::open(&root).expect("journal opens");
+    j.reserve("t-1", "old", "submit").expect("reserved");
+
+    assert_eq!(
+        Journal::open(&root)
+            .expect("fresh")
+            .dispatch("t-1", "old", "submit")
+            .expect("readable"),
+        Dispatch::Unknown
+    );
 }

@@ -508,6 +508,28 @@ pub trait SessionBackend {
     /// One session's record, addressed exactly. `None` is not observed.
     fn info(&mut self, machine: &str, session_id: &str, generation: u64) -> Option<SessionView>;
 
+    /// The **creation identity** this backend assigns, if it has one (D04-R) —
+    /// an epoch, token or cookie naming *this* creation rather than the id and
+    /// generation, which the backend may re-issue.
+    ///
+    /// **Optional: the default is `None`**, so no existing embedder has to
+    /// change. An embedder that can supply one makes the stop rule's leg 2
+    /// refuse a re-issued name instead of passing all three legs; one that
+    /// cannot leaves that hole open, which is stated rather than hidden (see
+    /// [`crate::session_client::Transport::creation_identity`]).
+    ///
+    /// Asked at create and again at the stop's pre-send check; the two must
+    /// agree. **Whether the real terminal service supplies one is not known
+    /// here** — every backend in this crate is synthetic.
+    fn creation_identity(
+        &mut self,
+        _machine: &str,
+        _session_id: &str,
+        _generation: u64,
+    ) -> Option<String> {
+        None
+    }
+
     /// Write `text` into the addressed session. `submit` is always `false` from
     /// this entry — there is a separate verb for the keystroke, and no argument
     /// here can cause one (D03-B: no_enter never submits).
@@ -779,9 +801,16 @@ impl<B: SessionBackend> crate::session_client::Transport for SessionAdapter<B> {
             attempt: &plan.attempt.attempt,
         };
         match self.backend.create_only(&planned) {
+            // D04-R: the identity is taken at create, from the same backend
+            // that just made the session, and kept on the receipt.
             CreateAnswer::Created => Outcome::Done(CreateReceipt {
                 target: plan.target.clone(),
                 attempt: plan.attempt.clone(),
+                creation_identity: self.backend.creation_identity(
+                    &plan.target.machine.0,
+                    &plan.target.session_id,
+                    plan.target.generation,
+                ),
             }),
             CreateAnswer::Conflict => {
                 Outcome::Refused(crate::session_client::Refusal::IdAlreadyHeld)
@@ -838,7 +867,8 @@ impl<B: SessionBackend> crate::session_client::Transport for SessionAdapter<B> {
         ) {
             Some(true) => Outcome::Done(()),
             Some(false) => Outcome::Refused(Refusal::ReadinessUnknown),
-            None => Outcome::Unknown(Unknown::SubmitAck),
+            // A *delivery*'s lost answer, under its own name since Host16 (b).
+            None => Outcome::Unknown(Unknown::DeliverAck),
         }
     }
 
@@ -920,6 +950,17 @@ impl<B: SessionBackend> crate::session_client::Transport for SessionAdapter<B> {
             // The answer was lost. Never a second stop: only confirmation.
             None => Outcome::Unknown(Unknown::StopAck),
         }
+    }
+
+    /// D04-R: pass the embedder's answer straight through. Both ends of the
+    /// comparison are the backend's own, taken at two different moments; this
+    /// layer neither invents nor caches one.
+    fn creation_identity(
+        &mut self,
+        target: &crate::session_client::SessionTarget,
+    ) -> Option<String> {
+        self.backend
+            .creation_identity(&target.machine.0, &target.session_id, target.generation)
     }
 }
 
@@ -1032,6 +1073,25 @@ fn usable_decision_for(
     Ok(approver.to_string())
 }
 
+/// Derive the birth witness from the creation identity the transport observed
+/// at creation (D04-R).
+///
+/// **pol11 owns the derivation now.** This was an FNV-1a chain written here,
+/// with `CreationWitness::new(hash)`; pol11 makes `new` private and publishes
+/// `CreationWitness::observed(&str)` as the only constructor, for the reason
+/// its request gives — a witness the caller derives is still a witness the
+/// caller chose. The hole this closes is real, so the derivation moved rather
+/// than being duplicated, and the rules that were written here (the same
+/// identity always yields the same witness; zero is not a witness; nothing
+/// about the string can be read back out) are now pol11's own and documented
+/// at `policy.rs:286`.
+///
+/// What stays here is only **which string** is derived from: the identity the
+/// create receipt recorded, which is what pol11's request asks of the entry.
+fn creation_witness_from(identity: &str) -> Option<crate::policy::CreationWitness> {
+    crate::policy::CreationWitness::observed(identity)
+}
+
 /// A stable token for a policy denial. No scope body, no target, no secret —
 /// only the gate's own reason (C07: 로그에는 승인 범위 식별과 원인만 기록한다).
 fn denial_code(denial: crate::policy::Denial) -> &'static str {
@@ -1042,6 +1102,18 @@ fn denial_code(denial: crate::policy::Denial) -> &'static str {
         D::WindDownUnobserved => "wind_down_unobserved",
         D::WindDownNotOwned => "wind_down_not_owned",
         D::WindDownUnenforceable => "wind_down_unenforceable",
+        // pol9: two different causes, never folded together. Unenforceable is
+        // the engine's own leg 1 — this scope never held enforceable evidence
+        // when it declared the session. Unreachable is leg 3, the entry's
+        // observation that the session does not answer now. Collapsing them
+        // would lose exactly the distinction the review asked for.
+        D::WindDownUnreachable => "wind_down_unreachable",
+        // pol10's two witness denials, each its own code. They are **not**
+        // folded into `wind_down_undeclared`, which is the whole reason the
+        // witness is not a field of `SessionRef`: an unwitnessed request must
+        // say that it is unwitnessed, not that nothing was declared.
+        D::WindDownUnwitnessed => "wind_down_unwitnessed",
+        D::WindDownNotTheSameSession => "wind_down_not_the_same_session",
         D::PlatformUnsupported => "platform_unsupported",
         D::UnknownScope => "unknown_scope",
         D::EnforcementScopeMismatch => "enforcement_scope_mismatch",
@@ -1168,7 +1240,20 @@ impl ApprovalRecord {
         Some(Self {
             change: change.to_string(),
             revision,
-            target: action.target().to_string(),
+            // **J5QA F3 / J6QA F3.** The *consent* target, not `target()`.
+            // `consent_target()` carries pol4's `deliver:` and pol6/pol8's
+            // `<verb>:` prefixes, and every consumer compares against those
+            // (`usable_decision_for`'s `expected_target`, and the wind-down
+            // bootstrap's `record.target == target`). Storing the bare tool
+            // here made this reader unusable for the two prefixed acts in both
+            // directions at once: a genuine approval was refused
+            // `approval_for_another_target` (`scope_lost`, nothing typed),
+            // and — worse — a genuine *refusal* was dropped, which for a
+            // wind-down is not a missing approval but a "no" turned into a
+            // "yes", because a wind-down needs no consent to proceed.
+            // For every unprefixed act `consent_target()` *is* `target()`, so
+            // no decision already recorded changes meaning.
+            target: action.consent_target(),
             state,
             act: Some(action.capability()),
         })
@@ -1358,6 +1443,16 @@ fn link_refusal_code(refusal: crate::session_link::Refusal) -> &'static str {
         R::NotLinked => "not_linked",
         R::LinkDetached => "link_detached",
         R::CancelHeld => "cancel_held",
+        // c6e2. One arm per variant and no default arm, so a new kernel
+        // refusal still fails to compile here rather than being folded into a
+        // neighbour's name.
+        R::LinkReleasedForTyping => "link_released_for_typing",
+        R::StopNotConfirmed => "stop_not_confirmed",
+        // c6g: nothing observed says a stop was ever **asked for**, so a
+        // confirmation has nothing to confirm. Distinct from
+        // `StopNotConfirmed` — that is "the service has not answered", this is
+        // "nobody asked".
+        R::StopNotRequested => "stop_not_requested",
     }
 }
 
@@ -1913,14 +2008,33 @@ impl<B: SessionBackend> SessionHost<B> {
     ///
     /// It stands across `withdraw`, which is the point: pulling the starting
     /// authority must not be what strands a live session.
+    /// **pol10 / Wave23Review group 2.** The witness is *derived from the
+    /// creation identity the transport observed*, never chosen here. If the
+    /// backend supplied one, the witnessed form is called; if it supplied none,
+    /// the unwitnessed form is, and the hole that leaves is the one
+    /// `Transport::creation_identity` already states — not a number invented to
+    /// fill it.
     fn declare_wind_down(&mut self) {
         if !self.allowance.winds_down {
             return;
         }
-        self.engine.declare_wind_down(
-            self.allowance.scope(),
-            [self.allowance.session_ref()].into_iter().collect(),
-        );
+        let session = self.allowance.session_ref();
+        match self
+            .client
+            .observed_creation_identity(&self.own_target())
+            .and_then(|identity| creation_witness_from(&identity))
+        {
+            Some(witness) => {
+                self.engine.declare_wind_down_witnessed(
+                    self.allowance.scope(),
+                    [(session, witness)].into_iter().collect(),
+                );
+            }
+            None => {
+                self.engine
+                    .declare_wind_down(self.allowance.scope(), [session].into_iter().collect());
+            }
+        }
     }
 
     /// The session this allowance names — the only target any D03 verb can
@@ -1936,6 +2050,14 @@ impl<B: SessionBackend> SessionHost<B> {
         }
     }
 
+    /// How many deliveries to this allowance's session were **re-sends** —
+    /// permitted only because a screen read found the previous delivery absent
+    /// (Host16 (b)). A report, not a control: nothing reads it to decide
+    /// anything, and it exists so that a re-send is recorded as one.
+    pub fn delivery_resends(&self) -> u64 {
+        self.client.delivery_resends(&self.own_target())
+    }
+
     /// Deliver text with **no** submit keystroke (D03, `no_enter`).
     ///
     /// Admitted under the same decision, board and attempt authority as a
@@ -1943,6 +2065,14 @@ impl<B: SessionBackend> SessionHost<B> {
     /// itself: there is no argument here that submits, and `submit` is a
     /// separate verb.
     pub fn deliver(&mut self, text: &str) -> IoReport {
+        // **The C06 typing gate** (Host16 (c)). Asked before the policy and
+        // before anything is sent, for the same reason the close asks it:
+        // typing into a link this entry has let go is not a thing that can
+        // happen, and the kernel's own reason is reported unchanged. The two
+        // parts are named separately because they are two different acts.
+        if let Some(refusal) = self.typing_allowed(crate::session_link::Typing::Deliver) {
+            return refusal;
+        }
         // Delivery authority, not the create's (pol4): every D03 verb asks
         // for `Action::Deliver` and is refused without its own decision.
         let ask = self.allowance.delivery_ask(self.board);
@@ -1975,6 +2105,12 @@ impl<B: SessionBackend> SessionHost<B> {
     /// screen ([`SessionHost::settle_submission`]), and even a sighting says a
     /// marker appeared — not that the work finished.
     pub fn submit(&mut self) -> IoReport {
+        // The C06 typing gate under the **commit** part, not the delivery's
+        // (Host16 (c)): the kernel distinguishes them, so the entry asks under
+        // the part it is actually performing.
+        if let Some(refusal) = self.typing_allowed(crate::session_link::Typing::Submit) {
+            return refusal;
+        }
         // Delivery authority, not the create's (pol4): every D03 verb asks
         // for `Action::Deliver` and is refused without its own decision.
         let ask = self.allowance.delivery_ask(self.board);
@@ -2170,10 +2306,90 @@ impl<B: SessionBackend> SessionHost<B> {
     /// kernel "yes" is not permission, it only means this verb is not
     /// nonsensical in the current state. Every other gate still runs after it.
     fn link_allows(&self, intent: &crate::session_link::Intent) -> Option<IoReport> {
-        match crate::session_link::decide_intent(&self.link_request(), intent) {
-            Ok(_) => None,
-            Err(refusal) => Some(IoReport::Refused {
+        self.link_plan(intent).err()
+    }
+
+    /// The C06 typing gate for one part (Host16 (c)), asked **only of a link
+    /// this entry has observed**.
+    ///
+    /// Why the condition. The kernel's typing decision runs ownership first,
+    /// and this entry can only state ownership from its own creation receipt
+    /// ([`SessionHost::link_request`]); with no observation at all the kernel
+    /// correctly *holds* — `ownership_unstated` — because it has been shown
+    /// nothing to judge. Reporting that hold as a typing refusal would stop
+    /// every entry that delivers to a session it did not itself create, which
+    /// is not what (c) asks for and is not a judgement about the link's
+    /// liveness. So the gate binds where there is a link to judge, and is
+    /// silent where the kernel has no view of one. It is not weakened
+    /// anywhere: the release this item exists for is itself an observation,
+    /// so a released link always reaches the kernel.
+    fn typing_allowed(&self, part: crate::session_link::Typing) -> Option<IoReport> {
+        if self.link_seen.is_empty() {
+            return None;
+        }
+        self.link_allows(&crate::session_link::Intent::Type {
+            target: self.link_target(),
+            part,
+        })
+    }
+
+    /// The kernel's **plan**, not merely its yes or no.
+    ///
+    /// **Wave22Review (ii) / Host16 (f).** `link_allows` used to be
+    /// `Ok(_) => None` — it threw the plan away, and with it the `Condition`
+    /// the kernel attaches to it. A stop planned after a release carries
+    /// `ConfirmHostAndGeneration`, meaning the caller must re-identify both
+    /// immediately before acting; nothing read it, so nothing enforced it. The
+    /// plan is returned now and the condition is discharged below.
+    fn link_plan(
+        &self,
+        intent: &crate::session_link::Intent,
+    ) -> Result<crate::session_link::Planned, IoReport> {
+        crate::session_link::decide_intent(&self.link_request(), intent).map_err(|refusal| {
+            IoReport::Refused {
                 reason: link_refusal_code(refusal),
+            }
+        })
+    }
+
+    /// Discharge the condition the kernel attached to a plan, against a
+    /// re-identification taken **after** that plan (Host16 (f)).
+    ///
+    /// `cleared` is the only admissible evidence: it is minted solely by
+    /// `stop_precheck`, which re-queries the backend and has
+    /// `session_check::check_record` agree about host, id and generation. So
+    /// the ordering the condition demands is carried by the type — the witness
+    /// cannot exist before the re-query, and the re-query happens after the
+    /// plan is taken.
+    ///
+    /// Taking `&StopCleared` rather than consuming it is deliberate: the send
+    /// still consumes the same witness, so one cleared check authorises one
+    /// send and this reads it on the way past.
+    fn discharge_condition(
+        &self,
+        condition: crate::session_link::Condition,
+        cleared: &crate::session_client::StopCleared,
+    ) -> Option<IoReport> {
+        use crate::session_link::Condition as C;
+        match condition {
+            // Nothing further: the link is up and the observations are about
+            // this session.
+            C::LinkIsLive => None,
+            // The link was released. Only a fresh re-identification of this
+            // exact target discharges it.
+            C::ConfirmHostAndGeneration => {
+                if cleared.names(&self.own_target()) {
+                    None
+                } else {
+                    Some(IoReport::Refused {
+                        reason: "reidentification_missing",
+                    })
+                }
+            }
+            // The service confirmed the stop. Nothing is reached into — and a
+            // condition saying so is not something a re-query can satisfy.
+            C::SessionAlreadyStopped => Some(IoReport::Refused {
+                reason: link_refusal_code(crate::session_link::Refusal::AlreadyEnded),
             }),
         }
     }
@@ -2199,9 +2415,12 @@ impl<B: SessionBackend> SessionHost<B> {
     ///    `WindDownUnobserved`, so a caller learns it never probed rather than
     ///    believing the session is someone else's.
     /// 3. **The session observed reachable now** — passed as
-    ///    `stop_enforceable`. For a stop that is the pre-send check that just
-    ///    cleared for this exact target. Not observed, or observed false,
-    ///    refuses.
+    ///    `session_reachable` (pol9 renamed the field from `stop_enforceable`,
+    ///    which described the old meaning and no longer describes this one).
+    ///    For a stop that is the pre-send check that just cleared for this
+    ///    exact target. Not observed, or observed false, refuses
+    ///    `WindDownUnreachable` — the entry's observation, which pol9 keeps
+    ///    distinct from `WindDownUnenforceable`, the engine's own leg 1.
     ///
     /// **What it deliberately does not rest on:** a live, unexpired enforcement
     /// proof, and an unwithdrawn scope. Both are gone precisely when cleanup
@@ -2235,9 +2454,23 @@ impl<B: SessionBackend> SessionHost<B> {
         // live declaration, and a fact that cannot be false is not a fact.
         //
         // A release never consults it at all.
+        // **pol10.** The witness is re-stated from the same source the
+        // declaration used — the creation identity this client's receipt
+        // observed — so a backend that re-issued the id *and* the generation
+        // for a different session yields a different digest and the engine
+        // answers `WindDownNotTheSameSession`. It is not re-asked of the
+        // transport here: the question is "is this the session that was born",
+        // and the receipt is the only record of that birth. (`stop_precheck`
+        // separately compares the receipt against the transport's answer *now*
+        // and refuses `IdentityReissued`; the two checks are different
+        // questions and both stand.)
         let facts = WindDown {
             owns_session: owns,
-            stop_enforceable: reachable,
+            session_reachable: reachable,
+            creation_witness: self
+                .client
+                .observed_creation_identity(&self.own_target())
+                .and_then(|identity| creation_witness_from(&identity)),
         };
         let ask = self.allowance.wind_down_ask(self.board, verb, facts);
         let permit = match self.engine.evaluate(&ask) {
@@ -2392,6 +2625,25 @@ impl<B: SessionBackend> SessionHost<B> {
                 reason: link_refusal_code(crate::session_link::Refusal::AlreadyEnded),
             };
         }
+        // **Host16 (f).** The kernel's plan for this stop, and the condition it
+        // attaches to it, taken *now* — before the re-query below, so that the
+        // re-query is genuinely "after the plan" as the condition requires.
+        // `None` when the kernel plans no stop for these observations, which
+        // the narrow gate above already answered for the one terminal case.
+        let condition = match self.link_plan(&crate::session_link::Intent::Close {
+            target: self.link_target(),
+        }) {
+            // Matched here rather than through an accessor on `Planned`:
+            // `session_link.rs` is c6f's file and is placed, never edited.
+            // `RequestStop` is the only variant that carries a condition.
+            Ok(crate::session_link::Planned::RequestStop { condition, .. }) => Some(condition),
+            Ok(_) => None,
+            // A kernel refusal for a *cancel through this link* is not honoured
+            // here, for the reason stated above: the entry's stop is a
+            // different question. Only the terminal case is, and it was
+            // answered already.
+            Err(_) => None,
+        };
         // The witness the send needs: there is no other way to reach the one
         // destructive verb, and holding it is what makes the window below the
         // only gap between the check and the send.
@@ -2403,23 +2655,48 @@ impl<B: SessionBackend> SessionHost<B> {
                 }
             }
         };
+        // The condition the kernel attached, discharged against the re-query
+        // that has just happened. Before Host16 (f) this plan was discarded and
+        // the condition bound nobody.
+        if let Some(condition) = condition {
+            if let Some(refusal) = self.discharge_condition(condition, &cleared) {
+                return refusal;
+            }
+        }
         // The re-query above agreed about this exact target; the receipt is the
         // other half, and both are needed before ownership can be stated.
         let owns = observed(self.client.observed_ownership(&target));
         // A stop. The pre-send check cleared for this exact target a moment ago
         // — that *is* the observation that the live session is reachable, and
         // it is the only one the entry has. The engine supplies the other half.
+        //
+        // Wave17Review Fix 2: the fact is read **off the witness** rather than
+        // written here as `Fact::ObservedTrue`. `cleared` is the proof the
+        // backend answered, so moving this call above the precheck no longer
+        // leaves a literal claiming an observation nobody made — it fails to
+        // compile, because `cleared` does not exist yet.
         if let Some(refusal) = self.wind_down_permit(
             crate::policy::WindDownVerb::Stop,
             owns,
-            crate::policy::Fact::ObservedTrue,
+            cleared.session_reachable(),
         ) {
             return refusal;
         }
+        // **c6g: the stop was asked for.** Recorded here, on the request and
+        // before the answer, because that is the fact — this attempt sent it.
+        // Without this line a caller stating only `StopConfirmed` settles a
+        // stop nobody asked for, a confirmation standing in for the act it is
+        // meant to be about (Wave23Review); the kernel now refuses that with
+        // `StopNotRequested`. It is recorded even when the answer is lost,
+        // which is exactly the case `confirm_stop` exists for.
+        self.link_seen
+            .push(crate::session_link::Observation::StopRequested {
+                target: self.link_target(),
+            });
         let report = report_io(self.client.stop_durable(cleared, &scope, &command));
         if report == IoReport::Done {
-            // The service confirmed the stop. Only a confirmation is recorded:
-            // a lost answer is not a stop and is left for `confirm_stop`.
+            // The service confirmed the stop. Only a confirmation is recorded
+            // here: a lost answer is not a stop and is left for `confirm_stop`.
             self.link_seen
                 .push(crate::session_link::Observation::StopConfirmed {
                     target: self.link_target(),
@@ -2583,6 +2860,7 @@ fn report_io(outcome: crate::session_client::Outcome<()>) -> IoReport {
             reason: match unknown {
                 Unknown::CreateAck => "create_ack",
                 Unknown::SubmitAck => "submit_ack",
+                Unknown::DeliverAck => "deliver_ack",
                 Unknown::StopAck => "stop_ack",
                 Unknown::ScreenRead => "screen_read",
             },
@@ -2611,6 +2889,7 @@ fn report_create(
             reason: match unknown {
                 Unknown::CreateAck => "create_ack",
                 Unknown::SubmitAck => "submit_ack",
+                Unknown::DeliverAck => "deliver_ack",
                 Unknown::StopAck => "stop_ack",
                 Unknown::ScreenRead => "screen_read",
             },

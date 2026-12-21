@@ -553,10 +553,15 @@ fn audit_i06(p: &Value) -> Result<Value, &'static str> {
     };
 
     let currencies: Vec<String> = known_cost.keys().cloned().collect();
-    let write_failed = p
-        .pointer("/sink/write_failed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Three-valued, and not-observed is published as itself. An absent sink is
+    // not a sink that wrote: `false` is the answer of somebody who looked, so
+    // silence must not be allowed to borrow it. A value that is present but not
+    // a boolean is nothing anybody can read, and is reported as not-observed
+    // rather than as a successful write.
+    let write_failed = match p.pointer("/sink/write_failed") {
+        Some(Value::Bool(failed)) => Value::Bool(*failed),
+        Some(_) | None => Value::Null,
+    };
 
     Ok(json!({
         "section": "I06",
@@ -577,6 +582,15 @@ fn audit_i06(p: &Value) -> Result<Value, &'static str> {
             "unknown_count": unknown_cost,
             "complete": unknown_cost == 0,
         },
+        // `observation_failed` has three values and no fourth. `true` is
+        // "somebody looked and the sink failed to write"; `false` is "somebody
+        // looked and it wrote"; `null` is **not observed** — nobody looked, or
+        // what the sink said could not be read. `null` never means "the sink
+        // wrote", and the first consumer of this field is obliged to branch on
+        // the three values rather than on truthiness: in JavaScript a bare
+        // `if (observation_failed)` and `!observation_failed` both read `null`
+        // as a successful write, which is the very claim this field refuses to
+        // make. Read it as `=== true` / `=== false` / `== null`.
         "observation_failed": write_failed,
         "task_state_changed": false,
         "reexecution_requested": false,
@@ -1438,6 +1452,81 @@ mod tests {
         assert_eq!(
             err(json!({"section": "I07", "candidate": {"revision": "r"}, "targets": []})),
             "empty_targets"
+        );
+    }
+    /// The field has exactly three values, and the case pins the values —
+    /// not whether they are truthy. `null` is not-observed and is neither
+    /// `false` nor "the sink wrote".
+    #[test]
+    fn i06_x_the_sink_observation_has_three_values_and_no_fourth() {
+        let base = json!({
+            "section": "I06",
+            "records": [{"attempt": "a1", "provider": "p1", "record_id": "r1",
+                         "cost": {"amount": 1.0, "currency": "USD"}}]
+        });
+        let with_sink = |sink: Option<Value>| {
+            let mut payload = base.clone();
+            if let Some(sink) = sink {
+                payload["sink"] = sink;
+            }
+            audit(payload)["observation_failed"].clone()
+        };
+
+        // Observed, and the sink failed.
+        assert_eq!(
+            with_sink(Some(json!({"write_failed": true}))),
+            Value::Bool(true)
+        );
+        // Observed, and the sink wrote. Only this says a write happened.
+        assert_eq!(
+            with_sink(Some(json!({"write_failed": false}))),
+            Value::Bool(false)
+        );
+        // Not observed — four ways of saying nothing, all `null`.
+        for (sink, note) in [
+            (None, "no sink at all"),
+            (Some(json!({})), "a sink that says nothing about the write"),
+            (
+                Some(json!({"write_failed": Value::Null})),
+                "an explicit null",
+            ),
+            (
+                Some(json!({"write_failed": "no"})),
+                "a value nobody can read",
+            ),
+        ] {
+            let got = with_sink(sink);
+            assert_eq!(got, Value::Null, "{note}");
+            // Pinned by value, not truthiness: not-observed is not `false`.
+            assert_ne!(got, Value::Bool(false), "{note}");
+            assert_ne!(got, Value::Bool(true), "{note}");
+        }
+
+        // And an unobserved sink is still not an event.
+        let got = audit(base);
+        assert_eq!(got["task_state_changed"], false);
+        assert_eq!(got["reexecution_requested"], false);
+    }
+
+    /// The rebase case (J6QA F6 / Wave18 review): strictness the audit4 cut
+    /// put in must survive this change. A declared-files list with a
+    /// non-string member is not a shorter list — it is unreadable, and
+    /// answering coverage over the member that parsed reports coverage that
+    /// was never observed.
+    #[test]
+    fn g1b_a_malformed_declared_files_list_is_an_error() {
+        let mut p = i07_payload(
+            json!([ok_target("mac-arm64")]),
+            json!({"role": "P9", "status": "complete", "candidate": "rev-1"}),
+            json!({"role": "P7", "status": "pass", "candidate": "rev-1"}),
+        );
+        p["targets"][0]["declared_apps"] = json!(["a", 7]);
+        p["targets"][0]["present_files"] = json!(["a"]);
+        let got = dispatch("audit", &p);
+        assert_eq!(
+            got.as_ref().err().copied(),
+            Some("invalid_declared_apps"),
+            "a non-string member must be an error, not coverage over the rest: {got:?}"
         );
     }
 }

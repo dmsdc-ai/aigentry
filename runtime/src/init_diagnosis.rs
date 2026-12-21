@@ -14,6 +14,16 @@
 //! * **Healthy is never reported over silence.** [`Diagnosis::Ready`] requires
 //!   every fact every step depends on to have been observed. A single
 //!   unobserved fact yields [`Diagnosis::Undetermined`].
+//! * **The chain is checked, not declared.** f6b took the caller's word for
+//!   completeness ([`Bit`]-valued `chain_complete`), which made it a fact
+//!   nobody checked: one sound unrelated directory plus "yes, that's all of
+//!   it" read as ready while the path's middle was never looked at. The
+//!   caller now states the root path's own components in order
+//!   ([`PathFacts::root_components`]) and every ancestor entry says **which**
+//!   component it is ([`AncestorFacts::component`]). Completeness is then
+//!   derived here: every component, exactly once, in order, each with its
+//!   facts. The kernel still parses no path — a component is an opaque label
+//!   it never splits, joins or interprets.
 //! * **The remedy is a condition, not a command.** This kernel never proposes a
 //!   `chmod` or a move: F06 forbids both. It names what must be true, and the
 //!   safe answer for somebody else's directory is to choose another root.
@@ -65,6 +75,12 @@ pub struct AncestorFacts {
     /// the path to show (F06: only the part that is needed); the kernel echoes
     /// this label and never builds, joins or parses a path.
     pub label: String,
+    /// Which component of [`PathFacts::root_components`] this entry is about,
+    /// by position in that list. Stated by the caller, who is the only one
+    /// that knows: the kernel parses no path and cannot match a label to a
+    /// component itself. An index outside the list is a named refusal, never
+    /// a silently ignored entry.
+    pub component: usize,
     pub kind: Kind,
     pub owner: Owner,
     /// Whether anybody other than the owner may write here.
@@ -77,6 +93,11 @@ pub struct PrivateRootFacts {
     pub label: String,
     pub kind: Kind,
     pub owner: Owner,
+    /// Whether anybody other than the owner may write here. Judged on its own,
+    /// exactly as for an ancestor: mode 0700 covers this in effect, but "0700
+    /// was observed" and "nobody else may write" are two observations, and an
+    /// ACL or a group grant can make the second false while the first holds.
+    pub other_writable: Bit,
     /// Whether the mode is exactly 0700, as observed. Never relaxed here.
     pub mode_0700: Bit,
 }
@@ -87,6 +108,15 @@ pub struct PathFacts {
     /// The ancestors of the canonical root, outermost first. Order is the
     /// caller's; the kernel walks it as given and does not sort it.
     pub ancestors: Vec<AncestorFacts>,
+    /// The canonical root's own path components, outermost first, the last of
+    /// them being the private root's parent. Opaque labels: the kernel
+    /// compares positions, never the strings, and splits nothing.
+    ///
+    /// This is what makes completeness checkable instead of claimed. An empty
+    /// list is not "a path with no components" — the root has a parent — it is
+    /// nobody having stated the path, and it holds the diagnosis
+    /// ([`MissingFact::RootComponents`]) rather than failing it.
+    pub root_components: Vec<String>,
     pub private_root: PrivateRootFacts,
     /// Whether the path still resolves to what the check saw. `No` means it
     /// changed between checking and applying, which stops the init (F06-X).
@@ -96,6 +126,13 @@ pub struct PathFacts {
 /// Which step of the init path an answer is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
+    /// The chain of ancestors as a whole, before any single one of them is
+    /// judged: is this the complete list, ending at the root's parent?
+    AncestorChain,
+    /// One component of the root's own path, by position and by the label the
+    /// caller gave it in [`PathFacts::root_components`]. Reported when the
+    /// chain does not cover that component exactly once.
+    Component { index: usize, label: String },
     /// One ancestor, by its position in the chain and its own label.
     Ancestor { index: usize, label: String },
     /// The private root's own kind, owner and mode.
@@ -123,6 +160,21 @@ pub enum Problem {
     ModeTooOpen,
     /// The path no longer resolves to what the check saw.
     TargetChanged,
+    /// A component of the root's path has no ancestor entry: that part of the
+    /// init path was never looked at.
+    ChainIncomplete,
+    /// Two entries claim the same component. Which of them describes it is not
+    /// for the kernel to pick, and picking either would judge one directory
+    /// twice and another not at all.
+    ChainDuplicated,
+    /// An entry names a component the root's path does not have. Not ignored:
+    /// a caller that states a directory off the path has stated the wrong
+    /// path, the wrong root, or both.
+    ChainEntryUnknown,
+    /// Every component is covered exactly once, but not in the path's own
+    /// order. The walk reports "the first step that fails", which means
+    /// nothing if the steps are not in order.
+    ChainOutOfOrder,
 }
 
 /// The condition that would clear the problem. A condition, never a command:
@@ -137,6 +189,10 @@ pub enum Remedy {
     PrepareAnotherRoot,
     /// Restrict the permissions outside this tool, then check again.
     RestrictPermissionsElsewhere,
+    /// Observe the whole chain — every ancestor from the outermost one down to
+    /// the private root's parent — and diagnose again. Nothing is said to be
+    /// wrong with the path: part of it was not looked at.
+    CheckTheWholeChain,
     /// Nothing is wrong with the path; the check is stale. Check again from
     /// the outermost ancestor before writing.
     RecheckFromTheStart,
@@ -145,6 +201,9 @@ pub enum Remedy {
 /// Which fact was not observed, when that is the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingFact {
+    /// Nobody stated the root's path components, so there is nothing to check
+    /// the chain against. Silence, not an empty path.
+    RootComponents,
     Kind,
     Owner,
     OtherWritable,
@@ -191,6 +250,12 @@ impl Diagnosis {
 /// earlier one was never looked at.
 #[must_use]
 pub fn diagnose(facts: &PathFacts) -> Diagnosis {
+    // Step 0: is this the whole chain? Derived from the components the caller
+    // stated, never claimed by a flag.
+    if let Some(answer) = judge_chain(facts) {
+        return answer;
+    }
+
     for (index, ancestor) in facts.ancestors.iter().enumerate() {
         let step = Step::Ancestor {
             index,
@@ -241,6 +306,24 @@ pub fn diagnose(facts: &PathFacts) -> Diagnosis {
         if let Some(answer) = judge_owner(&step, root.owner) {
             return answer;
         }
+        // The root's own writability by others, stated and judged rather than
+        // inferred from the mode below it.
+        match root.other_writable {
+            Bit::NotObserved => {
+                return Diagnosis::Undetermined {
+                    step,
+                    missing: MissingFact::OtherWritable,
+                }
+            }
+            Bit::Yes => {
+                return Diagnosis::Blocked {
+                    step,
+                    problem: Problem::OtherWritable,
+                    remedy: Remedy::RestrictPermissionsElsewhere,
+                }
+            }
+            Bit::No => {}
+        }
         match root.mode_0700 {
             Bit::NotObserved => {
                 return Diagnosis::Undetermined {
@@ -271,6 +354,74 @@ pub fn diagnose(facts: &PathFacts) -> Diagnosis {
         },
         Bit::Yes => Diagnosis::Ready,
     }
+}
+
+/// Checks the ancestor chain against the root's own components, or `None`
+/// when it covers every one of them exactly once and in order.
+///
+/// Four causes, each named separately, in the order that lets the answer say
+/// the most: an entry that is not on this path at all, then a component
+/// claimed twice, then a component nobody looked at, then an order the path
+/// does not have. A **count mismatch** is not a fifth cause and gets no
+/// variant of its own: with no unknown entry, no duplicate and no gap, the
+/// entries stand one-to-one with the components, so a differing count is
+/// always already one of the three — and is reported as the specific one it
+/// is rather than as "the numbers differ".
+fn judge_chain(facts: &PathFacts) -> Option<Diagnosis> {
+    let components = &facts.root_components;
+    let chain = Step::AncestorChain;
+    if components.is_empty() {
+        return Some(Diagnosis::Undetermined {
+            step: chain,
+            missing: MissingFact::RootComponents,
+        });
+    }
+    let blocked = |step: Step, problem: Problem| {
+        Some(Diagnosis::Blocked {
+            step,
+            problem,
+            remedy: Remedy::CheckTheWholeChain,
+        })
+    };
+    let component_step = |index: usize| Step::Component {
+        index,
+        label: components[index].clone(),
+    };
+
+    let mut covered_by: Vec<Option<usize>> = vec![None; components.len()];
+    for (position, ancestor) in facts.ancestors.iter().enumerate() {
+        let Some(slot) = covered_by.get_mut(ancestor.component) else {
+            return blocked(
+                Step::Ancestor {
+                    index: position,
+                    label: ancestor.label.clone(),
+                },
+                Problem::ChainEntryUnknown,
+            );
+        };
+        if slot.is_some() {
+            return blocked(component_step(ancestor.component), Problem::ChainDuplicated);
+        }
+        *slot = Some(position);
+    }
+    if let Some(index) = covered_by.iter().position(Option::is_none) {
+        return blocked(component_step(index), Problem::ChainIncomplete);
+    }
+    // Every component is covered exactly once, so the entries and the
+    // components are the same count; the walk below reports "the first step
+    // that fails", which requires them to be in the path's own order.
+    for (position, ancestor) in facts.ancestors.iter().enumerate() {
+        if ancestor.component != position {
+            return blocked(
+                Step::Ancestor {
+                    index: position,
+                    label: ancestor.label.clone(),
+                },
+                Problem::ChainOutOfOrder,
+            );
+        }
+    }
+    None
 }
 
 /// The kind check for one step: silence first, then each observed kind by

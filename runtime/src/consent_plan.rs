@@ -248,14 +248,28 @@ impl ConsentPlan {
             .collect()
     }
 
-    /// Whether the whole plan may run. False while any step may not, and false
-    /// for an empty plan is **not** asserted here: an empty plan has nothing to
-    /// run, which `blocked_steps` reports as nothing blocked. Callers that need
-    /// "there is work" ask for it separately rather than reading it out of a
-    /// permission.
+    /// Whether the whole plan may run: every step may proceed, **and there is
+    /// a step**.
+    ///
+    /// f3op3 (Wave23Review): an empty plan used to answer `true` here, on the
+    /// reasoning that nothing is blocked when there is nothing to block. That
+    /// reasoning is sound about `blocked_steps` and wrong about this: a plan
+    /// nobody put a step in is one nobody was asked about, and the most
+    /// permissive sentence this type can say is not the right answer to a
+    /// question that was never posed. `all` over an empty collection is `true`
+    /// by convention, which is a fact about `all`, not about consent.
+    ///
+    /// Callers that want "nothing is blocked" ask [`Plan::blocked_steps`];
+    /// callers that want "is there work" ask [`Plan::is_empty`].
     #[must_use]
     pub fn all_may_proceed(&self) -> bool {
-        self.steps.values().all(|v| v.may_proceed())
+        !self.is_empty() && self.steps.values().all(|v| v.may_proceed())
+    }
+
+    /// Whether this plan has no steps at all. Distinct from "nothing blocked".
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
     }
 }
 

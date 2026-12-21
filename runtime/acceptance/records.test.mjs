@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const { putRecord, RecordWriteError } =
+const { putRecord, RecordWriteError, predictBodyDigest } =
   await import(path.join(HERE, '..', 'adapter', 'records.mjs'));
 const { openStore } = await import(path.join(HERE, '..', '..', 'modules', 'tasks', 'store.mjs'));
 const { digestFile } = await import(path.join(HERE, '..', 'adapter', 'runtime.mjs'));
@@ -611,4 +611,395 @@ test('C2c not-verified is a unit-level branch, and this layer says so', async ()
   assert.equal(answer.durability, 'verified',
     'a healthy store reports verified; not-verified is not produced here');
   assert.notEqual(answer.durability, 'not-verified');
+});
+
+// ───────── C2d (Wave18): the pre-write rule and the write rule agree ────────
+
+/**
+ * Wave18. The adapter's `canonical()` mirrored `store.mjs::canonical()` for
+ * depth, finiteness, plainness, accessors and `undefined`, but not for two of
+ * the store's checks: arrays must be dense (`store.mjs:472`) and a body must
+ * carry no own symbol keys (`:476`). So a sparse array was digested as though
+ * its holes were `null`, the engine decided over that prediction, the verdict
+ * allowed a write — and the store then refused the write itself. The decision
+ * and the write disagreed about what the document even is.
+ */
+test('C2d a sparse array is refused before the engine, not by the store after it', async () => {
+  const dir = scratch();
+  openStore(dir);
+  const before = census(dir);
+
+  await assert.rejects(
+    () => put(dir, { body: { list: [1, , 3] } }),   // eslint-disable-line no-sparse-arrays
+    (error) => {
+      assert.equal(error.name, 'RecordWriteError');
+      assert.equal(error.code, 'body_rejected', `got ${error.code}: ${error.message}`);
+      assert.notEqual(error.published, true, 'and nothing was published');
+      return true;
+    },
+  );
+  sameCensus(before, census(dir), 'a refused body writes nothing');
+});
+
+test('C2d a body carrying an own symbol key is refused the same way', async () => {
+  const dir = scratch();
+  openStore(dir);
+  const before = census(dir);
+  const body = { title: 'one' };
+  body[Symbol('mark')] = 'x';
+
+  await assert.rejects(
+    () => put(dir, { body }),
+    (error) => {
+      assert.equal(error.code, 'body_rejected', `got ${error.code}: ${error.message}`);
+      return true;
+    },
+  );
+  sameCensus(before, census(dir), 'a refused body writes nothing');
+});
+
+/**
+ * C2d, the generated half. One rule is implemented twice — once in
+ * `store.mjs::canonical()` for the write and once in the adapter for the
+ * pre-write decision — so the agreement between them is asserted over
+ * generated documents rather than over the handful of shapes someone thought
+ * of. For every document the two must *either* both refuse *or* both produce
+ * the same digest; a document one accepts and the other refuses is the defect
+ * this unit exists to close.
+ *
+ * The seed is printed so any failure can be replayed exactly.
+ */
+function makeRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+/** One document, drawn from the shapes that are known to pull the two apart. */
+function generate(random, depth = 0) {
+  const pick = Math.floor(random() * (depth >= 3 ? 8 : 14));
+  switch (pick) {
+    case 0: return null;
+    case 1: return random() < 0.5;
+    case 2: return Math.floor(random() * 1000) - 500;
+    case 3: return ['', 'one', '__proto__', 'constructor', '0', 'é'][Math.floor(random() * 6)];
+    case 4: return 1e21;
+    case 5: return -0;
+    case 6: return [Infinity, -Infinity, NaN][Math.floor(random() * 3)];
+    case 7: return {};
+    case 8: return [];
+    case 9: {   // a dense or sparse array
+      const list = [generate(random, depth + 1), generate(random, depth + 1)];
+      if (random() < 0.4) delete list[0];
+      return list;
+    }
+    case 10: {  // an object over the interesting keys
+      const out = {};
+      for (const key of ['__proto__', 'constructor', '0', '', 'title', 'a b']) {
+        if (random() < 0.5) continue;
+        Object.defineProperty(out, key, {
+          value: generate(random, depth + 1),
+          writable: true, enumerable: true, configurable: true,
+        });
+      }
+      return out;
+    }
+    case 11: {  // the same, carrying an own symbol key
+      const out = generate(random, depth + 1);
+      if (out !== null && typeof out === 'object') out[Symbol('mark')] = 1;
+      return out;
+    }
+    case 12: {  // a chain that reaches the depth limit
+      let out = 'deep';
+      for (let n = 0; n < 31 - depth; n += 1) out = { next: out };
+      return out;
+    }
+    default: {  // nesting
+      const out = {};
+      Object.defineProperty(out, 'nested', {
+        value: generate(random, depth + 1),
+        writable: true, enumerable: true, configurable: true,
+      });
+      return out;
+    }
+  }
+}
+
+test('C2d the pre-write rule and the store agree on every generated document', () => {
+  // A fixed seed by default, so the suite is deterministic; override it to
+  // replay or to widen the search.
+  const seed = Number(process.env.C2D_SEED ?? 20261221);
+  const random = makeRandom(seed);
+  const dir = scratch();
+  const store = openStore(dir);
+  let agreedRefused = 0;
+  let agreedDigest = 0;
+
+  for (let n = 0; n < 300; n += 1) {
+    const body = { title: 'generated', value: generate(random) };
+
+    let predicted = null;
+    let predictedRefusal = null;
+    try {
+      predicted = predictBodyDigest(body);
+    } catch (error) {
+      predictedRefusal = error;
+    }
+
+    let actual = null;
+    let actualRefusal = null;
+    try {
+      actual = store.apply({
+        changeId: `g-${n}`, source: 'current', kind: 'task', id: String(n + 1), base: 0, body,
+      }).digest;
+    } catch (error) {
+      actualRefusal = error;
+    }
+
+    const where = `seed ${seed}, document ${n}`;
+    if (predictedRefusal !== null || actualRefusal !== null) {
+      assert.ok(predictedRefusal !== null,
+        `${where}: the store refused (${actualRefusal?.message}) and the pre-write rule did not`);
+      assert.ok(actualRefusal !== null,
+        `${where}: the pre-write rule refused (${predictedRefusal?.code}) and the store did not`);
+      assert.equal(predictedRefusal.code, 'body_rejected', where);
+      agreedRefused += 1;
+      continue;
+    }
+    assert.equal(predicted, actual, `${where}: two rules, two digests`);
+    agreedDigest += 1;
+  }
+
+  // Both halves have to be exercised, or the agreement is vacuous.
+  assert.ok(agreedRefused > 0, `seed ${seed} refused nothing`);
+  assert.ok(agreedDigest > 0, `seed ${seed} accepted nothing`);
+  process.stdout.write(`  C2d seed ${seed}: ${agreedDigest} agreed digests, ${agreedRefused} agreed refusals\n`);
+});
+
+/**
+ * C2e — the classes of value the C2d generator could not produce at all.
+ *
+ * The sealed generator draws from plain objects, dense and sparse arrays,
+ * strings, finite and non-finite numbers, `null`, booleans and own symbol
+ * *keys*. It can never produce an accessor property, a non-enumerable own
+ * property, an `undefined` value, a non-plain object (Date, Map, Set, a class
+ * instance, `Object.create(proto)`, a null-prototype object, a typed array), a
+ * BigInt, a function, a symbol *value*, or a cycle — so the agreement it
+ * asserts says nothing about any of them. Every disagreement found here is a
+ * Red to fix in the pre-write rule, never a shape to exclude.
+ */
+const EXOTIC = Object.freeze([
+  ['undefined value', () => undefined],
+  ['bigint', () => 10n],
+  ['function', () => function named() {}],
+  ['arrow function', () => () => 1],
+  ['symbol value', () => Symbol('v')],
+  ['date', () => new Date(0)],
+  ['map', () => new Map([['a', 1]])],
+  ['set', () => new Set([1, 2])],
+  ['class instance', () => new (class Holder { constructor() { this.a = 1; } })()],
+  ['object with a prototype', () => Object.assign(Object.create({ inherited: 1 }), { a: 1 })],
+  ['null-prototype object', () => Object.assign(Object.create(null), { a: 1 })],
+  ['typed array', () => new Uint8Array([1, 2, 3])],
+  ['array buffer', () => new ArrayBuffer(4)],
+  ['boxed string', () => new String('boxed')],   // eslint-disable-line no-new-wrappers
+  ['regexp', () => /re/g],
+  ['error', () => new TypeError('nope')],
+  ['promise', () => Promise.resolve(1)],
+  ['accessor property', () => {
+    const out = {};
+    Object.defineProperty(out, 'a', { get: () => 1, enumerable: true, configurable: true });
+    return out;
+  }],
+  ['setter-only property', () => {
+    const out = {};
+    Object.defineProperty(out, 'a', { set: () => {}, enumerable: true, configurable: true });
+    return out;
+  }],
+  ['non-enumerable own property', () => {
+    const out = { seen: 1 };
+    Object.defineProperty(out, 'hidden', { value: 2, enumerable: false, configurable: true, writable: true });
+    return out;
+  }],
+  ['undefined-valued own property', () => ({ a: undefined, b: 1 })],
+  ['self cycle', () => { const out = {}; out.self = out; return out; }],
+  ['cycle through an array', () => { const out = { list: [] }; out.list.push(out); return out; }],
+  ['shared non-cyclic reference', () => { const leaf = { a: 1 }; return { one: leaf, two: leaf }; }],
+]);
+
+test('C2e the two rules agree on the value classes the generator could not reach',
+  () => {
+    const seed = Number(process.env.C2D_SEED ?? 20261221);
+    const random = makeRandom(seed);
+    const dir = scratch();
+    const store = openStore(dir);
+    let refused = 0;
+    let digests = 0;
+    const disagreements = [];
+    let n = 0;
+
+    for (const [label, make] of EXOTIC) {
+      // Each class is offered bare, inside an object, and inside an array, and
+      // once more wrapped around a generated value, so a rule that only looks
+      // at the top level is caught too.
+      const bodies = [
+        () => ({ title: label, value: make() }),
+        () => ({ title: label, value: { nested: make() } }),
+        () => ({ title: label, value: [make(), generate(random, 2)] }),
+        () => ({ title: label, value: { a: generate(random, 2), b: make() } }),
+      ];
+      for (const build of bodies) {
+        n += 1;
+        const body = build();
+        const where = `seed ${seed}, ${label}, form ${n}`;
+
+        let predicted = null;
+        let predictedRefusal = null;
+        try {
+          predicted = predictBodyDigest(body);
+        } catch (error) {
+          predictedRefusal = error;
+        }
+
+        let actual = null;
+        let actualRefusal = null;
+        try {
+          actual = store.apply({
+            changeId: `x-${n}`, source: 'current', kind: 'task', id: String(1000 + n), base: 0, body,
+          }).digest;
+        } catch (error) {
+          actualRefusal = error;
+        }
+
+        if (predictedRefusal !== null || actualRefusal !== null) {
+          if (predictedRefusal === null) {
+            disagreements.push(`${where}: the store refused (${actualRefusal?.message}) and the pre-write rule did not`);
+            continue;
+          }
+          if (actualRefusal === null) {
+            disagreements.push(`${where}: the pre-write rule refused (${predictedRefusal?.code}) and the store did not`);
+            continue;
+          }
+          if (predictedRefusal.code !== 'body_rejected') {
+            disagreements.push(`${where}: the pre-write rule failed with ${predictedRefusal?.code ?? predictedRefusal?.message} instead of body_rejected`);
+            continue;
+          }
+          refused += 1;
+          continue;
+        }
+        if (predicted !== actual) {
+          disagreements.push(`${where}: two rules, two digests (${predicted} vs ${actual})`);
+          continue;
+        }
+        digests += 1;
+      }
+    }
+
+    assert.deepEqual(disagreements, [], `${disagreements.length} disagreement(s):\n  ${disagreements.join('\n  ')}`);
+    assert.ok(refused > 0, 'nothing was refused, so the refusal half is vacuous');
+    process.stdout.write(`  C2e ${digests} agreed digests, ${refused} agreed refusals over ${n} forms\n`);
+  });
+
+// ───────── rec5 — the records adapter is not a way into the journal ────────
+//
+// Wave22Review Group 1 on c2d ↔ this tree's store: `putRecord` takes the
+// caller's `directory` **and** `changeId`, `checkArguments` constrains neither
+// beyond the store's own regex, and the journal shares that store. g8e's
+// filter closes the read side — a foreign record can no longer be read as the
+// journal's committed identity — but the write side is still open: an in-tree
+// writer can put a record into the journal's own directory, and can spell its
+// change id `j1.<seq>.<32 hex>`.
+//
+// Decided here: refuse both outright. The journal's directory is the journal's
+// (it refuses to open one it does not own alone, so a record put there also
+// breaks the journal for its real owner), and the `j<layout>.` namespace is the
+// journal's own. Neither is a thing a records caller has any use for.
+
+const { openJournal } = await import(path.join(HERE, '..', '..', 'modules', 'sync', 'journal.mjs'));
+
+/** The document shape the journal's own `commit` accepts. */
+const journalDoc = (seq) => ({
+  seq, since: 0, edits: [{ id: `e${seq}` }], blocked: [], devices: {},
+});
+
+test('rec5 a record may not be put into the journal\'s own directory', async () => {
+  const dir = path.join(scratch(), 'journal');
+  const journal = openJournal(dir, undefined, 'create');
+  journal.read();
+  await journal.commit(journalDoc(1));
+  const before = census(dir);
+
+  await assert.rejects(
+    putRecord({
+      directory: dir,
+      artifact: ARTIFACT,
+      intent: 'fresh',
+      change: {
+        changeId: 'ordinary-looking-id', source: 'current', kind: 'task', id: '9',
+        base: 0, body: { title: 'not the journal', state: 'open' },
+      },
+    }),
+    (error) => {
+      assert.equal(error.name, 'RecordWriteError');
+      assert.equal(error.code, 'journal_directory');
+      assert.equal(error.published, false);
+      return true;
+    },
+    'the journal\'s own directory accepted a foreign record',
+  );
+  assert.deepEqual(census(dir), before, 'and nothing was written');
+
+  // The journal still opens, which is the point: a record put there would
+  // have broken it for its real owner.
+  const reopened = openJournal(dir, undefined, 'existing');
+  assert.equal(reopened.read().seq, 1);
+});
+
+test('rec5 a record may not claim the journal\'s own change-id namespace', async () => {
+  const dir = path.join(scratch(), 'store');
+  openStore(dir).snapshot();
+  const before = census(dir);
+
+  for (const changeId of ['j1.7.' + 'a'.repeat(32), 'j1.1.x', 'j2.3.anything', 'j10.1.z']) {
+    await assert.rejects(
+      putRecord({
+        directory: dir,
+        artifact: ARTIFACT,
+        intent: 'fresh',
+        change: {
+          changeId, source: 'current', kind: 'task', id: '9',
+          base: 0, body: { title: 'crafted', state: 'open' },
+        },
+      }),
+      (error) => {
+        assert.equal(error.name, 'RecordWriteError');
+        assert.equal(error.code, 'reserved_change_id',
+          `${changeId} was not refused as a reserved id`);
+        assert.equal(error.published, false);
+        return true;
+      },
+      `${changeId} was accepted`,
+    );
+  }
+  assert.deepEqual(census(dir), before, 'and nothing was written');
+});
+
+test('rec5 an ordinary record into an ordinary store is unaffected', async () => {
+  const dir = path.join(scratch(), 'store');
+  openStore(dir).snapshot();
+
+  const answer = await putRecord({
+    directory: dir,
+    artifact: ARTIFACT,
+    intent: 'fresh',
+    change: {
+      changeId: 'j-but-not-a-journal-id', source: 'current', kind: 'task', id: '9',
+      base: 0, body: { title: 'ordinary', state: 'open' },
+    },
+  });
+  assert.equal(answer.verdict, 'applied');
+  assert.equal(answer.published, true);
+  assert.ok(answer.receipt.slot >= 1);
 });

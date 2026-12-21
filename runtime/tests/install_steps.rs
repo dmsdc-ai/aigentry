@@ -13,8 +13,13 @@ use aigentry_runtime::install_steps::{
     TouchesService, SERVICE_CHOICES, UNNAMED_STEP,
 };
 
+/// f4op2: every case built on this helper is about a step that does **not** go
+/// near a running service, which used to be the default and now has to be said.
+/// Stated here once rather than in each case; no assertion changed.
 fn step(id: &str, necessity: Necessity) -> StepFacts {
-    StepFacts::new(id, necessity)
+    let mut facts = StepFacts::new(id, necessity);
+    facts.touches_service = TouchesService::No;
+    facts
 }
 
 /// A step that ran cleanly and left its artefact.
@@ -442,21 +447,43 @@ fn a_concurrent_install_of_the_same_version_is_refused() {
 #[test]
 fn every_not_observed_fact_holds_and_never_reads_as_done() {
     // Defaults are all on the ignorant side.
-    let bare = step("install-files", Necessity::Required);
+    // Straight from the constructor, so the defaults are the subject.
+    let bare = StepFacts::new("install-files", Necessity::Required);
     assert_eq!(bare.fingerprint, Fingerprint::NotObserved);
     assert_eq!(bare.prior, Prior::NotObserved);
     assert_eq!(bare.child, Child::NotObserved);
     assert_eq!(bare.artefact, Artefact::NotObserved);
     assert_eq!(bare.service, Service::NotObserved);
     assert_eq!(bare.agreement, Agreement::NotStated);
-    assert_eq!(bare.touches_service, TouchesService::No);
+    // Changed expectation (f4: `TouchesService::No`). It was the one fact whose
+    // default was an answer rather than an absence — the reason an omitted field
+    // let a step reach a running service without agreement (f4op2).
+    assert_eq!(bare.touches_service, TouchesService::NotObserved);
     assert_eq!(Installed::default(), Installed::NotObserved);
     assert_eq!(Concurrent::default(), Concurrent::NotObserved);
     assert_eq!(Health::default(), Health::NotObserved);
 
-    // An unobserved child result is pending, never success — and for a
-    // required step it keeps the run from succeeding.
+    // Nothing observed at all is pending, never success — and for a required
+    // step it keeps the run from succeeding.
+    //
+    // **Changed expectation (f4: `ResultNotObserved` /
+    // `CollectTheResult`).** With `touches_service` no longer defaulting to
+    // `No`, the first unanswered question about a wholly unobserved step is
+    // whether a running service is in the way, so that is what it is pending
+    // on. Still `Pending`, still not success, and the run below is still
+    // `Incomplete` — the case's subject is unchanged.
     match outcome(&bare) {
+        StepOutcome::Pending { reason, recovery } => {
+            assert_eq!(reason, PendingReason::AwaitingAgreementOnExistingService);
+            assert_eq!(recovery.action, RetryAction::AskAboutTheExistingService);
+        }
+        other => panic!("expected pending, got {other:?}"),
+    }
+    // And with the service question answered, it is pending on the result, as
+    // it was before — the old expectation, kept as its own check.
+    let mut no_service = bare.clone();
+    no_service.touches_service = TouchesService::No;
+    match outcome(&no_service) {
         StepOutcome::Pending { reason, recovery } => {
             assert_eq!(reason, PendingReason::ResultNotObserved);
             assert_eq!(recovery.action, RetryAction::CollectTheResult);

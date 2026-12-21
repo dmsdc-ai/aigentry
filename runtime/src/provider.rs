@@ -717,6 +717,58 @@ pub(crate) trait AttemptJournal {
 
     /// What the journal records. An `Err` is never read as `Absent`.
     fn status(&self, task: &str, attempt: &str, kind: &str) -> Result<Stage, JournalRefusal>;
+
+    /// Reserve **and promise** that a departure will be recorded before the
+    /// action is performed (store9's `reserve_write_ahead`).
+    ///
+    /// Defaulted to plain `reserve`, so a journal that does not implement the
+    /// promise keeps working and its rows read `Unknown` rather than
+    /// `NotSent` — which is the honest answer for a gate nobody promised
+    /// anything about.
+    fn reserve_write_ahead(
+        &self,
+        task: &str,
+        attempt: &str,
+        kind: &str,
+    ) -> Result<(), JournalRefusal> {
+        self.reserve(task, attempt, kind)
+    }
+
+    /// Record that **the action is now leaving** — after every refusal check
+    /// and immediately before the IO, and nowhere else.
+    ///
+    /// Defaulted to `Ok(())`: a journal without the record cannot fail to
+    /// write it, and `dispatch` below then answers `Unknown`, so no caller
+    /// mistakes a missing promise for proof that nothing was sent.
+    fn mark_dispatched(
+        &self,
+        _task: &str,
+        _attempt: &str,
+        _kind: &str,
+    ) -> Result<(), JournalRefusal> {
+        Ok(())
+    }
+
+    /// Did anything leave? **The durable replacement for the `in_flight`
+    /// map.**
+    ///
+    /// The controller's finding: `in_flight` is process memory, and the engine
+    /// is one process per request, so on the op surface the settle half always
+    /// started with an empty map and answered `submission_not_sent` even for a
+    /// keystroke that was sent and whose answer was lost. This question is
+    /// answered from records on disk, so a process that was not there can ask
+    /// it.
+    ///
+    /// Defaulted to `Unknown` — never `NotSent`. The absence of a record
+    /// nobody promised to write proves nothing.
+    fn dispatch(
+        &self,
+        _task: &str,
+        _attempt: &str,
+        _kind: &str,
+    ) -> Result<crate::attempt_store::Dispatch, JournalRefusal> {
+        Ok(crate::attempt_store::Dispatch::Unknown)
+    }
 }
 
 /// The `kind` this module reserves under. One word, fixed here so a caller
@@ -750,6 +802,33 @@ impl AttemptJournal for crate::attempt_store::Journal {
             Ok(crate::attempt_store::Stage::Unresolved) => Ok(Stage::Unresolved),
             Err(_) => Err(JournalRefusal),
         }
+    }
+
+    // store9's three. Forwarded, with the same error mapping: nothing about a
+    // path, an errno or a payload reaches a caller through `JournalRefusal`.
+    fn reserve_write_ahead(
+        &self,
+        task: &str,
+        attempt: &str,
+        kind: &str,
+    ) -> Result<(), JournalRefusal> {
+        crate::attempt_store::Journal::reserve_write_ahead(self, task, attempt, kind)
+            .map_err(|_| JournalRefusal)
+    }
+
+    fn mark_dispatched(&self, task: &str, attempt: &str, kind: &str) -> Result<(), JournalRefusal> {
+        crate::attempt_store::Journal::mark_dispatched(self, task, attempt, kind)
+            .map_err(|_| JournalRefusal)
+    }
+
+    fn dispatch(
+        &self,
+        task: &str,
+        attempt: &str,
+        kind: &str,
+    ) -> Result<crate::attempt_store::Dispatch, JournalRefusal> {
+        crate::attempt_store::Journal::dispatch(self, task, attempt, kind)
+            .map_err(|_| JournalRefusal)
     }
 }
 
@@ -2069,6 +2148,10 @@ mod tests {
         entries: Entries,
         /// Make `status` unreadable, to check an error is not read as absence.
         blind: bool,
+        /// Gates reserved **with the write-ahead promise** (store9).
+        promised: std::cell::RefCell<std::collections::BTreeSet<(String, String, String)>>,
+        /// Gates with a recorded departure — "the action is now leaving".
+        departed: std::cell::RefCell<std::collections::BTreeSet<(String, String, String)>>,
     }
 
     impl FakeJournal {
@@ -2096,6 +2179,58 @@ mod tests {
                     Ok(())
                 }
                 None => Err(JournalRefusal),
+            }
+        }
+
+        /// store9's promise: recorded, then the ordinary reservation. A
+        /// reservation never exists without the promise, which is what lets
+        /// the absence of a departure mean something.
+        fn reserve_write_ahead(
+            &self,
+            task: &str,
+            attempt: &str,
+            kind: &str,
+        ) -> Result<(), JournalRefusal> {
+            self.reserve(task, attempt, kind)?;
+            self.promised
+                .borrow_mut()
+                .insert(Self::key(task, attempt, kind));
+            Ok(())
+        }
+
+        fn mark_dispatched(
+            &self,
+            task: &str,
+            attempt: &str,
+            kind: &str,
+        ) -> Result<(), JournalRefusal> {
+            let k = Self::key(task, attempt, kind);
+            if !self.entries.borrow().contains_key(&k) {
+                return Err(JournalRefusal); // NotStarted: never a lie
+            }
+            if !self.departed.borrow_mut().insert(k) {
+                return Err(JournalRefusal); // AlreadyDispatched: no replay
+            }
+            Ok(())
+        }
+
+        fn dispatch(
+            &self,
+            task: &str,
+            attempt: &str,
+            kind: &str,
+        ) -> Result<crate::attempt_store::Dispatch, JournalRefusal> {
+            use crate::attempt_store::Dispatch;
+            let k = Self::key(task, attempt, kind);
+            if self.departed.borrow().contains(&k) {
+                return Ok(Dispatch::Sent);
+            }
+            // Never `NotSent` without the promise: the absence of a record
+            // nobody undertook to write proves nothing.
+            if self.promised.borrow().contains(&k) || !self.entries.borrow().contains_key(&k) {
+                Ok(Dispatch::NotSent)
+            } else {
+                Ok(Dispatch::Unknown)
             }
         }
 
@@ -2222,7 +2357,7 @@ mod tests {
                 Lifetime::from_millis(60_000).unwrap(),
             ),
         );
-        engine.declare(policy_scope(), grant);
+        assert!(engine.declare(policy_scope(), grant).accepted());
         engine
             .probe_enforcement(&policy_scope(), Lifetime::from_millis(60_000).unwrap())
             .expect("evidence installed");
@@ -2695,7 +2830,9 @@ mod tests {
                 Lifetime::from_millis(60_000).unwrap(),
             ),
         );
-        engine.declare(policy_scope(), grant_for_egress());
+        assert!(engine
+            .declare(policy_scope(), grant_for_egress())
+            .accepted());
         engine
             .probe_enforcement(&policy_scope(), Lifetime::from_millis(5_000).unwrap())
             .expect("installed");

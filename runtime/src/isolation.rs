@@ -610,6 +610,42 @@ fn judge_ports(plan: &PortPlan) -> (Vec<Reason>, Option<Reselection>) {
 #[derive(Debug, Clone, Default)]
 pub struct Ledger {
     held: BTreeMap<String, String>,
+    /// The grant each current holder was adopted on, and the counter the next
+    /// one comes from. A release must present its own grant (h7f), so the
+    /// ledger has to remember which grant is current for each test id:
+    /// re-admitting the same attempt supersedes the old one, and a grant from
+    /// a finished run is no longer a key to anything.
+    grants: BTreeMap<String, u64>,
+    next_grant: u64,
+}
+
+/// Proof that one attempt was adopted, and the only key to releasing what it
+/// holds.
+///
+/// h7e made `assign` crate-visible so no caller could record a claim it was
+/// not granted. Wave23Review found the other direction still open:
+/// `Ledger::release(&mut self, test_id: &str)` was public and took any id, so a
+/// refused attempt could clear the holder's claims and then be adopted
+/// legitimately — the ledger's rule enforced on the taking and not on the
+/// giving back.
+///
+/// The fields are private and there is no public constructor, so the only way
+/// to hold one is to have been adopted: [`admit`] returns it, and
+/// [`Ledger::release`] takes it. A test id is not proof of anything — it is a
+/// name every caller can write — and that is why it is no longer the argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holding {
+    test_id: String,
+    grant: u64,
+}
+
+impl Holding {
+    /// Whose adoption this is. Readable because a harness logs it; it is not a
+    /// way to build one.
+    #[must_use]
+    pub fn test_id(&self) -> &str {
+        &self.test_id
+    }
 }
 
 impl Ledger {
@@ -625,8 +661,9 @@ impl Ledger {
     }
 
     /// Record an attempt's claims. Returns the claims it could not take
-    /// because another attempt holds them; on a non-empty return nothing is
-    /// recorded, so a refused attempt never half-owns a service.
+    /// because another attempt holds them, or the [`Holding`] it was granted —
+    /// never both. On a refusal nothing is recorded, so a refused attempt never
+    /// half-owns a service and is handed no key to anyone's claims.
     ///
     /// Crate-visible, not public: [`admit`] is the only writer. A public
     /// `assign` let a caller record claims **without** a decision — the ledger
@@ -634,24 +671,46 @@ impl Ledger {
     /// enforced, and recording into it is not a thing an embedder should be
     /// able to do on its own say-so. Deciding and recording are now one step,
     /// so no caller can take the second without the first.
-    pub(crate) fn assign(&mut self, attempt: &Attempt) -> Vec<String> {
+    pub(crate) fn assign(&mut self, attempt: &Attempt) -> Result<Holding, Vec<String>> {
         let taken: Vec<String> = attempt
             .claims
             .iter()
             .filter(|c| self.holder(c).is_some_and(|who| who != attempt.test_id))
             .cloned()
             .collect();
-        if taken.is_empty() {
-            for claim in &attempt.claims {
-                self.held.insert(claim.clone(), attempt.test_id.clone());
-            }
+        if !taken.is_empty() {
+            return Err(taken);
         }
-        taken
+        for claim in &attempt.claims {
+            self.held.insert(claim.clone(), attempt.test_id.clone());
+        }
+        // A fresh grant every adoption, so an older one for the same test id
+        // stops working the moment the attempt is re-admitted: a key is to one
+        // adoption, not to a name.
+        self.next_grant += 1;
+        let grant = self.next_grant;
+        self.grants.insert(attempt.test_id.clone(), grant);
+        Ok(Holding {
+            test_id: attempt.test_id.clone(),
+            grant,
+        })
     }
 
-    /// Release everything one attempt holds.
-    pub fn release(&mut self, test_id: &str) {
-        self.held.retain(|_, who| who != test_id);
+    /// Release everything the holder of `holding` holds.
+    ///
+    /// Takes the [`Holding`] the adoption returned, not a test id: a name is
+    /// something any caller can write, so taking one let a refused attempt
+    /// clear the holder's claims and then be adopted (Wave23Review). A grant
+    /// that is not the current one for its test id — already released, or
+    /// superseded by a later adoption — releases nothing, and the answer says
+    /// which it was rather than being silent.
+    pub fn release(&mut self, holding: &Holding) -> bool {
+        if self.grants.get(&holding.test_id) != Some(&holding.grant) {
+            return false;
+        }
+        self.grants.remove(&holding.test_id);
+        self.held.retain(|_, who| who != &holding.test_id);
+        true
     }
 }
 
@@ -661,16 +720,65 @@ impl Ledger {
 /// adoption takes the attempt's claims; anything else records nothing at all,
 /// so a refused attempt never half-owns a service and a caller cannot record a
 /// claim it was never granted.
-pub fn admit(attempt: &Attempt, ledger: &mut Ledger) -> Decision {
-    let decision = decide_with(attempt, ledger);
-    if decision.is_adopt() {
-        let taken = ledger.assign(attempt);
-        debug_assert!(
-            taken.is_empty(),
-            "decide_with refuses a held claim, so an adoption cannot collide"
-        );
+/// h7f: the answer carries the [`Holding`] an adoption was granted, because a
+/// release now needs it and the adoption is the only place it can come from.
+/// A refusal carries none — there is nothing it may release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct Admitted {
+    decision: Decision,
+    holding: Option<Holding>,
+}
+
+impl Admitted {
+    /// The judgement, unchanged in content from what `admit` used to return.
+    #[must_use]
+    pub fn decision(&self) -> &Decision {
+        &self.decision
     }
-    decision
+
+    /// Was it adopted?
+    #[must_use]
+    pub fn is_adopt(&self) -> bool {
+        self.decision.is_adopt()
+    }
+
+    /// The grant, when there is one. Consuming, so it is not copied around:
+    /// one adoption, one key.
+    #[must_use]
+    pub fn into_holding(self) -> Option<Holding> {
+        self.holding
+    }
+}
+
+pub fn admit(attempt: &Attempt, ledger: &mut Ledger) -> Admitted {
+    let decision = decide_with(attempt, ledger);
+    if !decision.is_adopt() {
+        return Admitted {
+            decision,
+            holding: None,
+        };
+    }
+    // The recording step is the authority on whether the claims were taken,
+    // and its answer is returned rather than asserted. A `debug_assert!` here
+    // compiles out under `--release`, which is the one profile this runs in:
+    // a disagreement between the judgement and the recording would then adopt
+    // an attempt whose claims nobody holds — the exact half-ownership the
+    // single-writer rule exists to prevent, and the inverse of the refusal the
+    // debug build would have produced. The two must not be able to differ, and
+    // if they ever do, the refusal wins.
+    match ledger.assign(attempt) {
+        Ok(holding) => Admitted {
+            decision: Decision::Adopt,
+            holding: Some(holding),
+        },
+        Err(_taken) => Admitted {
+            decision: Decision::Refused {
+                reasons: vec![Reason::ResourceAlreadyAssigned],
+            },
+            holding: None,
+        },
+    }
 }
 
 /// What a harness must do when an attempt is cancelled.

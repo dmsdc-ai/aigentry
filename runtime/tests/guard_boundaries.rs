@@ -145,7 +145,9 @@ fn b1_foreign_platform_proof_is_refused() {
     );
 
     let mut engine = PolicyEngine::new(host_platform(), [verifier_id()]);
-    engine.declare(scope(), read_grant("/synthetic/root"));
+    assert!(engine
+        .declare(scope(), read_grant("/synthetic/root"))
+        .accepted());
 
     let accepted = engine.accept_enforcement(proof);
     assert!(
@@ -168,7 +170,9 @@ fn b1_foreign_platform_proof_grants_no_decision() {
         .expect("proof precondition");
 
     let mut engine = PolicyEngine::new(host_platform(), [verifier_id()]);
-    engine.declare(scope(), read_grant("/synthetic/root"));
+    assert!(engine
+        .declare(scope(), read_grant("/synthetic/root"))
+        .accepted());
     let _ = engine.accept_enforcement(proof); // outcome asserted by the test above
 
     match engine.evaluate(&read_request("/synthetic/root/file.txt")) {
@@ -206,7 +210,9 @@ fn b1_control_host_platform_proof_allows_declared_read() {
         .expect("the host platform must mint a proof");
 
     let mut engine = PolicyEngine::new(host_platform(), [verifier_id()]);
-    engine.declare(scope(), read_grant("/synthetic/root"));
+    assert!(engine
+        .declare(scope(), read_grant("/synthetic/root"))
+        .accepted());
     engine
         .accept_enforcement(proof)
         .expect("a host-platform proof from a trusted verifier must be accepted");
@@ -232,7 +238,9 @@ fn b1_control_other_enforcement_gates_still_hold() {
     let proof = verify_enforcement(&verifier, &scope(), host_platform()).expect("proof");
 
     let mut untrusting = PolicyEngine::new(host_platform(), [VerifierId("someone-else".into())]);
-    untrusting.declare(scope(), read_grant("/synthetic/root"));
+    assert!(untrusting
+        .declare(scope(), read_grant("/synthetic/root"))
+        .accepted());
     assert!(
         untrusting.accept_enforcement(proof).is_err(),
         "a proof from an untrusted verifier id must be refused"
@@ -444,4 +452,57 @@ fn b2_control_outcomes_remain_distinct() {
     assert_ne!(LeaseError::CommitUncertain, LeaseError::Busy);
     assert_ne!(LeaseError::CommitUncertain, LeaseError::OwnershipLost("x"));
     assert_ne!(LeaseError::Busy, LeaseError::OwnershipLost("x"));
+}
+
+/// **Wave23Review (i), pinned in source.** The inner `settle_submission` is
+/// private and its send-attempt gate is inside it. Privacy is not observable
+/// from a test binary — a `pub(crate)` item is simply invisible here either way
+/// — so this reads the declaration, which is the thing that would change.
+#[test]
+fn host16_the_inner_settle_submission_is_private_and_gated() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session_client.rs"),
+    )
+    .expect("session_client.rs is readable");
+
+    assert!(
+        src.contains("\n    fn settle_submission(\n"),
+        "the inner settle_submission must be private"
+    );
+    assert!(
+        !src.contains("pub(crate) fn settle_submission(\n"),
+        "it was pub(crate), which is how an ungated in-crate caller became \
+         possible in the first place"
+    );
+
+    // And the gate is inside that function rather than around its call site.
+    let body = src
+        .split_once("\n    fn settle_submission(")
+        .expect("the function exists")
+        .1
+        .split_once("\n    }\n")
+        .expect("the function ends")
+        .0;
+    assert!(
+        body.contains("if !sent {"),
+        "the send-attempt check must travel with the function: {body}"
+    );
+    assert!(
+        body.contains("Refusal::SubmissionNotSent"),
+        "and refuse under its own name: {body}"
+    );
+    // The fact itself is a parameter, so it can come from the journal rather
+    // than from process memory (Host16 (a)). The signature is what says so.
+    let signature = src
+        .split_once("\n    fn settle_submission(")
+        .expect("the function exists")
+        .1
+        .split_once(") -> Outcome<bool> {")
+        .expect("the signature ends")
+        .0;
+    assert!(
+        signature.contains("sent: bool"),
+        "the gate's input must be supplied, not read from a client map: \
+         {signature}"
+    );
 }

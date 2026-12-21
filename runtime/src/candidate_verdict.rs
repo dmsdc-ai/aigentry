@@ -83,9 +83,20 @@ pub enum Reason {
     AnotherRevision,
     /// Nobody recorded which revision it ran on.
     RevisionNotObserved,
-    /// Nobody recorded an outcome at all — including a required check with no
-    /// row in the table.
+    /// A row exists and reports no outcome. Somebody filed it; it says nothing.
     OutcomeNotObserved,
+    /// A required check with **no row at all** in the table. Distinct from
+    /// [`Reason::OutcomeNotObserved`]: nobody filed anything, rather than
+    /// filing something that says nothing. The two are different states of the
+    /// record and a caller chasing them chases different people.
+    NoRowReported,
+    /// The row says it ran on a revision whose label is blank. A blank label
+    /// names no revision, so it cannot be *this* one; it is a gap in the
+    /// record, not evidence that the check ran elsewhere.
+    RevisionNotNamed,
+    /// The candidate itself has no revision label. Nothing can have passed "on
+    /// this exact revision" when no revision was named.
+    CandidateNotNamed,
 }
 
 impl Reason {
@@ -95,7 +106,11 @@ impl Reason {
     pub fn is_observed(self) -> bool {
         match self {
             Reason::Failed | Reason::NotRun | Reason::AnotherRevision => true,
-            Reason::RevisionNotObserved | Reason::OutcomeNotObserved => false,
+            Reason::RevisionNotObserved
+            | Reason::OutcomeNotObserved
+            | Reason::NoRowReported
+            | Reason::RevisionNotNamed
+            | Reason::CandidateNotNamed => false,
         }
     }
 }
@@ -150,6 +165,9 @@ pub fn judge(row: &CheckRow, candidate: &str) -> Option<Reason> {
     }
     match &row.ran_on {
         RanOn::NotObserved => Some(Reason::RevisionNotObserved),
+        // A blank label is asked before the comparison: it is not a revision,
+        // so it is neither this one nor another one.
+        RanOn::Revision(revision) if revision.trim().is_empty() => Some(Reason::RevisionNotNamed),
         RanOn::Revision(revision) if revision != candidate => Some(Reason::AnotherRevision),
         RanOn::Revision(_) => None,
     }
@@ -163,10 +181,28 @@ pub fn judge(row: &CheckRow, candidate: &str) -> Option<Reason> {
 /// candidacy with nothing required is nobody's evidence that anything passed.
 #[must_use]
 pub fn verdict(evidence: &Evidence) -> Verdict {
+    // A candidate with no label is not a candidate. Every comparison below asks
+    // whether a row ran on *this exact revision*, and a blank label is not a
+    // revision: a table of blank-revision passes would otherwise answer
+    // `Candidate` for a thing nobody named. It is a gap, not a rejection —
+    // nothing was observed to be wrong with the build.
+    if evidence.candidate.trim().is_empty() {
+        return Verdict::Undetermined {
+            pending: evidence
+                .required
+                .iter()
+                .map(|check| Blocker {
+                    check: check.clone(),
+                    reason: Reason::CandidateNotNamed,
+                })
+                .collect(),
+        };
+    }
+
     let mut worst: BTreeMap<&str, Option<Reason>> = BTreeMap::new();
     for check in &evidence.required {
         // Seen as required, reported by nobody yet.
-        worst.insert(check.as_str(), Some(Reason::OutcomeNotObserved));
+        worst.insert(check.as_str(), Some(Reason::NoRowReported));
     }
     for row in &evidence.rows {
         // A row for a check nobody required is not evidence about this
@@ -176,7 +212,7 @@ pub fn verdict(evidence: &Evidence) -> Verdict {
         };
         let reason = judge(row, &evidence.candidate);
         *slot = match (*slot, reason) {
-            (Some(Reason::OutcomeNotObserved), fresh) => fresh,
+            (Some(Reason::NoRowReported), fresh) => fresh,
             (seen, None) => seen,
             (Some(seen), Some(fresh)) => Some(if worse(fresh, seen) { fresh } else { seen }),
             (None, Some(fresh)) => Some(fresh),
@@ -207,7 +243,25 @@ pub fn verdict(evidence: &Evidence) -> Verdict {
 }
 
 /// Which of two reasons is the worse to report for one check. An observed
-/// negative outranks a gap; within each class the first stands.
+/// negative outranks any gap, and a gap somebody actually filed a row for
+/// outranks "no row at all" — once any row exists for a check, the answer must
+/// stop saying nobody reported on it. Within one rank the first stands.
 fn worse(fresh: Reason, seen: Reason) -> bool {
-    fresh.is_observed() && !seen.is_observed()
+    rank(fresh) > rank(seen)
+}
+
+/// 2 = an observed negative, 1 = a gap in a row that exists, 0 = no row.
+fn rank(reason: Reason) -> u8 {
+    if reason.is_observed() {
+        2
+    } else {
+        match reason {
+            Reason::NoRowReported => 0,
+            Reason::OutcomeNotObserved
+            | Reason::RevisionNotObserved
+            | Reason::RevisionNotNamed
+            | Reason::CandidateNotNamed => 1,
+            Reason::Failed | Reason::NotRun | Reason::AnotherRevision => 2,
+        }
+    }
 }

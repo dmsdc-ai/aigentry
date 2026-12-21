@@ -235,6 +235,17 @@ pub enum Refusal {
     TreeNotObserved,
     /// The same label appears twice in the template.
     DuplicateTemplateEntry,
+    /// The same label appears twice in what was **observed**.
+    ///
+    /// a5op2 (Wave23Review): the per-entry step is decided by looking the
+    /// template's label up in a map built from the observation list, so two rows
+    /// for one name silently collapsed — the later row won and the user's own
+    /// file was hidden behind it, planning `Keep` for a name that in fact holds
+    /// something else. A tree cannot hold one name twice, so a list that says it
+    /// does is not an observation of any tree: it is refused rather than
+    /// reconciled, because choosing between the two rows would be a guess about
+    /// the user's content and that is the one thing this kernel never makes.
+    DuplicateObservedEntry,
     /// The manifest is present but could not be read.
     ManifestUnreadable,
     /// The manifest states a version this kernel does not understand.
@@ -337,9 +348,13 @@ pub fn plan(request: &PlanRequest, claims: &mut CreatorClaims) -> Result<Plan, R
     let Some(observed) = request.observed.entries() else {
         return Err(Refusal::TreeNotObserved);
     };
+    let mut seen_observed: BTreeSet<&str> = BTreeSet::new();
     for entry in observed {
         if !is_entry_label(&entry.label) {
             return Err(Refusal::ObservedEntryNotALabel);
+        }
+        if !seen_observed.insert(entry.label.as_str()) {
+            return Err(Refusal::DuplicateObservedEntry);
         }
     }
 

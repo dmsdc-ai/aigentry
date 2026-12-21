@@ -18,6 +18,13 @@ use aigentry_runtime::sync_state::{
 };
 use serde_json::json;
 
+/// The journal's change identity shape: 32 lowercase hex (`journal.mjs:80`).
+fn identity(seed: u8) -> String {
+    (0..16)
+        .map(|i| format!("{:02x}", seed.wrapping_add(i)))
+        .collect()
+}
+
 fn digest(seed: u8) -> String {
     (0..32)
         .map(|i| format!("{:02x}", seed.wrapping_add(i)))
@@ -28,7 +35,8 @@ fn doc(seq: u64) -> Document {
     Document {
         seq: Seq(seq),
         digest: digest(b'a'),
-        admits: Vec::new(),
+        identity: identity(b'a'),
+        admits: Observed::Present(Vec::new()),
     }
 }
 
@@ -41,7 +49,7 @@ fn healthy() -> Facts {
         head: Observed::Present(4),
         last_seq: Observed::Present(Seq(4)),
         by_seq: Observed::Absent,
-        committed_digest: Observed::NotObserved,
+        committed_identity: Observed::NotObserved,
         discarded: Observed::Present(Vec::new()),
     }
 }
@@ -103,7 +111,7 @@ fn g08_r_a_sequence_the_journal_already_holds_is_never_committed_again() {
     // question cannot be answered at all — see the F1 cases below.
     let facts = Facts {
         by_seq: Observed::Present(token.clone()),
-        committed_digest: Observed::Present(digest(b'a')),
+        committed_identity: Observed::Present(identity(b'a')),
         ..healthy()
     };
     for seq in [4, 5, 1] {
@@ -121,7 +129,7 @@ fn g08_r_a_sequence_the_journal_already_holds_is_never_committed_again() {
     let moved = Facts {
         head: Observed::Present(9),
         by_seq: Observed::Present(token.clone()),
-        committed_digest: Observed::Present(digest(b'a')),
+        committed_identity: Observed::Present(identity(b'a')),
         ..healthy()
     };
     assert!(matches!(
@@ -251,7 +259,7 @@ fn g08_x_a_stale_sequence_is_refused_and_names_both_numbers() {
 #[test]
 fn a_restart_never_turns_a_discarded_device_into_an_approved_one() {
     let admitting = Document {
-        admits: vec!["d:beta".into(), "d:gamma".into()],
+        admits: Observed::Present(vec!["d:beta".into(), "d:gamma".into()]),
         ..doc(5)
     };
     let facts = Facts {
@@ -266,7 +274,7 @@ fn a_restart_never_turns_a_discarded_device_into_an_approved_one() {
     );
     // A document that admits nobody the journal discarded is unaffected.
     let clean = Document {
-        admits: vec!["d:beta".into()],
+        admits: Observed::Present(vec!["d:beta".into()]),
         ..doc(5)
     };
     assert!(matches!(decide(&facts, &clean), Decision::Commit { .. }));
@@ -295,7 +303,7 @@ fn a_sequence_and_a_slot_number_are_never_the_same_number() {
     let token = Token("receipt:7:0123456789abcdef".into());
     let facts = Facts {
         by_seq: Observed::Present(token.clone()),
-        committed_digest: Observed::Present(digest(b'a')),
+        committed_identity: Observed::Present(identity(b'a')),
         ..healthy()
     };
     let Decision::AlreadyCommitted { seq, .. } = decide(&facts, &doc(4)) else {
@@ -327,11 +335,12 @@ fn the_wire_keeps_the_three_observation_states_apart() {
             "head": head,
             "lastSeq": { "observed": true, "lastSeq": 4 },
             "bySeq": { "observed": true, "bySeq": null },
-            "committedDigest": { "observed": false },
+            "committedIdentity": { "observed": false },
             "discarded": { "observed": true, "discarded": [] }
         })
     };
-    let document = json!({ "seq": 5, "digest": digest(b'a'), "admits": [] });
+    let document = json!({ "seq": 5, "digest": digest(b'a'), "identity": identity(b'a'),
+        "admits": { "observed": true, "admits": [] } });
     let ask =
         |head: serde_json::Value| dispatch(&json!({ "document": document, "facts": facts(head) }));
 
@@ -383,7 +392,8 @@ fn the_wire_answers_a_token_question_separately_and_refuses_malformed_requests()
             "sync/malformed-request",
         ),
         (
-            json!({ "document": json!({ "seq": 1, "digest": "nope", "admits": [] }),
+            json!({ "document": json!({ "seq": 1, "digest": "nope", "identity": identity(b'a'),
+                "admits": { "observed": true, "admits": [] } }),
                     "facts": json!({}) }),
             "sync/document-malformed",
         ),
@@ -402,13 +412,13 @@ fn f1_already_committed_compares_the_document_and_not_only_the_sequence() {
     let token = Token("receipt:7:0123456789abcdef".into());
     let held = |committed: Observed<String>| Facts {
         by_seq: Observed::Present(token.clone()),
-        committed_digest: committed,
+        committed_identity: committed,
         ..healthy()
     };
 
     // The same document: a genuine resend after a lost response.
     assert_eq!(
-        decide(&held(Observed::Present(digest(b'a'))), &doc(4)),
+        decide(&held(Observed::Present(identity(b'a'))), &doc(4)),
         Decision::AlreadyCommitted {
             token: token.clone(),
             seq: Seq(4)
@@ -432,7 +442,7 @@ fn f1_already_committed_compares_the_document_and_not_only_the_sequence() {
         assert_eq!(
             decide(&held(unknown), &doc(4)),
             Decision::CannotDecide {
-                missing: "the digest committed at that sequence"
+                missing: "the identity committed at that sequence"
             },
             "a receipt was handed over on an assumption"
         );

@@ -106,6 +106,21 @@ pub enum JournalError {
     AlreadyCompleted,
     /// This gate was already adjudicated undeterminable.
     AlreadyUnresolved,
+    /// This gate's action was already recorded as leaving. One departure is
+    /// not two, and a second is never written as a first (store9).
+    AlreadyDispatched,
+    /// A departure mark was asked for on a row that carries no write-ahead
+    /// promise (store12 fix a). The mark means nothing without the promise —
+    /// a reader cannot tell "no departure" from "a caller that never records
+    /// departures" — so it is refused rather than written misleadingly.
+    PromiseMissing,
+    /// A binding digest is already on the disk for this key and is not the one
+    /// offered. A binding is written once and never rewritten (store10).
+    BindingAlreadyWritten,
+    /// A create receipt is already on the disk for this key and disagrees with
+    /// the one offered. The **field** that differs is named; the values are
+    /// not, here or anywhere else this error travels (store11).
+    ReceiptDiffers(&'static str),
     /// The record exists but cannot be believed. Never treat as absent.
     Corrupt(&'static str),
     /// The filesystem refused. Never treat as absent.
@@ -116,6 +131,92 @@ impl From<io::Error> for JournalError {
     fn from(error: io::Error) -> Self {
         JournalError::Io(error.kind())
     }
+}
+
+/// The length of a binding digest, in bytes. Fixed: the journal accepts one
+/// size and one size only, so a short or padded value is damage rather than a
+/// different binding (store10).
+pub const BINDING_BYTES: usize = 32;
+
+/// Whether this row was taken for the binding the caller is holding (store10).
+///
+/// The digest itself is opaque to this journal: the entry computes it over
+/// host, machine, session id, generation, action and the text or marker
+/// digest, and nothing here interprets, decomposes, logs or returns it. The
+/// only question answered is equality with a digest the caller already has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// This row carries exactly the digest offered.
+    Matches,
+    /// This row carries a digest, and it is a different one. Phase 2 of
+    /// another host, machine, session, generation, action or text.
+    Differs,
+    /// This row carries no digest — it was taken by a caller that binds
+    /// nothing, or before bindings existed, or it was never taken at all.
+    /// **`Unbound` never matches anything**, which is the controller's rule.
+    Unbound,
+}
+
+/// The create receipt: who this attempt's session was created as (store11,
+/// amendment 10).
+///
+/// The first and only **value** record this journal holds. Everything else
+/// here is presence and absence, deliberately; this one exists because
+/// ownership has to be decided by a later process from something other than
+/// the caller's word, and because the generation at creation has to be
+/// auditable — which store10's digest, being a digest, cannot make it.
+///
+/// The journal does not interpret these values either: it stores them, returns
+/// them unchanged, and compares them for equality. Deciding ownership from
+/// them, against the adapter's current identity answer, is the entry's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Receipt {
+    pub host: String,
+    pub machine: String,
+    pub session: String,
+    /// The generation the session was created at. A `u64` because that is what
+    /// a generation is everywhere else in this crate.
+    pub generation: u64,
+}
+
+/// Whether this gate's action can have left this machine at all (store9,
+/// fixed in store12).
+///
+/// A separate question from [`Stage`], and deliberately not a fifth stage: a
+/// stage is what the gate *is*, and every existing reader matches on it
+/// exhaustively. Asking this one is additive — a caller that does not ask sees
+/// exactly what it saw before.
+///
+/// **The guarantee, stated as it is.** `NotSent` is answered only for a row
+/// that carries the write-ahead promise and no departure mark. It is **true**
+/// only for a caller that marks the departure *before* it performs the IO. A
+/// caller that marks it after will, if it is stopped in between, leave a row
+/// that answers `NotSent` for something that was in fact sent. That is a
+/// misuse of this API and not a case it can detect: the records cannot tell
+/// the two orders apart, and this type does not pretend otherwise. The misuse
+/// is pinned by name in `journal_recovery.rs`
+/// (`store12_b_marking_after_the_io_is_a_named_misuse…`) so that no reader
+/// takes the shorter sentence on trust.
+///
+/// Under split-phase the engine has no departure moment of its own, so rows
+/// reserved for an action a product adapter performs carry no promise and are
+/// covered by amendment 8 (unresolved), not by `NotSent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    /// Provably nothing left, *within the guarantee above*: either the gate
+    /// was never taken, or it was taken with the promise and no departure is
+    /// recorded.
+    NotSent,
+    /// A departure is recorded. The action may have been performed and its
+    /// answer lost; only evidence settles that, and nothing here ever does.
+    Sent,
+    /// The row carries no promise — a caller that does not make one, a row
+    /// reserved through [`reserve`](Journal::reserve),
+    /// [`reserve_slot`](Journal::reserve_slot) or
+    /// [`reserve_bound`](Journal::reserve_bound), or a row from before this
+    /// record existed. Possibly sent: never reported as `NotSent`, because
+    /// the absence of a record nobody promised to write proves nothing.
+    Unknown,
 }
 
 /// How far one gate has got. `Absent` is only ever reported when the record is
@@ -138,6 +239,26 @@ const COMPLETED_BODY: &[u8] = b"aigentry-journal-v1 completed\n";
 /// external action and could not determine its outcome. It is a *label on a
 /// started gate*, never a reopening of one and never a completion.
 const UNRESOLVED_BODY: &[u8] = b"aigentry-journal-v1 unresolved\n";
+/// store9. Written by `reserve_write_ahead` before the reservation, as the
+/// caller's durable promise that a departure will be recorded before the
+/// action is performed. Without it the absence of a departure means nothing.
+const PROMISED_BODY: &[u8] = b"aigentry-journal-v1 write-ahead\n";
+/// store9. Written after every refusal check and immediately before the IO:
+/// "the action is now leaving". Never removed, never contradicted.
+const DISPATCHED_BODY: &[u8] = b"aigentry-journal-v1 dispatched\n";
+/// store10. The one record whose body is not fixed: this header, then the
+/// binding as exactly 64 lowercase hex characters, then a newline. The header
+/// and the length are what make a torn or foreign write detectable, and the
+/// hex is the only caller-supplied content this journal ever holds — opaque,
+/// fixed-size, never interpreted.
+const BINDING_HEAD: &[u8] = b"aigentry-journal-v1 binding\n";
+/// store11. The header of a create receipt. What follows is one `name value`
+/// line per field, in this fixed order, each value one line of printable
+/// ASCII; anything else is unreadable.
+const RECEIPT_HEAD: &str = "aigentry-journal-v1 create-receipt";
+/// The longest a receipt value may be. Generous for a host or session id and
+/// short enough that a receipt is one small write.
+const MAX_RECEIPT_VALUE: usize = 256;
 
 /// The longest a key component may be. Generous for real ids and far inside any
 /// filesystem's name limit once three are joined.
@@ -164,11 +285,18 @@ pub struct Journal {
     identity: RootIdentity,
 }
 
-/// The three record paths for one key.
+/// The record paths for one key.
 struct Records {
     reserved: PathBuf,
     completed: PathBuf,
     unresolved: PathBuf,
+    /// store10: the one opaque digest this row was reserved for.
+    binding: PathBuf,
+    /// store9/store12: the caller's durable promise to mark a departure
+    /// before performing the action.
+    promised: PathBuf,
+    /// store9/store12: the departure mark itself.
+    dispatched: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,9 +345,41 @@ fn identifier(value: &str) -> Result<(), JournalError> {
 /// This gate records that a stop was *attempted*; it is not evidence that a
 /// session existed, was reached, or was stopped — see the note on giving a
 /// gate back in `out/Store24.md`.
+/// `stop-unenforced` is the fifth, for Wave17Review (b) / task 1384 Part B
+/// item 6: a stop the rule lets proceed **with no current enforceable
+/// evidence** is a materially different act from one taken with it, and today
+/// both land on the identically shaped `stop` row, so the trade cannot be
+/// audited after the fact. It is a separate kind and not a field because this
+/// port carries no payload — the kind string is the only place the
+/// distinction can live (`in/host14/host14b-store-request.md`).
+///
+/// This journal has no cross-kind rule for any pair of kinds and gains none
+/// here: "one journaled stop per attempt" is the entry's gate, and it stays
+/// expressible because both kinds are readable over the same attempt before
+/// either is reserved. What this file guarantees is what it guarantees for
+/// every other kind — the two gates are independent, and a journal written
+/// before this kind existed reads it as `Absent` without being migrated,
+/// rewritten or truncated.
+///
+/// What is *not* here: the armed-at-declaration generation. It cannot travel
+/// through a port with no payload, and it is not meant to — under amendment 10
+/// it lives in the create receipt ([`Journal::write_receipt`]), which is where
+/// it becomes auditable, and the binding digest of store10 covers it for
+/// equality.
+///
+/// store11, amendment 11. `confirm_stop`, `detach` and `release` join
+/// `create`, `submit`, `deliver` and `stop`: each is a separate act with its
+/// own evidence, and the three-leg wind-down rule needs them told apart —
+/// settling a detach must not settle a release, and a confirmation is not the
+/// stop it confirms. `read` is deliberately **not** a kind (amendment 4) and
+/// stays the example of one in the tests. `provider` and `stop-unenforced`
+/// keep their places: the first predates the session seam, the second is
+/// store8's, and amendment 11's list is about the session verbs, not a
+/// replacement for the whole set.
 fn kind(value: &str) -> Result<(), JournalError> {
     match value {
-        "provider" | "create" | "submit" | "stop" => Ok(()),
+        "provider" | "create" | "submit" | "stop" | "stop-unenforced" | "deliver"
+        | "confirm_stop" | "detach" | "release" => Ok(()),
         _ => Err(JournalError::InvalidIdentifier("unknown kind")),
     }
 }
@@ -299,6 +459,15 @@ struct Triple {
     reserved: bool,
     completed: bool,
     unresolved: bool,
+    /// store10. `None` is "no digest on the disk", which is `Unbound`; a
+    /// digest that is there but cannot be read is never `None` — `inspect`
+    /// fails instead, so no caller can mistake damage for an unbound row.
+    binding: Option<[u8; BINDING_BYTES]>,
+    /// store9/store12: this row's caller promised to mark the departure
+    /// before performing the action.
+    promised: bool,
+    /// store9/store12: the departure was marked.
+    dispatched: bool,
 }
 
 impl Triple {
@@ -316,6 +485,16 @@ impl Triple {
             Some("completed without a reservation")
         } else if self.unresolved && !self.reserved {
             Some("unresolved without a reservation")
+        } else if self.dispatched && !self.reserved {
+            Some("dispatched without a reservation")
+        } else if self.dispatched && !self.promised {
+            // store12 fix (a). `mark_dispatched` refuses to write a departure
+            // mark without the promise, so a row that has one anyway was not
+            // written by this code: an incomplete copy that brought the
+            // departure but not the promise, or tampering. Either way the row
+            // cannot be read — `NotSent` would be a lie about it and `Sent`
+            // would believe a record whose precondition is missing.
+            Some("dispatched without a write-ahead promise")
         } else {
             None
         }
@@ -330,7 +509,145 @@ fn inspect(r: &Records) -> Result<Triple, JournalError> {
         reserved: record(&r.reserved, RESERVED_BODY)?,
         completed: record(&r.completed, COMPLETED_BODY)?,
         unresolved: record(&r.unresolved, UNRESOLVED_BODY)?,
+        binding: read_binding(&r.binding)?,
+        promised: record(&r.promised, PROMISED_BODY)?,
+        dispatched: record(&r.dispatched, DISPATCHED_BODY)?,
     })
+}
+
+/// Read the binding digest of one key (store10).
+///
+/// Absent is `None` — no digest, which is `Unbound`. Present is believed only
+/// if it is exactly the header, 64 lowercase hex characters and a newline;
+/// anything else is `Corrupt`, because a binding that cannot be read must
+/// never be answered as "not bound" or as a match.
+fn read_binding(path: &Path) -> Result<Option<[u8; BINDING_BYTES]>, JournalError> {
+    let body = match fs::read(path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let damaged = JournalError::Corrupt("binding record is not a digest");
+    if body.len() != BINDING_HEAD.len() + BINDING_BYTES * 2 + 1
+        || !body.starts_with(BINDING_HEAD)
+        || body.last() != Some(&b'\n')
+    {
+        return Err(damaged);
+    }
+    let hex = &body[BINDING_HEAD.len()..body.len() - 1];
+    let mut out = [0u8; BINDING_BYTES];
+    for (byte, pair) in out.iter_mut().zip(hex.chunks_exact(2)) {
+        let nibble = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        match (nibble(pair[0]), nibble(pair[1])) {
+            (Some(high), Some(low)) => *byte = (high << 4) | low,
+            _ => return Err(damaged),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// One receipt value: one line of printable ASCII, never empty, bounded.
+///
+/// A newline would make one value look like two fields, a tab or a control
+/// character would garble any log that ever prints it, and an unbounded value
+/// would make a receipt an unbounded write. None of them is a receipt.
+fn receipt_value(value: &str) -> Result<(), JournalError> {
+    if value.is_empty() {
+        return Err(JournalError::InvalidIdentifier("empty receipt value"));
+    }
+    if value.len() > MAX_RECEIPT_VALUE {
+        return Err(JournalError::InvalidIdentifier("receipt value too long"));
+    }
+    if !value.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return Err(JournalError::InvalidIdentifier(
+            "receipt value is not one line of printable ASCII",
+        ));
+    }
+    Ok(())
+}
+
+/// The exact bytes of one create receipt.
+fn receipt_body(r: &Receipt) -> Vec<u8> {
+    format!(
+        "{RECEIPT_HEAD}\nhost {}\nmachine {}\nsession {}\ngeneration {}\n",
+        r.host, r.machine, r.session, r.generation
+    )
+    .into_bytes()
+}
+
+/// The first field in which two receipts differ, by name only. Fixed order,
+/// so the answer does not depend on which write happened first.
+fn differing_field(existing: &Receipt, offered: &Receipt) -> Option<&'static str> {
+    if existing.host != offered.host {
+        return Some("host");
+    }
+    if existing.machine != offered.machine {
+        return Some("machine");
+    }
+    if existing.session != offered.session {
+        return Some("session");
+    }
+    if existing.generation != offered.generation {
+        return Some("generation");
+    }
+    None
+}
+
+/// Read one create receipt. `None` is "there is none", which is its own
+/// answer; anything present that is not exactly a receipt is damage, and is
+/// never reported as "no receipt".
+fn read_receipt(path: &Path) -> Result<Option<Receipt>, JournalError> {
+    let body = match fs::read(path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let damaged = || JournalError::Corrupt("create receipt is unreadable");
+    let text = String::from_utf8(body).map_err(|_| damaged())?;
+    let mut lines = text.lines();
+    if lines.next() != Some(RECEIPT_HEAD) {
+        return Err(damaged());
+    }
+    fn field<'a>(lines: &mut std::str::Lines<'a>, name: &str) -> Result<&'a str, JournalError> {
+        let damaged = || JournalError::Corrupt("create receipt is unreadable");
+        let line = lines.next().ok_or_else(damaged)?;
+        let value = line
+            .strip_prefix(name)
+            .and_then(|v| v.strip_prefix(' '))
+            .ok_or_else(damaged)?;
+        receipt_value(value).map_err(|_| damaged())?;
+        Ok(value)
+    }
+    let host = field(&mut lines, "host")?.to_string();
+    let machine = field(&mut lines, "machine")?.to_string();
+    let session = field(&mut lines, "session")?.to_string();
+    let generation: u64 = field(&mut lines, "generation")?
+        .parse()
+        .map_err(|_| damaged())?;
+    if lines.next().is_some() || !text.ends_with('\n') {
+        return Err(damaged());
+    }
+    Ok(Some(Receipt {
+        host,
+        machine,
+        session,
+        generation,
+    }))
+}
+
+/// The exact bytes of one binding record.
+fn binding_body(value: &[u8; BINDING_BYTES]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(BINDING_HEAD.len() + BINDING_BYTES * 2 + 1);
+    body.extend_from_slice(BINDING_HEAD);
+    for byte in value {
+        body.extend_from_slice(format!("{byte:02x}").as_bytes());
+    }
+    body.push(b'\n');
+    body
 }
 
 /// Create one record durably, or report that it is already there.
@@ -407,18 +724,47 @@ impl Journal {
     /// so nothing a caller supplies can name a path at all, let alone one
     /// outside the root.
     fn paths(&self, task: &str, attempt: &str, gate: &str) -> Result<Records, JournalError> {
+        self.paths_at(task, attempt, gate, None)
+    }
+
+    /// The same, for a key with a fourth component (a *slot*).
+    ///
+    /// Store33: one row per attempt is right for a creation, a submission or a
+    /// stop and wrong for a delivery — several deliveries into one session are
+    /// legitimate, and each needs its own row. The slot is the entry's own
+    /// label for one delivery and is validated exactly like a task or an
+    /// attempt, so a three-component key and a four-component one can never
+    /// collide: `%` separates them and no identifier may contain it.
+    fn paths_at(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: Option<&str>,
+    ) -> Result<Records, JournalError> {
         identifier(task)?;
         identifier(attempt)?;
         kind(gate)?;
+        if let Some(slot) = slot {
+            identifier(slot)?;
+        }
         // Identity, separation, ownership and permissions are re-established
         // here, so every public method revalidates before it creates or
         // believes anything — not once, at `open`.
         self.revalidate()?;
-        let stem = format!("{task}{SEPARATOR}{attempt}{SEPARATOR}{gate}");
+        let stem = match slot {
+            None => format!("{task}{SEPARATOR}{attempt}{SEPARATOR}{gate}"),
+            Some(slot) => {
+                format!("{task}{SEPARATOR}{attempt}{SEPARATOR}{gate}{SEPARATOR}{slot}")
+            }
+        };
         Ok(Records {
             reserved: self.root.join(format!("{stem}.reserved")),
             completed: self.root.join(format!("{stem}.completed")),
             unresolved: self.root.join(format!("{stem}.unresolved")),
+            binding: self.root.join(format!("{stem}.binding")),
+            promised: self.root.join(format!("{stem}.writeahead")),
+            dispatched: self.root.join(format!("{stem}.dispatched")),
         })
     }
 
@@ -438,10 +784,17 @@ impl Journal {
     /// built to catch into a clean-looking pair.
     pub fn reserve(&self, task: &str, attempt: &str, gate: &str) -> Result<(), JournalError> {
         let r = self.paths(task, attempt, gate)?;
+        self.reserve_in(&r)
+    }
+
+    /// `reserve` once the key has been validated and resolved. Every public
+    /// form — with a slot, with a binding, or neither — goes through this one
+    /// body, so there is one reservation rule and not several.
+    fn reserve_in(&self, r: &Records) -> Result<(), JournalError> {
         // Ask about the existing records first only to report *why* the start
         // is refused; the decision between two live callers is `create_new`'s,
         // below, which is atomic.
-        self.refuse_unless_startable(&inspect(&r)?)?;
+        self.refuse_unless_startable(&inspect(r)?)?;
         if !create_record(&r.reserved, &self.root, RESERVED_BODY)? {
             return Err(JournalError::AlreadyStarted);
         }
@@ -452,7 +805,7 @@ impl Journal {
         // caller is refused before it is told to proceed. The reservation just
         // created is **not** removed: nothing here ever deletes, and the pair
         // is reported honestly by `status`.
-        let after = inspect(&r)?;
+        let after = inspect(r)?;
         if after.completed {
             return Err(JournalError::AlreadyCompleted);
         }
@@ -502,7 +855,12 @@ impl Journal {
     /// still stops this call, like every other unreadable record.
     pub fn complete(&self, task: &str, attempt: &str, gate: &str) -> Result<(), JournalError> {
         let r = self.paths(task, attempt, gate)?;
-        let before = inspect(&r)?;
+        self.complete_in(&r)
+    }
+
+    /// `complete` once the key has been validated and resolved.
+    fn complete_in(&self, r: &Records) -> Result<(), JournalError> {
+        let before = inspect(r)?;
         if let Some(reason) = before.orphaned() {
             return Err(JournalError::Corrupt(reason));
         }
@@ -534,7 +892,12 @@ impl Journal {
         gate: &str,
     ) -> Result<(), JournalError> {
         let r = self.paths(task, attempt, gate)?;
-        let before = inspect(&r)?;
+        self.record_unresolved_in(&r)
+    }
+
+    /// `record_unresolved` once the key has been validated and resolved.
+    fn record_unresolved_in(&self, r: &Records) -> Result<(), JournalError> {
+        let before = inspect(r)?;
         if let Some(reason) = before.orphaned() {
             return Err(JournalError::Corrupt(reason));
         }
@@ -558,7 +921,423 @@ impl Journal {
     /// be missing; anything unreadable is an error, because an unreadable
     /// record is what a crash mid-start looks like.
     pub fn status(&self, task: &str, attempt: &str, gate: &str) -> Result<Stage, JournalError> {
-        let t = inspect(&self.paths(task, attempt, gate)?)?;
+        self.stage_of(&self.paths(task, attempt, gate)?)
+    }
+
+    /// Take this gate and bind it, once and for all, to one opaque digest
+    /// (store10).
+    ///
+    /// The binding record is written *before* the reservation, so a reserved
+    /// row is never unbound by accident. A binding left alone by a crash is
+    /// not damage — nothing was started — and the same digest may finish the
+    /// job later; a *different* digest may not, because a binding is never
+    /// rewritten (`BindingAlreadyWritten`).
+    pub fn reserve_bound(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        value: &[u8; BINDING_BYTES],
+    ) -> Result<(), JournalError> {
+        let r = self.paths(task, attempt, gate)?;
+        self.reserve_bound_in(&r, Some(value))
+    }
+
+    /// `reserve`, with or without a binding, once the key is resolved.
+    fn reserve_bound_in(
+        &self,
+        r: &Records,
+        value: Option<&[u8; BINDING_BYTES]>,
+    ) -> Result<(), JournalError> {
+        if let Some(value) = value {
+            let before = inspect(r)?;
+            self.refuse_unless_startable(&before)?;
+            match before.binding {
+                Some(existing) if existing != *value => {
+                    return Err(JournalError::BindingAlreadyWritten)
+                }
+                Some(_) => {}
+                None => {
+                    if !create_record(&r.binding, &self.root, &binding_body(value))? {
+                        // Somebody wrote one between the read and the create.
+                        // Whoever it was, it is theirs now unless it is ours.
+                        if read_binding(&r.binding)?.as_ref() != Some(value) {
+                            return Err(JournalError::BindingAlreadyWritten);
+                        }
+                    }
+                }
+            }
+        }
+        self.reserve_in(r)
+    }
+
+    /// Does this row carry exactly the binding the caller is holding?
+    ///
+    /// Read-only: it writes nothing, clears nothing and reveals nothing. A row
+    /// with no digest is `Unbound` and matches nothing; a digest that cannot
+    /// be read is `Corrupt`, never `Unbound`.
+    pub fn binding(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        value: &[u8; BINDING_BYTES],
+    ) -> Result<Binding, JournalError> {
+        let r = self.paths(task, attempt, gate)?;
+        self.binding_in(&r, value)
+    }
+
+    fn binding_in(
+        &self,
+        r: &Records,
+        value: &[u8; BINDING_BYTES],
+    ) -> Result<Binding, JournalError> {
+        let t = inspect(r)?;
+        if let Some(reason) = t.orphaned() {
+            return Err(JournalError::Corrupt(reason));
+        }
+        Ok(match t.binding {
+            None => Binding::Unbound,
+            Some(existing) if existing == *value => Binding::Matches,
+            Some(_) => Binding::Differs,
+        })
+    }
+
+    /// The path of one attempt's create receipt.
+    ///
+    /// It lives in the journal's **own root**, beside the gate records, under
+    /// a name no gate can take: a gate stem always carries a kind, so
+    /// `task%attempt.receipt` can never collide with `task%attempt%kind.*`.
+    /// A second directory would need its own identity, ownership and
+    /// permission checks — `inspect_root` already does exactly that for this
+    /// one, and `revalidate` re-establishes it on every call.
+    fn receipt_path(&self, task: &str, attempt: &str) -> Result<PathBuf, JournalError> {
+        identifier(task)?;
+        identifier(attempt)?;
+        self.revalidate()?;
+        Ok(self
+            .root
+            .join(format!("{task}{SEPARATOR}{attempt}.receipt")))
+    }
+
+    /// Write this attempt's create receipt, once (store11, amendment 10).
+    ///
+    /// Called by phase 2 of `create`, after the session really exists. Writing
+    /// the same receipt again is not a second write and is `Ok`; writing a
+    /// *different* one is `ReceiptDiffers`, naming the first field that
+    /// differs and printing no value. A receipt is never rewritten and never
+    /// cleared, and damage is refused rather than overwritten.
+    pub fn write_receipt(
+        &self,
+        task: &str,
+        attempt: &str,
+        value: &Receipt,
+    ) -> Result<(), JournalError> {
+        receipt_value(&value.host)?;
+        receipt_value(&value.machine)?;
+        receipt_value(&value.session)?;
+        let path = self.receipt_path(task, attempt)?;
+        if let Some(existing) = read_receipt(&path)? {
+            return match differing_field(&existing, value) {
+                Some(field) => Err(JournalError::ReceiptDiffers(field)),
+                None => Ok(()),
+            };
+        }
+        if !create_record(&path, &self.root, &receipt_body(value))? {
+            // Somebody wrote one between the read and the create.
+            return match read_receipt(&path)?
+                .as_ref()
+                .and_then(|e| differing_field(e, value))
+            {
+                Some(field) => Err(JournalError::ReceiptDiffers(field)),
+                None => Ok(()),
+            };
+        }
+        self.revalidate()?;
+        Ok(())
+    }
+
+    /// This attempt's create receipt, or `None` if there is none.
+    ///
+    /// `None` is its own answer and the entry reads it as "not owned". A
+    /// receipt that cannot be read is `Corrupt`, never `None`.
+    pub fn receipt(&self, task: &str, attempt: &str) -> Result<Option<Receipt>, JournalError> {
+        read_receipt(&self.receipt_path(task, attempt)?)
+    }
+
+    /// Take this gate exactly as [`reserve`](Self::reserve) does, and promise
+    /// that a departure will be recorded before the action is performed
+    /// (store9, from `in/Host15.md`).
+    ///
+    /// The promise is a record of its own, written *before* the reservation,
+    /// so a reservation never exists without it: the absence of a departure is
+    /// then a fact about this gate and not a fact about which code wrote it. A
+    /// promise left on its own by a crash before the reservation says nothing
+    /// happened, which is true — nothing had been performed yet — so it is not
+    /// damage and does not block a later fresh start.
+    ///
+    /// A caller using this owes [`mark_dispatched`](Self::mark_dispatched)
+    /// immediately before the IO, after every refusal check. See
+    /// [`Dispatch`] for exactly what the answer is worth if it does not.
+    pub fn reserve_write_ahead(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+    ) -> Result<(), JournalError> {
+        let r = self.paths(task, attempt, gate)?;
+        self.reserve_write_ahead_in(&r, None)
+    }
+
+    /// The same for one slot of this gate, with the optional binding digest
+    /// `reserve_slot` takes (store12 fix d): this is the shape the entry line
+    /// asked for in `in/host16-store-request.md` — one delivery per slot, with
+    /// the promise and the binding written before the row is taken.
+    pub fn reserve_write_ahead_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+        value: Option<&[u8; BINDING_BYTES]>,
+    ) -> Result<(), JournalError> {
+        let r = self.paths_at(task, attempt, gate, Some(slot))?;
+        self.reserve_write_ahead_in(&r, value)
+    }
+
+    fn reserve_write_ahead_in(
+        &self,
+        r: &Records,
+        value: Option<&[u8; BINDING_BYTES]>,
+    ) -> Result<(), JournalError> {
+        self.refuse_unless_startable(&inspect(r)?)?;
+        // Idempotent: a promise left by an earlier crash is the same promise.
+        create_record(&r.promised, &self.root, PROMISED_BODY)?;
+        self.reserve_bound_in(r, value)
+    }
+
+    /// Record, durably and before the fact, that this gate's action is leaving
+    /// now (store9).
+    ///
+    /// Called after every refusal check and immediately before the IO. On `Ok`
+    /// the caller may perform the action; from that moment a reader that was
+    /// not there answers `Sent`, which is "possibly performed, settle it by
+    /// evidence" — and never "performed".
+    ///
+    /// store12 fix (a): this refuses a row that carries no write-ahead promise
+    /// with [`JournalError::PromiseMissing`]. A departure mark without the
+    /// promise is unreadable — nothing distinguishes "no departure" from "a
+    /// caller that never marks departures" — so it is not written at all.
+    pub fn mark_dispatched(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+    ) -> Result<(), JournalError> {
+        let r = self.paths(task, attempt, gate)?;
+        self.mark_dispatched_in(&r)
+    }
+
+    /// The same for one slot of this gate (store12 fix d).
+    pub fn mark_dispatched_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+    ) -> Result<(), JournalError> {
+        let r = self.paths_at(task, attempt, gate, Some(slot))?;
+        self.mark_dispatched_in(&r)
+    }
+
+    fn mark_dispatched_in(&self, r: &Records) -> Result<(), JournalError> {
+        let before = inspect(r)?;
+        if let Some(reason) = before.orphaned() {
+            return Err(JournalError::Corrupt(reason));
+        }
+        if !before.reserved {
+            return Err(JournalError::NotStarted);
+        }
+        if before.completed {
+            return Err(JournalError::AlreadyCompleted);
+        }
+        if before.unresolved {
+            return Err(JournalError::AlreadyUnresolved);
+        }
+        if !before.promised {
+            return Err(JournalError::PromiseMissing);
+        }
+        if before.dispatched {
+            return Err(JournalError::AlreadyDispatched);
+        }
+        if !create_record(&r.dispatched, &self.root, DISPATCHED_BODY)? {
+            return Err(JournalError::AlreadyDispatched);
+        }
+        self.revalidate()?;
+        Ok(())
+    }
+
+    /// Whether this gate's action can have left at all (store9).
+    ///
+    /// Read-only, like [`status`](Self::status), and answered from the same
+    /// records: it writes nothing and clears nothing. Damage is damage here
+    /// too — an unreadable record is never dressed up as "nothing was sent".
+    /// What each answer is worth is on [`Dispatch`] itself.
+    pub fn dispatch(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+    ) -> Result<Dispatch, JournalError> {
+        self.dispatch_in(&self.paths(task, attempt, gate)?)
+    }
+
+    /// The same for one slot of this gate (store12 fix d), so a fresh process
+    /// can tell not-sent from sent for one delivery without reading a screen.
+    pub fn dispatch_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+    ) -> Result<Dispatch, JournalError> {
+        self.dispatch_in(&self.paths_at(task, attempt, gate, Some(slot))?)
+    }
+
+    fn dispatch_in(&self, r: &Records) -> Result<Dispatch, JournalError> {
+        let t = inspect(r)?;
+        if let Some(reason) = t.orphaned() {
+            return Err(JournalError::Corrupt(reason));
+        }
+        if t.dispatched {
+            return Ok(Dispatch::Sent);
+        }
+        if !t.reserved {
+            // Nothing was ever taken, so nothing was ever performed under it.
+            // This is the one `NotSent` that needs no promise: it is a
+            // statement about an absent row, not about a caller's discipline.
+            return Ok(Dispatch::NotSent);
+        }
+        // store12 fix (c). A taken row without the promise is `Unknown`,
+        // never `NotSent` — and that covers every row reserved through
+        // `reserve`, `reserve_slot` or `reserve_bound`, which make no promise.
+        if t.promised {
+            Ok(Dispatch::NotSent)
+        } else {
+            Ok(Dispatch::Unknown)
+        }
+    }
+
+    /// Take one slot of this gate — one delivery of its own (store33).
+    pub fn reserve_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+        value: Option<&[u8; BINDING_BYTES]>,
+    ) -> Result<(), JournalError> {
+        let r = self.paths_at(task, attempt, gate, Some(slot))?;
+        self.reserve_bound_in(&r, value)
+    }
+
+    /// Confirm one slot. Settling one delivery settles no other.
+    pub fn complete_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+    ) -> Result<(), JournalError> {
+        let r = self.paths_at(task, attempt, gate, Some(slot))?;
+        self.complete_in(&r)
+    }
+
+    /// Adjudicate one slot undeterminable.
+    pub fn record_unresolved_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+    ) -> Result<(), JournalError> {
+        let r = self.paths_at(task, attempt, gate, Some(slot))?;
+        self.record_unresolved_in(&r)
+    }
+
+    /// How far one slot has got.
+    pub fn status_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+    ) -> Result<Stage, JournalError> {
+        let r = self.paths_at(task, attempt, gate, Some(slot))?;
+        self.stage_of(&r)
+    }
+
+    /// The binding of one slot.
+    pub fn binding_slot(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+        slot: &str,
+        value: &[u8; BINDING_BYTES],
+    ) -> Result<Binding, JournalError> {
+        let r = self.paths_at(task, attempt, gate, Some(slot))?;
+        self.binding_in(&r, value)
+    }
+
+    /// Every slot of this gate that is still `Pending`, in slot order.
+    ///
+    /// This is what makes "refuse a blind re-send until the screen is read"
+    /// readable by a process that was not there: it is answered from the
+    /// directory, never from memory. Damage in any slot of this gate stops the
+    /// whole answer — a list that silently omits an unreadable row would be
+    /// read as "nothing is open".
+    pub fn unsettled_slots(
+        &self,
+        task: &str,
+        attempt: &str,
+        gate: &str,
+    ) -> Result<Vec<String>, JournalError> {
+        identifier(task)?;
+        identifier(attempt)?;
+        kind(gate)?;
+        self.revalidate()?;
+        let prefix = format!("{task}{SEPARATOR}{attempt}{SEPARATOR}{gate}{SEPARATOR}");
+        let mut slots: Vec<String> = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let name = entry?.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(rest) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            // One row has several records; the reservation names it once.
+            let Some(slot) = rest.strip_suffix(".reserved") else {
+                continue;
+            };
+            if identifier(slot).is_err() {
+                return Err(JournalError::Corrupt("slot is not a usable key component"));
+            }
+            slots.push(slot.to_string());
+        }
+        slots.sort();
+        let mut open = Vec::new();
+        for slot in slots {
+            let r = self.paths_at(task, attempt, gate, Some(&slot))?;
+            if self.stage_of(&r)? == Stage::Pending {
+                open.push(slot);
+            }
+        }
+        Ok(open)
+    }
+
+    /// `status` once the key has been validated and resolved.
+    fn stage_of(&self, r: &Records) -> Result<Stage, JournalError> {
+        let t = inspect(r)?;
         // A record with nothing that started it is impossible by this
         // journal's own writing order, so it is damage — a removed or
         // never-copied reservation, or a foreign file — and must not be

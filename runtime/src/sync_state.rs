@@ -71,7 +71,18 @@ pub struct Document {
     pub seq: Seq,
     pub digest: String,
     /// Devices this document would record as admitted.
-    pub admits: Vec<String>,
+    /// Devices the document admits. Wave18 / G8c: this was a plain `Vec`, so a
+    /// caller whose own devices key could not be read sent an empty list and
+    /// the document was weighed as admitting nobody. It is three-valued now,
+    /// and an unobserved one is declined rather than read as "admits nothing".
+    pub admits: Observed<Vec<String>>,
+    /// The journal's own change identity for this document at this sequence —
+    /// the 32 hex characters its `changeId` carries (`journal.mjs:78`). J6QA
+    /// F5: the comparison at a sequence used to be against a digest the
+    /// adapter could obtain only at the head, so a document below the head was
+    /// never judged. This identity exists for every sequence the journal
+    /// holds, so it can be compared wherever the sequence is held.
+    pub identity: String,
 }
 
 /// Everything the kernel may know about one journal, as the adapter read it.
@@ -110,8 +121,8 @@ pub struct Facts {
     /// cannot restore a document for a sequence below its head, so this is
     /// often `NotObserved` — and then the question cannot be answered at all,
     /// which is the honest outcome, not a receipt.
-    pub committed_digest: Observed<String>,
-    /// Devices the journal durably holds as discarded.
+    pub committed_identity: Observed<String>,
+    /// The identity the journal holds at the offered document's own sequence.
     pub discarded: Observed<Vec<String>>,
 }
 
@@ -198,18 +209,19 @@ pub fn decide(facts: &Facts, doc: &Document) -> Decision {
     // document there is a stale writer, and the stored receipt belongs to
     // somebody else's write.
     if let Observed::Present(token) = &facts.by_seq {
-        return match &facts.committed_digest {
-            Observed::Present(held) if *held == doc.digest => Decision::AlreadyCommitted {
+        return match &facts.committed_identity {
+            Observed::Present(held) if *held == doc.identity => Decision::AlreadyCommitted {
                 token: token.clone(),
                 seq: doc.seq,
             },
             Observed::Present(_) => Decision::RefuseDifferentDocumentAtSequence { seq: doc.seq },
-            // The journal holds the sequence but could not say *what* it holds
-            // there (it cannot restore a document below its head). Answering
-            // already-committed would hand over a receipt on an assumption, and
-            // answering stale would deny a resend that may well be honest.
+            // The journal holds the sequence and still could not say what it
+            // holds there. That is now unusual — the identity is in the
+            // `changeId` of every sequence it holds — so it stays undecided
+            // rather than guessing: a receipt would be handed over on an
+            // assumption, and a refusal would deny an honest resend.
             Observed::Absent | Observed::NotObserved => Decision::CannotDecide {
-                missing: "the digest committed at that sequence",
+                missing: "the identity committed at that sequence",
             },
         };
     }
@@ -267,14 +279,22 @@ pub fn decide(facts: &Facts, doc: &Document) -> Decision {
 
     // A restart is not a review: a document that would re-admit a device the
     // journal holds as discarded is refused, by name.
+    let admits = match &doc.admits {
+        Observed::Present(admits) => admits,
+        Observed::Absent | Observed::NotObserved => {
+            return Decision::CannotDecide {
+                missing: "the devices the document admits",
+            }
+        }
+    };
     match &facts.discarded {
-        Observed::NotObserved if !doc.admits.is_empty() => {
+        Observed::NotObserved if !admits.is_empty() => {
             return Decision::CannotDecide {
                 missing: "the discarded device state",
             }
         }
         Observed::Present(discarded) => {
-            if let Some(device) = doc.admits.iter().find(|d| discarded.contains(d)) {
+            if let Some(device) = admits.iter().find(|d| discarded.contains(d)) {
                 return Decision::RefuseDiscardedStateReversed {
                     device: device.clone(),
                 };
@@ -372,7 +392,7 @@ fn read_observed<T>(
 
 fn read_document(value: &Value) -> Result<Document, &'static str> {
     let map = value.as_object().ok_or("sync/document-malformed")?;
-    if !keys_exactly(map, &["admits", "digest", "seq"]) {
+    if !keys_exactly(map, &["admits", "digest", "identity", "seq"]) {
         return Err("sync/document-malformed");
     }
     let digest = map["digest"]
@@ -383,18 +403,27 @@ fn read_document(value: &Value) -> Result<Document, &'static str> {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
         .ok_or("sync/document-malformed")?;
-    let mut admits = Vec::new();
-    for device in map["admits"].as_array().ok_or("sync/document-malformed")? {
-        admits.push(
-            device
-                .as_str()
-                .ok_or("sync/document-malformed")?
-                .to_string(),
-        );
-    }
+    // Exactly the 32 lowercase hex the journal's own `changeId` carries.
+    let identity = map["identity"]
+        .as_str()
+        .filter(|d| {
+            d.len() == 32
+                && d.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .ok_or("sync/document-malformed")?;
+    let admits = read_observed(&map["admits"], "admits", |value| {
+        let mut out = Vec::new();
+        for device in value.as_array()? {
+            out.push(device.as_str()?.to_string());
+        }
+        Some(out)
+    })
+    .map_err(|_| "sync/document-malformed")?;
     Ok(Document {
         seq: Seq(map["seq"].as_u64().ok_or("sync/document-malformed")?),
         digest: digest.to_string(),
+        identity: identity.to_string(),
         admits,
     })
 }
@@ -405,7 +434,7 @@ fn read_facts(value: &Value) -> Result<Facts, &'static str> {
         map,
         &[
             "bySeq",
-            "committedDigest",
+            "committedIdentity",
             "discarded",
             "expectedHead",
             "head",
@@ -425,8 +454,10 @@ fn read_facts(value: &Value) -> Result<Facts, &'static str> {
         by_seq: read_observed(&map["bySeq"], "bySeq", |v| {
             v.as_str().map(|s| Token(s.to_string()))
         })?,
-        committed_digest: read_observed(&map["committedDigest"], "committedDigest", |v| {
-            v.as_str().map(str::to_string)
+        committed_identity: read_observed(&map["committedIdentity"], "committedIdentity", |v| {
+            v.as_str()
+                .filter(|d| d.len() == 32 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_string)
         })?,
         discarded: read_observed(&map["discarded"], "discarded", |v| {
             v.as_array().map(|rows| {

@@ -7,26 +7,41 @@
 
 pub mod backup;
 pub mod candidate_verdict;
+pub mod candidate_verdict_op;
 pub mod cli_route;
 pub mod consent_plan;
+pub mod consent_plan_op;
 pub mod context;
 pub mod diagnostics;
 pub mod downgrade_plan;
 pub mod events;
 pub mod gates;
 pub mod init_diagnosis;
+pub mod init_diagnosis_op;
 pub mod install_steps;
+pub mod install_steps_op;
 pub mod isolation;
+pub mod isolation_op;
 pub mod ownership;
+pub mod ownership_op;
 pub mod precheck;
 pub mod project_plan;
+pub mod project_plan_op;
 pub mod reconcile;
+pub mod reconcile_op;
 pub mod records;
+pub mod resume_plan;
 pub mod roots;
+pub mod roots_op;
+pub mod session_deliver_op;
 pub mod session_link;
+pub mod session_plan_op;
+pub mod session_wind_down_op;
 pub mod setup_flow;
+pub mod setup_flow_op;
 pub mod snapshot;
 pub mod status_checks;
+pub mod status_checks_op;
 pub mod sync_state;
 pub mod tasks;
 pub mod transport;
@@ -79,6 +94,44 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "provider-result" => provider::dispatch(payload),
         "session-check" => session_check::dispatch(payload),
         "downgrade-decide" => downgrade_plan::dispatch(payload),
+        // Wave29 boundary ops. Each names its unit's kernel and nothing else:
+        // the arm is a rendering, with no translation and no decision of its
+        // own, exactly as each `<unit>-lib.patch` writes it. Like the two
+        // above, none of these authorizes, starts, contacts or stops anything,
+        // and an answer never means the action it describes happened.
+        "candidate-verdict" => candidate_verdict_op::dispatch(op, payload),
+        "consent-plan" => consent_plan_op::dispatch(op, payload),
+        "init-diagnosis" => init_diagnosis_op::dispatch(op, payload),
+        "install-steps" => install_steps_op::dispatch(op, payload),
+        "isolation" => isolation_op::dispatch(op, payload),
+        "project-plan" => project_plan_op::dispatch(op, payload),
+        "setup-flow" => setup_flow_op::dispatch(op, payload),
+        "status-checks" => status_checks_op::dispatch(op, payload),
+        // The three decision ops of this join, each exactly as its own
+        // `<unit>-lib.patch` writes it. **An engine arm is not a CLI verb**:
+        // `root-resolve` is on the generic route because roots_op's review is
+        // ACCEPT, while `schedule-decide` and `resume-decide` are reachable
+        // only from here and are refused by the route until their fixed
+        // versions are staged (Addendum 2 (b)). Both sets are pinned by one
+        // test in `tests/op_surface.rs`.
+        "root-resolve" => roots_op::dispatch(op, payload),
+        "schedule-decide" => ownership_op::dispatch(op, payload),
+        "resume-decide" => reconcile_op::dispatch(op, payload),
+        // **The first op that reaches `host`** (`out/SessionOps.md`). It
+        // starts nothing: see the module note on why its backend attempting
+        // nothing is an honest unknown rather than a simulation. Off the
+        // generic route by amendment 12 — no session op is on it.
+        "session-plan" => session_plan_op::dispatch(payload),
+        // The second session slice: detach, release, stop, confirm_stop
+        // (`../in/SessionOps-decision.md` addendum 2). Off the generic route
+        // by amendment 12, like every session op.
+        "session-wind-down" => session_wind_down_op::dispatch(payload),
+        // The third session slice: deliver and observe
+        // (`out/SessionOps3.md`). Off the generic route by amendment 12, like
+        // every session op. `session-observe` is a **read**: it writes no row
+        // of its own and may be asked twice.
+        "session-deliver" => session_deliver_op::dispatch(payload),
+        "session-observe" => session_deliver_op::observe(payload),
         _ => Err("unknown_op"),
     }
 }
@@ -404,6 +457,12 @@ fn read_link_observation(raw: &Value) -> Result<session_link::Observation, &'sta
         "link_closed" => Ok(O::LinkClosed { target }),
         "activity_seen" => Ok(O::ActivitySeen { target }),
         "viewer_closed" => Ok(O::ViewerClosed { target }),
+        // **c6g**: this attempt asked the service to stop the session, stated
+        // on the request rather than the answer. Readable here because without
+        // it a caller can state only `stop_confirmed`, and the kernel would
+        // then be asked to settle a stop nobody asked for — which it now
+        // refuses as `stop_not_requested`.
+        "stop_requested" => Ok(O::StopRequested { target }),
         "stop_confirmed" => Ok(O::StopConfirmed { target }),
         "result_seen" => Ok(O::ResultSeen {
             target,
@@ -445,7 +504,36 @@ fn read_link_intent(raw: &Value) -> Result<session_link::Intent, &'static str> {
         "reconnect" => Ok(Intent::Reconnect { target }),
         "cancel" => Ok(Intent::Cancel { target }),
         "close" => Ok(Intent::Close { target }),
+        // **All five kernel intents are readable here** (JoinLib17). This op
+        // reserves nothing and performs no IO: it asks the kernel what an
+        // intent *would* plan and renders the answer. Reading a plan for typing
+        // is therefore safe, and withholding it only hid `send_input` — the one
+        // plan whose `Settlement` could not be read at all before this.
+        //
+        // **The typing gate is not here and is not weakened by this.** It is
+        // enforced where an action is *named*: `SessionHost::deliver` and
+        // `::submit` ask the kernel under their own `Typing` part (Host16 (c)),
+        // and the wind-down op gates its verbs before naming one. A plan is
+        // what a caller may ask for, never a permission it can replay.
+        "type" => Ok(Intent::Type {
+            target,
+            part: read_typing_part(obj)?,
+        }),
+        "confirm_stop" => Ok(Intent::ConfirmStop { target }),
         _ => Err("intent_kind_unknown"),
+    }
+}
+
+/// Which half of typing. Required and never defaulted: the kernel names the
+/// two parts separately because they are two different acts, so guessing one
+/// would answer a question the caller did not ask.
+fn read_typing_part(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<session_link::Typing, &'static str> {
+    match link_str(obj, "part", "intent_part_must_be_string")? {
+        "deliver" => Ok(session_link::Typing::Deliver),
+        "submit" => Ok(session_link::Typing::Submit),
+        _ => Err("intent_part_unknown"),
     }
 }
 
@@ -491,6 +579,11 @@ fn render_link_refusal(refusal: session_link::Refusal) -> Value {
         R::NotLinked => "not_linked",
         R::LinkDetached => "link_detached",
         R::CancelHeld => "cancel_held",
+        // c6e2's two. Still a transcription: each name is the kernel's.
+        R::LinkReleasedForTyping => "link_released_for_typing",
+        R::StopNotConfirmed => "stop_not_confirmed",
+        // c6g. See `host.rs::link_refusal_code` for the distinction.
+        R::StopNotRequested => "stop_not_requested",
     };
     json!({ "reason": name })
 }
@@ -501,10 +594,32 @@ fn render_link_plan(planned: &session_link::Planned) -> Value {
 
     let (action, target) = match planned {
         P::ReattachExisting { target } => ("reattach_existing", target),
-        P::RequestStop { target } => ("request_stop", target),
+        // c6e2: the stop now carries its own condition. It is rendered as a
+        // separate field below rather than folded into the action name, so a
+        // caller reads "which action" and "under what condition" apart.
+        P::RequestStop { target, .. } => ("request_stop", target),
         P::ReleaseOwnLink { target } => ("release_own_link", target),
+        P::SendInput { target, .. } => ("send_input", target),
+        P::StopSettled { target } => ("stop_settled", target),
     };
-    json!({ "action": action, "target": render_link_target(target) })
+    // **Whether anything is coming back** (Wave24Review / JoinLib16 (a)). The
+    // kernel already answers this and nothing asked it: `ReleaseOwnLink` and
+    // `StopSettled` are `NothingToSend`, so a caller that waits for a service
+    // answer on every plan but `stop_settled` waits forever. Taken from
+    // `Planned::settlement()` — the kernel's own judgement, matched exhaustively
+    // there with no wildcard, so a sixth variant cannot default to "awaits".
+    let mut out = json!({
+        "action": action,
+        "target": render_link_target(target),
+        "settlement": planned.settlement().name(),
+    });
+    if let P::RequestStop { condition, .. } = planned {
+        out["condition"] = json!(condition.name());
+    }
+    if let P::SendInput { part, .. } = planned {
+        out["part"] = json!(part.name());
+    }
+    out
 }
 
 fn render_link_view(view: &session_link::LinkView) -> Value {
@@ -539,9 +654,11 @@ fn render_link_view(view: &session_link::LinkView) -> Value {
             N::OpenLink => "open_link",
             N::Reconnect => "reconnect",
             N::ReadScreen => "read_screen",
+            N::SendInput => "send_input",
             N::Cancel => "cancel",
             N::CloseLink => "close_link",
             N::ReleaseOwnedLink => "release_owned_link",
+            N::ConfirmStop => "confirm_stop",
         })
         .collect();
     let quarantined: Vec<Value> = view

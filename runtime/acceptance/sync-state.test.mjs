@@ -74,23 +74,23 @@ const sameCensus = (before, after, label) => {
 };
 
 /** An isolated metadata journal holding one committed document. */
-function seeded(seq = 1, over = {}) {
+async function seeded(seq = 1, over = {}) {
   const dir = scratch();
   const journal = openJournal(dir, undefined, 'create');
   journal.read();
-  const token = journal.commit(document(seq, over));
+  const token = await journal.commit(document(seq, over));
   return { dir, token };
 }
 
 // ----------------------------------------------------------- G08-CH
 
 test('G08-CH-01 layout 1: the journal and the adapter restore the same document',
-  () => {
+  async () => {
     const doc = document(1, { devices: { 'd:alpha': device('alpha') } });
     const dir = scratch();
     const made = openJournal(dir, undefined, 'create');
     made.read();
-    made.commit(doc);
+    await made.commit(doc);
 
     const throughModule = openJournal(dir, undefined, 'existing').read();
     const throughAdapter = readState({ directory: dir }).doc;
@@ -101,7 +101,7 @@ test('G08-CH-01 layout 1: the journal and the adapter restore the same document'
 
 test('G08-CH-02 an issued receipt has the same fields through both paths',
   async () => {
-    const { dir, token } = seeded(1);
+    const { dir, token } = await seeded(1);
     const fromModule = openJournal(dir, undefined, 'existing').receipt(token);
     assert.ok(fromModule, 'the journal did not resolve its own token');
     // Field by field, as `receiptFromSlot` rebuilds it.
@@ -119,12 +119,13 @@ test('G08-CH-02 an issued receipt has the same fields through both paths',
       'the adapter named a different slot than the journal');
   });
 
-test('G08-CH-03 a sequence is not a slot number', () => {
+test('G08-CH-03 a sequence is not a slot number', async () => {
     const dir = scratch();
     const journal = openJournal(dir, undefined, 'create');
     journal.read();
     // Three commits: sequences 10, 11, 12 land in slots 1, 2, 3.
-    const tokens = [10, 11, 12].map((seq) => journal.commit(document(seq)));
+    const tokens = [];
+    for (const seq of [10, 11, 12]) tokens.push(await journal.commit(document(seq)));
     const reopened = openJournal(dir, undefined, 'existing');
     reopened.read();
     assert.equal(reopened.seq(), 12, 'the last committed sequence');
@@ -142,7 +143,7 @@ test('G08-CH-03 a sequence is not a slot number', () => {
 
 test('G08-N a greater sequence at a matching head is cleared to commit, and the token resolves',
   async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     // The head this caller read, passed on explicitly: `expectedHead` is no
     // longer defaulted to the head observed inside the call, so every caller
     // now says which head it is deciding against.
@@ -156,7 +157,7 @@ test('G08-N a greater sequence at a matching head is cleared to commit, and the 
     assert.equal(plan.base, plan.journal.head(), 'the base is the head the journal reports');
 
     // Only now is anything written, and only through the journal's own commit.
-    const token = plan.journal.commit(document(2));
+    const token = await plan.journal.commit(document(2));
     const reopened = openJournal(dir, undefined, 'existing');
     reopened.read();
     assert.equal(reopened.tokenForSeq(2), token, 'the same persisted receipt after a reopen');
@@ -166,7 +167,7 @@ test('G08-N a greater sequence at a matching head is cleared to commit, and the 
 
 test('G08-B a syntactically valid token the journal never issued is no receipt',
   async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     const before = census(dir);
     // Well-formed by `TOKEN`, and never issued.
     const answer = await resolveAck({
@@ -180,7 +181,7 @@ test('G08-B a syntactically valid token the journal never issued is no receipt',
 
 test('G08-X a head moved by another writer is refused and no commit is cleared',
   async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     // The caller reads and remembers the head it saw.
     const mine = readState({ directory: dir });
     const remembered = mine.head;
@@ -188,7 +189,7 @@ test('G08-X a head moved by another writer is refused and no commit is cleared',
     // Another writer commits. The caller's remembered head is now behind.
     const other = openJournal(dir, undefined, 'existing');
     other.read();
-    other.commit(document(2));
+    await other.commit(document(2));
 
     const plan = await planCommit({
       directory: dir, artifact: ARTIFACT, document: document(3), expectedHead: remembered,
@@ -199,11 +200,11 @@ test('G08-X a head moved by another writer is refused and no commit is cleared',
     // being preserved rather than replaced.
     const behind = openJournal(dir, undefined, 'existing');
     behind.read();
-    assert.throws(() => behind.commit(document(2)), /stale or duplicate|head moved/);
+    await assert.rejects(() => behind.commit(document(2)), /stale or duplicate|head moved/);
   });
 
 test('G08-X an unsupported layout is refused rather than committed', async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     const { head: remembered } = readState({ directory: dir });
     const plan = await planCommit({
       directory: dir, artifact: ARTIFACT, document: document(2), openMode: 'existing',
@@ -218,10 +219,10 @@ test('G08-X an unsupported layout is refused rather than committed', async () =>
 
 test('G08-R after a lost response the same document is never committed twice',
   async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     const journal = openJournal(dir, undefined, 'existing');
     journal.read();
-    const token = journal.commit(document(2));   // landed; the ack was lost
+    const token = await journal.commit(document(2));   // landed; the ack was lost
     const before = census(dir);
 
     // The caller restarts and resends the very same document.
@@ -242,7 +243,7 @@ test('G08-R after a lost response the same document is never committed twice',
 test('G08-R a restart never turns a discarded device into an approved one',
   async () => {
     // The journal durably holds `beta` as revoked.
-    const { dir } = seeded(1, {
+    const { dir } = await seeded(1, {
       devices: { 'd:beta': device('beta', { status: 'revoked' }) },
     });
     const before = census(dir);
@@ -272,7 +273,7 @@ test('G08-R a restart never turns a discarded device into an approved one',
 
 test('G08-R a fact the caller did not look up is answered cannot-decide, never guessed',
   async () => {
-    const { dir } = seeded(5);
+    const { dir } = await seeded(5);
     for (const [skip, missing] of [
       ['lastSeq', 'the last committed sequence'],
       ['head', 'the current head'],
@@ -343,7 +344,7 @@ test('G08-CH-04 layout 2: the compact denial restores the same meaning through b
     const dir = scratch();
     const made = openJournal(dir, undefined, 'create');
     made.read();
-    const token = made.commit(doc);
+    const token = await made.commit(doc);
     assert.equal(made.store.snapshot().records[0].body.layout, 2,
       'this document did not reach the compact layout');
 
@@ -400,10 +401,10 @@ test('G08-CH-04 layout 2: the compact denial restores the same meaning through b
  */
 test('G8b-F1 a different document at a held sequence is refused and never handed the receipt',
   async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     const journal = openJournal(dir, undefined, 'existing');
     journal.read();
-    const committedToken = journal.commit(document(2, { held: ['alpha'] }));
+    const committedToken = await journal.commit(document(2, { held: ['alpha'] }));
     const before = census(dir);
 
     // A different document at the very same sequence.
@@ -426,10 +427,10 @@ test('G8b-F1 a different document at a held sequence is refused and never handed
 /** And the honest resend — the same document — still works. */
 test('G8b-F1 the same document at a held sequence is still an already-committed resend',
   async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     const journal = openJournal(dir, undefined, 'existing');
     journal.read();
-    const token = journal.commit(document(2, { held: ['alpha'] }));
+    const token = await journal.commit(document(2, { held: ['alpha'] }));
 
     const plan = await planCommit({
       directory: dir,
@@ -452,10 +453,10 @@ test('G8b-F1 the same document at a held sequence is still an already-committed 
  */
 test('G8b a caller that remembers no head is told so, never handed the head just read',
   async () => {
-    const { dir } = seeded(1);
+    const { dir } = await seeded(1);
     const journal = openJournal(dir, undefined, 'existing');
     journal.read();
-    journal.commit(document(2));
+    await journal.commit(document(2));
 
     const plan = await planCommit({
       directory: dir, artifact: ARTIFACT, document: document(3),
@@ -475,10 +476,10 @@ test('G8b a caller that remembers no head is told so, never handed the head just
  * a supported one.
  */
 test('G8b a record carrying no layout number is not-observed, not layout 1', async () => {
-  const { dir } = seeded(1);
+  const { dir } = await seeded(1);
   const journal = openJournal(dir, undefined, 'existing');
   journal.read();
-  journal.commit(document(2));
+  await journal.commit(document(2));
 
   // Strip the layout number from the reserved record the journal restored, the
   // way a record written by something else might arrive.
@@ -504,10 +505,10 @@ test('G8b a record carrying no layout number is not-observed, not layout 1', asy
  * that resolve a receipt: each reads the journal before asking.
  */
 test('G8b every adapter path that resolves a receipt reads the journal first', async () => {
-  const { dir } = seeded(1);
+  const { dir } = await seeded(1);
   const journal = openJournal(dir, undefined, 'existing');
   journal.read();
-  const token = journal.commit(document(2));
+  const token = await journal.commit(document(2));
 
   // A brand-new handle each time: nothing is carried over from the write.
   const answer = await resolveAck({ directory: dir, artifact: ARTIFACT, token });
@@ -520,3 +521,216 @@ test('G8b every adapter path that resolves a receipt reads the journal first', a
   assert.equal(plan.decision, 'already-committed');
   assert.equal(plan.token, token, 'and both paths name the same receipt');
 });
+
+// ───────── G8c (Wave18): the two remaining `{}` fallbacks ─────────
+
+test('G8c a journal whose devices key is not an object does not admit a discarded device',
+  async () => {
+    // Wave18. `discardedOf` read `plain(doc?.devices) ? doc.devices : {}`
+    // (`sync-state.mjs:279`), so a held document whose `devices` is a string —
+    // or missing — produced an empty list reported as *observed*: the kernel
+    // was told "nothing is discarded" by a module that had not read anything.
+    // The device the journal actually holds as revoked was then re-admitted.
+    //
+    // The condition is seeded on disk, through the journal's own store, so no
+    // seam is added to the adapter for the sake of the test.
+    const { dir } = await seeded(1, {
+      devices: { 'd:beta': device('beta', { status: 'revoked' }) },
+    });
+    const journal = openJournal(dir, undefined, 'existing');
+    const held = journal.read();
+    const row = journal.store.snapshot().records[0];
+    journal.store.apply({
+      changeId: 'g8c-unreadable-devices',
+      source: row.source,
+      kind: row.kind,
+      id: row.id,
+      base: row.revision,
+      body: { ...row.body, doc: { ...held, devices: 'none' } },
+    });
+    const before = census(dir);
+
+    const reviving = document(2, {
+      devices: { 'd:beta': device('beta', { status: 'approved' }) },
+    });
+    const { head: remembered } = readState({ directory: dir });
+    const plan = await planCommit({
+      directory: dir, artifact: ARTIFACT, document: reviving, expectedHead: remembered,
+    });
+
+    assert.notEqual(plan.decision, 'commit',
+      'a device the journal holds as discarded was admitted over an unread fact');
+    assert.equal(plan.decision, 'cannot-decide');
+    assert.equal(plan.detail.missing, 'the discarded device state');
+    sameCensus(before, census(dir), 'and nothing was written');
+  });
+
+test('G8c a document whose own devices key is unreadable is not read as admitting nobody',
+  async () => {
+    // The other half of the same fallback (`sync-state.mjs:270`). A proposal
+    // whose devices key is not a plain object used to be weighed as a document
+    // that admits nobody — which passes every discard check there is, because
+    // the list it is compared against is empty.
+    const { dir } = await seeded(1, {
+      devices: { 'd:beta': device('beta', { status: 'revoked' }) },
+    });
+    const before = census(dir);
+    const { head: remembered } = readState({ directory: dir });
+
+    const plan = await planCommit({
+      directory: dir,
+      artifact: ARTIFACT,
+      document: { ...document(2), devices: 'none' },
+      expectedHead: remembered,
+    });
+
+    assert.notEqual(plan.decision, 'commit');
+    assert.equal(plan.decision, 'cannot-decide');
+    assert.equal(plan.detail.missing, 'the devices the document admits');
+    sameCensus(before, census(dir), 'and nothing was written');
+  });
+
+// ───────── g8d (J6QA F5): a document below the head is judged, not deferred ──
+
+/** Commit `count` documents through the real journal, one per sequence. */
+async function journalOf(count) {
+  const dir = scratch();
+  const journal = openJournal(dir, undefined, 'create');
+  journal.read();
+  for (let seq = 1; seq <= count; seq += 1) {
+    await journal.commit(document(seq, { edits: [{ id: `e${seq}` }] }));
+  }
+  return { dir, journal };
+}
+
+test('g8d a stale sequence holding a different document is refused, not deferred',
+  async () => {
+    // J6QA F5. `committedDigest` crossed only when `doc.seq === document.seq`
+    // — that is, only at the head — so a document offered at a sequence *below*
+    // the head could never be judged: the kernel was told the journal holds
+    // that sequence but not what it holds there, and answered `cannot-decide`
+    // where the tester's `j4s2` requires a refusal.
+    const { dir } = await journalOf(3);
+    const before = census(dir);
+    const { head: remembered } = readState({ directory: dir });
+
+    const rival = document(2, { edits: [{ id: 'somebody-elses-work' }] });
+    const plan = await planCommit({
+      directory: dir, artifact: ARTIFACT, document: rival, expectedHead: remembered,
+    });
+
+    assert.notEqual(plan.decision, 'cannot-decide',
+      'a sequence the journal holds was not judged at all');
+    assert.equal(plan.decision, 'refuse-different-document-at-sequence');
+    assert.deepEqual(plan.detail, { seq: 2 });
+    assert.equal(plan.token, undefined, 'and no token is handed over');
+    sameCensus(before, census(dir), 'and nothing was written');
+  });
+
+test('g8d the same document at a sequence below the head is already committed',
+  async () => {
+    const { dir } = await journalOf(3);
+    const { head: remembered } = readState({ directory: dir });
+
+    const resend = document(2, { edits: [{ id: 'e2' }] });
+    const plan = await planCommit({
+      directory: dir, artifact: ARTIFACT, document: resend, expectedHead: remembered,
+    });
+
+    assert.equal(plan.decision, 'already-committed');
+    assert.equal(plan.seq, 2);
+    assert.ok(typeof plan.token === 'string' && plan.token.length > 0,
+      'the token of the write that actually happened');
+  });
+
+
+// ───────── g8e (Wave21 review of g8d) ──────────────────────────────────────
+//
+// Fix 1: the committed identity must come from the journal's OWN record, not
+// from any record whose change id happens to be spelled `j1.<seq>.<32 hex>`.
+// Fix 2: "no such sequence", "the record is unreadable" and "that is not a
+// sequence" are three answers, not one `null`.
+//
+// Staged directly on the reader. Every product path to it (`planCommit`,
+// `journal.commit`) calls the journal's `reserved()` first, which refuses a
+// directory holding any foreign record — so a forged record cannot reach the
+// reader through the entry. The two cases below prove that, and then prove the
+// reader's own rule on the reader itself.
+
+const { __forTests } = await import(path.join(HERE, '..', 'adapter', 'sync-state.mjs'));
+const { JOURNAL_RECORD } = await import(path.join(HERE, '..', '..', 'modules', 'sync', 'journal.mjs'));
+const { __internals: replicaInternals } =
+  await import(path.join(HERE, '..', '..', 'modules', 'sync', 'replica.mjs'));
+const { createHash } = await import('node:crypto');
+
+/** The identity the journal would mint for this document at this sequence. */
+const identityOf = (seq, doc) => createHash('sha256')
+  .update(`journal.meta.v${JOURNAL_RECORD.layout}\n${seq}\n${replicaInternals.canonical(doc)}`)
+  .digest('hex').slice(0, 32);
+
+/** Put one record of somebody else's kind into the journal's own directory. */
+function putForeignRecord(dir, changeId) {
+  const journal = openJournal(dir, undefined, 'existing');
+  return journal.store.apply({
+    changeId, source: 'current', kind: 'task', id: '9', base: 0,
+    body: { title: 'not the journal', state: 'open' },
+  });
+}
+
+/** A reader-shaped journal over a handwritten history. */
+const overHistory = (history) => ({ store: { snapshot: () => ({ history }) } });
+const metaRow = (seq, hex) => ({
+  status: 'applied', source: 'current', kind: 'note', id: '1', changeId: `j1.${seq}.${hex}`,
+});
+
+test('g8e a crafted change id under a foreign record key is not a committed identity',
+  async () => {
+    // The reviewer's Red: `putRecord` with `changeId: 'j1.<seq>.' +
+    // identityOf(seq, doc)` and `kind:'task', id:'9'` was read as this
+    // document's committed identity, so the kernel answered "already
+    // committed" for a document nobody wrote.
+    // The reader is opened while the directory is still the journal's own —
+    // `openJournal` refuses to open a polluted one at all — and the record
+    // arrives underneath it, exactly as a second writer would do it.
+    const { dir, journal: reader } = await journalOf(3);
+    const forged = document(7, { edits: [{ id: 'nobody-wrote-this' }] });
+    putForeignRecord(dir, `j1.7.${identityOf(7, forged)}`);
+
+    assert.deepEqual(__forTests.committedIdentityAt(reader, 7), { kind: 'no-such-seq' },
+      'a record of another key named an identity this journal never committed');
+  });
+
+test('g8e and such a directory is refused at the entry, before any decision',
+  async () => {
+    const { dir } = await journalOf(3);
+    const forged = document(7, { edits: [{ id: 'nobody-wrote-this' }] });
+    putForeignRecord(dir, `j1.7.${identityOf(7, forged)}`);
+
+    await assert.rejects(
+      planCommit({ directory: dir, artifact: ARTIFACT, document: forged }),
+      /not isolated/,
+      'the journal no longer refuses a directory it does not own alone');
+  });
+
+test('g8e the journal\'s own record is still read as the committed identity',
+  async () => {
+    const { journal: reader } = await journalOf(3);
+    const held = __forTests.committedIdentityAt(reader, 2);
+    assert.equal(held.kind, 'identity');
+    assert.equal(held.identity, identityOf(2, document(2, { edits: [{ id: 'e2' }] })));
+  });
+
+test('g8e three causes, three answers: no sequence, unreadable, not a sequence',
+  () => {
+    const at = __forTests.committedIdentityAt;
+    const one = metaRow(2, 'a'.repeat(32));
+    assert.deepEqual(at(overHistory([one]), 9), { kind: 'no-such-seq' },
+      'a sequence the journal does not hold');
+    assert.deepEqual(at(overHistory([one, metaRow(2, 'b'.repeat(32))]), 2),
+      { kind: 'unreadable', rows: 2 },
+      'two rows at one sequence mean the record cannot be read, not that it is gone');
+    for (const seq of [0, -1, 1.5, Number.NaN, '2']) {
+      assert.deepEqual(at(overHistory([one]), seq), { kind: 'invalid-seq' },
+        `seq ${String(seq)} is not a sequence at all`);
+    }
+  });

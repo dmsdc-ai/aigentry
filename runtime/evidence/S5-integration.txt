@@ -1,0 +1,36 @@
+=== run 1: AIGENTRY_ADAPTER_DIR="$ROOT/adapter" node --test --test-timeout=60000 "$ROOT/acceptance/default-abort.test.mjs"  (ROOT=../in/integrated) ===
+✔ default abort escalates past an ignored SIGTERM and reaps the child (639.475292ms)
+ℹ abort-to-return 203ms, exit signal SIGKILL, reaped (ESRCH)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 684.66075
+--- run 1 exit code: 0 ---
+=== run 2: AIGENTRY_ADAPTER_DIR="$ROOT/adapter" node --test --test-timeout=60000 "$ROOT/acceptance/default-abort.test.mjs"  (ROOT=../in/integrated) ===
+✔ default abort escalates past an ignored SIGTERM and reaps the child (616.599458ms)
+ℹ abort-to-return 204ms, exit signal SIGKILL, reaped (ESRCH)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 655.357417
+--- run 2 exit code: 0 ---
+=== run 3: AIGENTRY_ADAPTER_DIR="$ROOT/adapter" node --test --test-timeout=60000 "$ROOT/acceptance/default-abort.test.mjs"  (ROOT=../in/integrated) ===
+✔ default abort escalates past an ignored SIGTERM and reaps the child (557.034792ms)
+ℹ abort-to-return 204ms, exit signal SIGKILL, reaped (ESRCH)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 597.932333
+--- run 3 exit code: 0 ---

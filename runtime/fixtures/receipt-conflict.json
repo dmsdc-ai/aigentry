@@ -1,0 +1,14 @@
+{
+  "changeId": "ch-0005",
+  "source": "current",
+  "kind": "task",
+  "id": "12",
+  "base": 1,
+  "status": "conflict",
+  "revision": null,
+  "head": 2,
+  "slot": 5,
+  "digest": "c82f30be46c18d4699bd8996bc8fa256833e34c582816167a70c668b8cdfdaae",
+  "durable": true,
+  "duplicate": false
+}

@@ -1,0 +1,267 @@
+{
+  "components": [
+    {
+      "name": "aterm",
+      "required": false,
+      "bundled": true,
+      "bin": "aterm",
+      "subs": [],
+      "platforms": [
+        {
+          "os": "darwin",
+          "cpu": "arm64"
+        }
+      ],
+      "hubRoute": true,
+      "platformNotes": null
+    },
+    {
+      "name": "telepty",
+      "required": true,
+      "bundled": true,
+      "bin": "telepty",
+      "subs": [],
+      "platforms": null,
+      "hubRoute": true,
+      "platformNotes": {
+        "win32": "beta"
+      }
+    },
+    {
+      "name": "devkit",
+      "required": true,
+      "bundled": true,
+      "bin": "aigentry-devkit",
+      "subs": [],
+      "platforms": null,
+      "hubRoute": true,
+      "platformNotes": {
+        "win32": "unmeasured"
+      }
+    },
+    {
+      "name": "brain",
+      "required": true,
+      "bundled": true,
+      "bin": "aigentry-brain",
+      "subs": [],
+      "platforms": null,
+      "hubRoute": true,
+      "platformNotes": {
+        "win32": "known-defect"
+      }
+    },
+    {
+      "name": "deliberation",
+      "required": true,
+      "bundled": true,
+      "bin": null,
+      "subs": [
+        "doctor",
+        "install"
+      ],
+      "platforms": null,
+      "hubRoute": true,
+      "platformNotes": {
+        "win32": "unmeasured"
+      }
+    },
+    {
+      "name": "orchestrator",
+      "required": false,
+      "bundled": false,
+      "bin": "aigentry-orchestrator",
+      "subs": [],
+      "platforms": null,
+      "hubRoute": true,
+      "platformNotes": null
+    },
+    {
+      "name": "logger",
+      "required": false,
+      "bundled": false,
+      "bin": "aigentry-logger",
+      "subs": [],
+      "platforms": null,
+      "hubRoute": true,
+      "platformNotes": null
+    }
+  ],
+  "componentCount": 7,
+  "bundledCount": 5,
+  "requiredNames": [
+    "telepty",
+    "devkit",
+    "brain",
+    "deliberation"
+  ],
+  "optionalNames": [
+    "aterm",
+    "orchestrator",
+    "logger"
+  ],
+  "noOwnBin": [
+    "deliberation"
+  ],
+  "EXIT": {
+    "OK": 0,
+    "FAILED": 1,
+    "USAGE": 2,
+    "NOT_INSTALLED": 3,
+    "REFUSED": 4,
+    "OWNER_ACTION": 5,
+    "UNSUPPORTED_OS": 6,
+    "INCONCLUSIVE": 7
+  },
+  "exitFrozen": true,
+  "doctorPrecedence": [
+    {
+      "label": "empty",
+      "exit": 0
+    },
+    {
+      "label": "required ok only",
+      "exit": 0
+    },
+    {
+      "label": "required missing",
+      "exit": 1
+    },
+    {
+      "label": "required broken",
+      "exit": 1
+    },
+    {
+      "label": "required unknown only",
+      "exit": 7
+    },
+    {
+      "label": "required missing + required unknown",
+      "exit": 1
+    },
+    {
+      "label": "required broken + required unknown",
+      "exit": 1
+    },
+    {
+      "label": "optional missing only",
+      "exit": 0
+    },
+    {
+      "label": "optional broken only",
+      "exit": 0
+    },
+    {
+      "label": "optional unknown only",
+      "exit": 0
+    },
+    {
+      "label": "optional unsupported-os only",
+      "exit": 0
+    },
+    {
+      "label": "required unsupported-os only",
+      "exit": 0
+    },
+    {
+      "label": "required skipped only",
+      "exit": 0
+    },
+    {
+      "label": "required stopped only",
+      "exit": 0
+    },
+    {
+      "label": "required shadowed only",
+      "exit": 0
+    },
+    {
+      "label": "required skew only",
+      "exit": 0
+    },
+    {
+      "label": "required unavailable only",
+      "exit": 0
+    },
+    {
+      "label": "required gate-closed only",
+      "exit": 0
+    },
+    {
+      "label": "optional missing + required unknown",
+      "exit": 7
+    }
+  ],
+  "timeout": [
+    {
+      "input": "\"0\"",
+      "willReject": true,
+      "observedExit": 2,
+      "observedErr": "aigentry doctor: --timeout must be 1-60000 (ms)"
+    },
+    {
+      "input": "\"1\"",
+      "willReject": false
+    },
+    {
+      "input": "\"60000\"",
+      "willReject": false
+    },
+    {
+      "input": "\"60001\"",
+      "willReject": true,
+      "observedExit": 2,
+      "observedErr": "aigentry doctor: --timeout must be 1-60000 (ms)"
+    },
+    {
+      "input": "\"1000\"",
+      "willReject": false
+    },
+    {
+      "input": "\"\"",
+      "willReject": true
+    },
+    {
+      "input": "\" 5\"",
+      "willReject": true
+    },
+    {
+      "input": "\"5 \"",
+      "willReject": true
+    },
+    {
+      "input": "\"1.5\"",
+      "willReject": true,
+      "observedExit": 2,
+      "observedErr": "aigentry doctor: --timeout must be 1-60000 (ms)"
+    },
+    {
+      "input": "\"-1\"",
+      "willReject": true,
+      "observedExit": 2,
+      "observedErr": "aigentry doctor: --timeout must be 1-60000 (ms)"
+    },
+    {
+      "input": "\"+1\"",
+      "willReject": true
+    },
+    {
+      "input": "\"0001\"",
+      "willReject": false
+    },
+    {
+      "input": "\"abc\"",
+      "willReject": true,
+      "observedExit": 2,
+      "observedErr": "aigentry doctor: --timeout must be 1-60000 (ms)"
+    },
+    {
+      "input": "\"1e3\"",
+      "willReject": true
+    },
+    {
+      "input": "\"٣\"",
+      "willReject": true
+    }
+  ]
+}

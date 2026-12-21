@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "aigentry-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Internal offline JSON Lines engine for local Aigentry tests. Not a published interface."
+license = "MIT"
+
+[lib]
+name = "aigentry_runtime"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aigentry-runtime"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "=1.0.149", features = ["arbitrary_precision"] }

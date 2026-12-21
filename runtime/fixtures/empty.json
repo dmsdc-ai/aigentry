@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "slots": 0,
+  "checkpoint": null,
+  "bytes": 0,
+  "sources": [
+    "current",
+    "legacy"
+  ],
+  "records": [],
+  "conflicts": [],
+  "history": []
+}

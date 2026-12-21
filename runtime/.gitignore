@@ -1,0 +1,4 @@
+# build artifacts of this internal workspace (CARGO_TARGET_DIR / CARGO_HOME)
+/target/
+/.build/
+/.cargo-offline/

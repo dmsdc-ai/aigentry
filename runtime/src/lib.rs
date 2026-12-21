@@ -1,0 +1,561 @@
+//! `aigentry_runtime` — internal, offline JSON Lines engine used by local tests.
+//!
+//! Nothing here is a published interface: no CLI, MCP, SDK or HTTP semantics
+//! of the existing Node packages are changed or re-implemented by this crate.
+
+#![forbid(unsafe_code)]
+
+pub mod backup;
+pub mod candidate_verdict;
+pub mod cli_route;
+pub mod consent_plan;
+pub mod context;
+pub mod diagnostics;
+pub mod downgrade_plan;
+pub mod events;
+pub mod gates;
+pub mod init_diagnosis;
+pub mod install_steps;
+pub mod isolation;
+pub mod ownership;
+pub mod precheck;
+pub mod project_plan;
+pub mod reconcile;
+pub mod records;
+pub mod roots;
+pub mod session_link;
+pub mod setup_flow;
+pub mod snapshot;
+pub mod status_checks;
+pub mod sync_state;
+pub mod tasks;
+pub mod transport;
+pub mod wire;
+
+// Attempt-evidence readers. Private on purpose: these are internal to this
+// engine's op table, they export no package surface, and nothing outside the
+// crate may construct or drive them. `session_client` holds the session types
+// and the client; `session_check` holds the shared record check that
+// `session-check` reads evidence with; `provider` holds the provider run and
+// its outcome vocabulary.
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod host;
+mod provider;
+mod session_check;
+mod session_client;
+
+pub use wire::serve;
+
+use serde_json::Value;
+
+/// The op table of this engine. Extracted from `main` so the routing decision
+/// can be checked without starting a process, and so a future integration can
+/// supply its own `dispatch` to [`serve`] instead.
+///
+/// Unknown ops stop here with a stable category; no handler body runs.
+///
+/// Each domain module keeps its own op names and its own error vocabulary; the
+/// table only decides which one owns the op, and never rewrites its answer.
+pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
+    match op {
+        "echo" => Ok(echo(payload)),
+        "diagnose" => diagnostics::dispatch(op, payload),
+        "context" => context::dispatch(op, payload),
+        "snapshot" | "receipt" => snapshot::dispatch(op, payload),
+        "audit" => gates::dispatch(op, payload),
+        "ready" => tasks::dispatch(op, payload),
+        "events-query" => events::dispatch(op, payload),
+        "handoff-next" => handoff_next(payload),
+        "precheck" => precheck::dispatch(op, payload),
+        "sync-decide" => sync_state::dispatch(payload),
+        "cli-route" => cli_route_decision(payload),
+        "record-decide" => records::dispatch(payload),
+        "session-link" => session_link_answer(payload),
+        "backup-state" => backup::dispatch(payload),
+        // Both of these read evidence that was already gathered and classify
+        // it. Neither authorizes, starts, contacts or stops anything, and an
+        // answer from either never means the action it describes happened.
+        "provider-result" => provider::dispatch(payload),
+        "session-check" => session_check::dispatch(payload),
+        "downgrade-decide" => downgrade_plan::dispatch(payload),
+        _ => Err("unknown_op"),
+    }
+}
+
+/// Read-only query of the measured handoff transition table.
+///
+/// Answers `{"next":[…]}` from [`transport::allowed_targets`] alone: no store
+/// is touched, nothing is written, and a status the transport layer does not
+/// model is refused rather than invented.
+fn handoff_next(payload: &Value) -> Result<Value, &'static str> {
+    let obj = payload.as_object().ok_or("payload_must_be_object")?;
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or("status_must_be_string")?;
+    let from = transport::HandoffStatus::parse(status).ok_or("unknown_status")?;
+    let next: Vec<Value> = transport::allowed_targets(from)
+        .iter()
+        .map(|s| Value::from(s.as_str()))
+        .collect();
+    Ok(serde_json::json!({ "next": next }))
+}
+
+/// The only handler: return the payload exactly as it was received.
+fn echo(payload: &Value) -> Value {
+    payload.clone()
+}
+
+// SANDBOX-ONLY (task 1384) — provisional, NOT delivered.
+//
+// Both modules below are reachable only so the offline integration target can
+// exercise them. Whether either becomes public crate API, and whether `route()`
+// ever gains a `policy` or `lease` op, are separate decisions that have NOT
+// been taken: `route()` above offers **no** op for either module, and none is
+// proposed here. `#[doc(hidden)]` keeps them out of the published surface so
+// that wanting an external test cannot, by itself, widen the API.
+//
+// Neither module is wired to the JS writer path. No CLI, MCP, SDK or HTTP
+// semantics change.
+
+/// Provisional, sandbox-only. See the note above; no `route()` op is offered.
+#[doc(hidden)]
+pub mod policy;
+
+/// Provisional, sandbox-only. See the note above; no `route()` op is offered.
+///
+/// Unix-only by construction — it rests on `0700` modes, `uid`, `(dev, ino)`
+/// and advisory file locks — so it is gated rather than allowed to turn the
+/// whole crate, whose own compat suite is about portability, into a Unix-only
+/// build.
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod writer;
+
+/// The at-most-once gate in front of an external action (C09, G05-06).
+///
+/// Unix-only by construction for the same reasons as `writer`: it rests on
+/// `0700` modes, `O_EXCL` creation and `fsync` of a file and its parent
+/// directory. It records only that an attempt's action was started and whether
+/// it was confirmed — never a payload, a prompt or a credential — and it never
+/// performs the action it guards.
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod attempt_store;
+
+/// The `cli-route` op: hand the words and the terminal flag to the B02 route
+/// kernel and return **its** decision, rendered field for field.
+///
+/// This route decides nothing. It parses no words, knows no verb, resolves no
+/// binary and reads no environment: the payload is the whole input, the
+/// kernel's `Decision` is the whole output, and nothing here reinterprets it.
+/// Rendering is needed only because the kernel carries no serializer — every
+/// name below is the kernel's own.
+///
+/// Nothing is switched over by this route existing: the hub's router keeps
+/// deciding real invocations, and no adapter, bin or hub file is touched.
+fn cli_route_decision(payload: &Value) -> Result<Value, &'static str> {
+    use cli_route::{Invocation, Terminal};
+
+    let obj = payload.as_object().ok_or("payload_must_be_object")?;
+    let words = match obj.get("words") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut words = Vec::with_capacity(items.len());
+            for item in items {
+                words.push(item.as_str().ok_or("words_must_be_strings")?.to_string());
+            }
+            words
+        }
+        Some(_) => return Err("words_must_be_array"),
+    };
+    let terminal = match obj.get("terminal") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err("terminal_must_be_boolean"),
+    };
+    let invocation = Invocation::new(
+        words,
+        if terminal {
+            Terminal::Attached
+        } else {
+            Terminal::Detached
+        },
+    );
+    Ok(render_cli_decision(&cli_route::route(&invocation)))
+}
+
+/// Render the kernel's `Decision` as JSON. A transcription, not a judgement:
+/// every name is the kernel's own and no field is combined, defaulted or
+/// dropped. `exit` is `null` exactly when the kernel says the sub-command
+/// decides the status — never 0, which would be a number this layer invented.
+fn render_cli_decision(decision: &cli_route::Decision) -> Value {
+    use cli_route::{Channel, Routed};
+    use serde_json::json;
+
+    let channel = match decision.channel {
+        Channel::Stdout => "stdout",
+        Channel::Stderr => "stderr",
+        Channel::Inherited => "inherited",
+    };
+    let mut out = json!({
+        "exit": decision.exit.code(),
+        "exit_decided_here": decision.exit.code().is_some(),
+        "channel": channel,
+        // b2c gave these two fields real names, so the arm no longer formats
+        // `Debug` to build a wire value. The strings are the same ones, which
+        // is what the Host11 pin test proves: it is unchanged and still passes.
+        "runs": decision.runs().name(),
+        "usage_error": decision.is_usage_error(),
+    });
+    let map = out.as_object_mut().expect("object");
+    match &decision.routed {
+        Routed::Help(topic) => {
+            map.insert("route".into(), "help".into());
+            map.insert("topic".into(), render_help_topic(*topic));
+        }
+        Routed::Query(query) => {
+            map.insert("route".into(), "query".into());
+            map.insert("query".into(), render_query(query));
+        }
+        Routed::Service(plan) => {
+            map.insert("route".into(), "service".into());
+            map.insert("service".into(), render_service(plan));
+        }
+        Routed::SubCommand(sub) => {
+            map.insert("route".into(), "sub_command".into());
+            map.insert(
+                "sub_command".into(),
+                json!({
+                    "component": sub.component.word(),
+                    "sub": sub.sub,
+                    "args": sub.args,
+                }),
+            );
+        }
+        Routed::Usage(usage) => {
+            map.insert("route".into(), "usage".into());
+            map.insert(
+                "usage".into(),
+                json!({
+                    "refusal": usage.refusal.name(),
+                    "offending": usage.offending,
+                    "syntax": usage.syntax,
+                }),
+            );
+        }
+    }
+    out
+}
+
+fn render_port(port: &cli_route::PortChoice) -> Value {
+    match port {
+        cli_route::PortChoice::Unstated => Value::Null,
+        cli_route::PortChoice::Stated(port) => Value::from(*port),
+    }
+}
+
+fn render_help_topic(topic: cli_route::HelpTopic) -> Value {
+    use cli_route::HelpTopic;
+    use serde_json::json;
+    match topic {
+        HelpTopic::Overview => json!({ "kind": "overview" }),
+        HelpTopic::Verb(verb) => json!({ "kind": "verb", "name": verb }),
+        HelpTopic::Component(component) => {
+            json!({ "kind": "component", "name": component.word() })
+        }
+    }
+}
+
+fn render_query(query: &cli_route::Query) -> Value {
+    use cli_route::QueryKind;
+    serde_json::json!({
+        "kind": match query.kind { QueryKind::Status => "status", QueryKind::Doctor => "doctor" },
+        "json": query.json,
+        "port": render_port(&query.port),
+        "workspace": query.workspace,
+        "budget_ms": query.budget_ms,
+    })
+}
+
+fn render_service(plan: &cli_route::ServicePlan) -> Value {
+    use cli_route::{Confirmation, ServiceOp};
+    serde_json::json!({
+        "op": match plan.op { ServiceOp::Start => "start", ServiceOp::Restart => "restart" },
+        "target": plan.target.component().word(),
+        "target_named": plan.target_named,
+        "port": render_port(&plan.port),
+        "workspace": plan.workspace,
+        "confirmation": match plan.confirmation {
+            Confirmation::NotNeeded => "not_needed",
+            Confirmation::Granted => "granted",
+            Confirmation::Required => "required",
+        },
+        // The kernel's own guard, reported as it answers it.
+        "actionable": plan.actionable(),
+    })
+}
+
+// ------------------------------------------------------- C06: session-link
+
+/// Hand one request to the session-link kernel and return its answer.
+///
+/// **Read-only.** This arm observes and, when an intent is stated, asks the
+/// kernel what that intent would plan. It contacts no session backend and it
+/// neither stops nor reconnects anything: a `plan` in the answer is what the
+/// caller *may ask for*, never something that happened. The kernel decides —
+/// every name below is its own, nothing is combined, defaulted or dropped, and
+/// a refusal is reported as the kernel's own refusal.
+fn session_link_answer(payload: &Value) -> Result<Value, &'static str> {
+    use serde_json::json;
+
+    let obj = payload.as_object().ok_or("payload_must_be_object")?;
+    let request = read_link_request(obj)?;
+    let view = match session_link::observe(&request) {
+        Ok(view) => view,
+        Err(refusal) => return Ok(json!({ "refused": render_link_refusal(refusal) })),
+    };
+    let mut answer = render_link_view(&view);
+    if let Some(raw) = obj.get("intent") {
+        let intent = read_link_intent(raw)?;
+        let planned = match session_link::decide_intent(&request, &intent) {
+            Ok(planned) => render_link_plan(&planned),
+            Err(refusal) => json!({ "refused": render_link_refusal(refusal) }),
+        };
+        answer
+            .as_object_mut()
+            .expect("the view renders as an object")
+            .insert("plan".to_string(), planned);
+    }
+    Ok(answer)
+}
+
+fn link_str<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    key: &str,
+    missing: &'static str,
+) -> Result<&'a str, &'static str> {
+    obj.get(key).and_then(Value::as_str).ok_or(missing)
+}
+
+fn read_link_target(raw: &Value) -> Result<session_link::Target, &'static str> {
+    let obj = raw.as_object().ok_or("target_must_be_object")?;
+    Ok(session_link::Target {
+        host: link_str(obj, "host", "target_host_must_be_string")?.to_string(),
+        session_id: link_str(obj, "session_id", "target_session_id_must_be_string")?.to_string(),
+        generation: obj
+            .get("generation")
+            .and_then(Value::as_u64)
+            .ok_or("target_generation_must_be_integer")?,
+    })
+}
+
+fn read_attempt_ref(raw: &Value) -> Result<session_link::AttemptRef, &'static str> {
+    let obj = raw.as_object().ok_or("attempt_must_be_object")?;
+    Ok(session_link::AttemptRef {
+        task: link_str(obj, "task", "attempt_task_must_be_string")?.to_string(),
+        attempt: link_str(obj, "attempt", "attempt_attempt_must_be_string")?.to_string(),
+    })
+}
+
+fn read_result_ref(raw: &Value) -> Result<session_link::ResultRef, &'static str> {
+    let obj = raw.as_object().ok_or("result_must_be_object")?;
+    Ok(session_link::ResultRef {
+        id: link_str(obj, "id", "result_id_must_be_string")?.to_string(),
+        attempt: read_attempt_ref(obj.get("attempt").ok_or("result_attempt_is_required")?)?,
+    })
+}
+
+/// Ownership as the caller states it. An absent or unrecognised statement is
+/// `Unstated`, which the kernel holds on — this layer never promotes it.
+fn read_link_ownership(raw: Option<&Value>) -> Result<session_link::Ownership, &'static str> {
+    use session_link::Ownership;
+
+    let Some(raw) = raw else {
+        return Ok(Ownership::Unstated);
+    };
+    let obj = raw.as_object().ok_or("ownership_must_be_object")?;
+    match link_str(obj, "kind", "ownership_kind_must_be_string")? {
+        "unstated" => Ok(Ownership::Unstated),
+        "protected" => Ok(Ownership::Protected),
+        "owned_by" => Ok(Ownership::OwnedBy(read_attempt_ref(
+            obj.get("attempt").ok_or("ownership_attempt_is_required")?,
+        )?)),
+        _ => Err("ownership_kind_unknown"),
+    }
+}
+
+fn read_link_observation(raw: &Value) -> Result<session_link::Observation, &'static str> {
+    use session_link::Observation as O;
+
+    let obj = raw.as_object().ok_or("observation_must_be_object")?;
+    let kind = link_str(obj, "kind", "observation_kind_must_be_string")?;
+    if kind == "generation_unknown" {
+        return Ok(O::GenerationUnknown {
+            host: link_str(obj, "host", "observation_host_must_be_string")?.to_string(),
+            session_id: link_str(obj, "session_id", "observation_session_id_must_be_string")?
+                .to_string(),
+        });
+    }
+    let target = read_link_target(obj.get("target").ok_or("observation_target_is_required")?)?;
+    match kind {
+        "link_opened" => Ok(O::LinkOpened { target }),
+        "link_closed" => Ok(O::LinkClosed { target }),
+        "activity_seen" => Ok(O::ActivitySeen { target }),
+        "viewer_closed" => Ok(O::ViewerClosed { target }),
+        "stop_confirmed" => Ok(O::StopConfirmed { target }),
+        "result_seen" => Ok(O::ResultSeen {
+            target,
+            result: read_result_ref(obj.get("result").ok_or("observation_result_is_required")?)?,
+        }),
+        _ => Err("observation_kind_unknown"),
+    }
+}
+
+fn read_link_request(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<session_link::LinkRequest, &'static str> {
+    let observations = match obj.get("observations") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut seen = Vec::with_capacity(items.len());
+            for item in items {
+                seen.push(read_link_observation(item)?);
+            }
+            seen
+        }
+        Some(_) => return Err("observations_must_be_array"),
+    };
+    Ok(session_link::LinkRequest {
+        asker: read_attempt_ref(obj.get("asker").ok_or("asker_is_required")?)?,
+        approved_host: link_str(obj, "approved_host", "approved_host_must_be_string")?.to_string(),
+        current: read_link_target(obj.get("current").ok_or("current_is_required")?)?,
+        ownership: read_link_ownership(obj.get("ownership"))?,
+        observations,
+    })
+}
+
+fn read_link_intent(raw: &Value) -> Result<session_link::Intent, &'static str> {
+    use session_link::Intent;
+
+    let obj = raw.as_object().ok_or("intent_must_be_object")?;
+    let target = read_link_target(obj.get("target").ok_or("intent_target_is_required")?)?;
+    match link_str(obj, "kind", "intent_kind_must_be_string")? {
+        "reconnect" => Ok(Intent::Reconnect { target }),
+        "cancel" => Ok(Intent::Cancel { target }),
+        "close" => Ok(Intent::Close { target }),
+        _ => Err("intent_kind_unknown"),
+    }
+}
+
+fn render_link_target(target: &session_link::Target) -> Value {
+    serde_json::json!({
+        "host": target.host,
+        "session_id": target.session_id,
+        "generation": target.generation,
+    })
+}
+
+fn render_link_field(field: session_link::LabelField) -> &'static str {
+    use session_link::LabelField as F;
+    match field {
+        F::Task => "task",
+        F::Attempt => "attempt",
+        F::Host => "host",
+        F::SessionId => "session_id",
+        F::Owner => "owner",
+        F::ResultId => "result_id",
+    }
+}
+
+fn render_link_refusal(refusal: session_link::Refusal) -> Value {
+    use serde_json::json;
+    use session_link::Refusal as R;
+
+    let name = match refusal {
+        R::LabelNotPermitted(field) => {
+            return json!({ "reason": "label_not_permitted", "field": render_link_field(field) })
+        }
+        R::ForeignHost => "foreign_host",
+        R::RemoteGeneration => "remote_generation",
+        R::ForeignSession => "foreign_session",
+        R::ForeignTask => "foreign_task",
+        R::GenerationUnstated => "generation_unstated",
+        R::OwnershipUnstated => "ownership_unstated",
+        R::ProtectedSession => "protected_session",
+        R::OutOfOrder => "out_of_order",
+        R::AlreadyEnded => "already_ended",
+        R::ResultForAnotherAttempt => "result_for_another_attempt",
+        // c6c's three new refusals. A transcription: each name is the kernel's.
+        R::NotLinked => "not_linked",
+        R::LinkDetached => "link_detached",
+        R::CancelHeld => "cancel_held",
+    };
+    json!({ "reason": name })
+}
+
+fn render_link_plan(planned: &session_link::Planned) -> Value {
+    use serde_json::json;
+    use session_link::Planned as P;
+
+    let (action, target) = match planned {
+        P::ReattachExisting { target } => ("reattach_existing", target),
+        P::RequestStop { target } => ("request_stop", target),
+        P::ReleaseOwnLink { target } => ("release_own_link", target),
+    };
+    json!({ "action": action, "target": render_link_target(target) })
+}
+
+fn render_link_view(view: &session_link::LinkView) -> Value {
+    use serde_json::json;
+    use session_link::{Activity, Completion, Connection, NextAction as N};
+
+    let connection = match view.connection {
+        Connection::Unlinked => "unlinked",
+        Connection::Linked => "linked",
+        Connection::Detached => "detached",
+        Connection::Ended => "ended",
+    };
+    let activity = match view.activity {
+        Activity::Unobserved => json!({ "state": "unobserved" }),
+        Activity::Seen { at_index } => json!({ "state": "seen", "at_index": at_index }),
+        Activity::Idle => json!({ "state": "idle" }),
+    };
+    let completion = match &view.completion {
+        Completion::NoResult => json!({ "state": "no_result" }),
+        Completion::Completed { evidence } => json!({
+            "state": "completed",
+            "evidence": {
+                "id": evidence.id,
+                "attempt": { "task": evidence.attempt.task, "attempt": evidence.attempt.attempt },
+            },
+        }),
+    };
+    let next: Vec<&str> = view
+        .next
+        .iter()
+        .map(|action| match action {
+            N::OpenLink => "open_link",
+            N::Reconnect => "reconnect",
+            N::ReadScreen => "read_screen",
+            N::Cancel => "cancel",
+            N::CloseLink => "close_link",
+            N::ReleaseOwnedLink => "release_owned_link",
+        })
+        .collect();
+    let quarantined: Vec<Value> = view
+        .quarantined
+        .iter()
+        .map(|(at, refusal)| json!({ "at_index": at, "refused": render_link_refusal(*refusal) }))
+        .collect();
+    let holds: Vec<Value> = view.holds.iter().map(|r| render_link_refusal(*r)).collect();
+    json!({
+        "connection": connection,
+        "activity": activity,
+        "completion": completion,
+        "quarantined": quarantined,
+        "next": next,
+        "holds": holds,
+    })
+}

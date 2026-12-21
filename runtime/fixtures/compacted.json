@@ -1,0 +1,183 @@
+{
+  "schemaVersion": 1,
+  "slots": 7,
+  "checkpoint": 5,
+  "bytes": 2452,
+  "sources": [
+    "current",
+    "legacy"
+  ],
+  "records": [
+    {
+      "source": "current",
+      "kind": "task",
+      "id": "12",
+      "revision": 3,
+      "changeId": "ch-0007",
+      "slot": 7,
+      "digest": "148f8a7df27bdf410b8b4778e63476fa709bbf3ce3b876754866df9627d7a54b",
+      "body": {
+        "note": "finished",
+        "priority": "mid",
+        "project": "demo",
+        "status": "done",
+        "title": "synthetic alpha"
+      }
+    },
+    {
+      "source": "current",
+      "kind": "task",
+      "id": "642.2",
+      "revision": 1,
+      "changeId": "ch-0006",
+      "slot": 6,
+      "digest": "383bb9c2bf63fb45164893d1fc71b237a589ee0ad7b402e15a7d873fd08c886f",
+      "body": {
+        "note": "",
+        "priority": "high",
+        "project": "demo",
+        "status": "todo",
+        "title": "follow-up"
+      }
+    },
+    {
+      "source": "current",
+      "kind": "note",
+      "id": "syc-05-poc",
+      "revision": 1,
+      "changeId": "ch-0004",
+      "slot": 4,
+      "digest": "a095fdd29810e47db3d3414a6697abdd67a52732d97863780f308a84b7079bf5",
+      "body": {
+        "body": "text",
+        "project": "demo",
+        "tags": [
+          "a",
+          "b"
+        ],
+        "title": "synthetic note"
+      }
+    },
+    {
+      "source": "legacy",
+      "kind": "task",
+      "id": "12",
+      "revision": 1,
+      "changeId": "ch-0003",
+      "slot": 3,
+      "digest": "8fbb244d6bdd291ab9c607579ec76fdea44c53b99f25bcc9bdd6abede9929a32",
+      "body": {
+        "note": "",
+        "priority": "low",
+        "project": "demo",
+        "status": "todo",
+        "title": "legacy twelve"
+      }
+    }
+  ],
+  "conflicts": [
+    {
+      "slot": 5,
+      "changeId": "ch-0005",
+      "source": "current",
+      "kind": "task",
+      "id": "12",
+      "base": 1,
+      "head": 2,
+      "digest": "c82f30be46c18d4699bd8996bc8fa256833e34c582816167a70c668b8cdfdaae",
+      "body": {
+        "note": "raced",
+        "priority": "high",
+        "project": "demo",
+        "status": "review",
+        "title": "stale writer"
+      }
+    }
+  ],
+  "history": [
+    {
+      "slot": 1,
+      "changeId": "ch-0001",
+      "status": "applied",
+      "source": "current",
+      "kind": "task",
+      "id": "12",
+      "base": 0,
+      "head": 0,
+      "revision": 1,
+      "digest": "28808767a9b67052952e40957957bf9b990ec17738e1f014d0b0fcd3ef59cd0f"
+    },
+    {
+      "slot": 2,
+      "changeId": "ch-0002",
+      "status": "applied",
+      "source": "current",
+      "kind": "task",
+      "id": "12",
+      "base": 1,
+      "head": 1,
+      "revision": 2,
+      "digest": "41eee705f15bf44c6c6e4b3a648979b9d2739fce86f1becf873d8297664149fd"
+    },
+    {
+      "slot": 3,
+      "changeId": "ch-0003",
+      "status": "applied",
+      "source": "legacy",
+      "kind": "task",
+      "id": "12",
+      "base": 0,
+      "head": 0,
+      "revision": 1,
+      "digest": "8fbb244d6bdd291ab9c607579ec76fdea44c53b99f25bcc9bdd6abede9929a32"
+    },
+    {
+      "slot": 4,
+      "changeId": "ch-0004",
+      "status": "applied",
+      "source": "current",
+      "kind": "note",
+      "id": "syc-05-poc",
+      "base": 0,
+      "head": 0,
+      "revision": 1,
+      "digest": "a095fdd29810e47db3d3414a6697abdd67a52732d97863780f308a84b7079bf5"
+    },
+    {
+      "slot": 5,
+      "changeId": "ch-0005",
+      "status": "conflict",
+      "source": "current",
+      "kind": "task",
+      "id": "12",
+      "base": 1,
+      "head": 2,
+      "revision": null,
+      "digest": "c82f30be46c18d4699bd8996bc8fa256833e34c582816167a70c668b8cdfdaae"
+    },
+    {
+      "slot": 6,
+      "changeId": "ch-0006",
+      "status": "applied",
+      "source": "current",
+      "kind": "task",
+      "id": "642.2",
+      "base": 0,
+      "head": 0,
+      "revision": 1,
+      "digest": "383bb9c2bf63fb45164893d1fc71b237a589ee0ad7b402e15a7d873fd08c886f"
+    },
+    {
+      "slot": 7,
+      "changeId": "ch-0007",
+      "status": "applied",
+      "source": "current",
+      "kind": "task",
+      "id": "12",
+      "base": 2,
+      "head": 2,
+      "revision": 3,
+      "digest": "148f8a7df27bdf410b8b4778e63476fa709bbf3ce3b876754866df9627d7a54b"
+    }
+  ]
+}

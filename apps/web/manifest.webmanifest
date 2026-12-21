@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "Aigentry 작업대",
+  "short_name": "Aigentry",
+  "description": "로컬 aigentry 서버의 작업·노트·세션 작업대. 같은 출처에서만 동작하며 오프라인에서는 껍데기만 열립니다.",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui", "browser"],
+  "orientation": "any",
+  "theme_color": "#0d1017",
+  "background_color": "#e6e3da",
+  "categories": ["productivity", "utilities"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "type": "image/svg+xml",
+      "sizes": "any",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "type": "image/svg+xml",
+      "sizes": "any",
+      "purpose": "maskable"
+    }
+  ]
+}

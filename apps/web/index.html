@@ -1,0 +1,2947 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Aigentry 작업대</title>
+<style>
+:root{
+  --ink:#0d1017; --ink-2:#171c27; --ink-3:#252c3b; --ink-line:#333b4d;
+  --paper:#f6f4ef; --paper-2:#eeebe3; --card:#fcfbf8; --line:#dfdbd0; --line-2:#cbc6b8;
+  --mute:#585e6c; --blue:#1f44ff; --blue-ink:#1532c4; --blue-soft:#e3e8ff;
+  --amber:#8a5200; --amber-soft:#f6ebd2; --red:#ab231c; --red-soft:#f8e2df;
+  --sans:-apple-system,BlinkMacSystemFont,"Pretendard","Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic","Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"D2Coding",monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:var(--sans);font-size:13px;line-height:1.45;color:var(--ink);background:var(--paper);
+  overflow:hidden;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;-webkit-text-size-adjust:100%}
+button,input,select,textarea{font:inherit;color:inherit;margin:0}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+button:disabled{cursor:not-allowed}
+h1,h2,h3,p,ul{margin:0;padding:0}
+ul{list-style:none}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:4px}
+.rail :focus-visible{outline-color:#a9b8ff}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
+.skip{position:absolute;left:8px;top:-48px;z-index:20;background:var(--blue);color:#fff;padding:8px 12px;border-radius:6px;text-decoration:none}
+.skip:focus{top:8px}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.mono{font-family:var(--mono);font-size:.92em;letter-spacing:-.01em}
+
+/* ── 앱 ── */
+.app{position:fixed;inset:0;display:grid;grid-template-columns:72px minmax(0,1fr);grid-template-rows:50px minmax(0,1fr) 27px;background:var(--paper)}
+.rail{grid-column:1;grid-row:1/4;background:var(--ink);color:#aab0be;display:flex;flex-direction:column;gap:2px;padding:10px 7px}
+.rail-mark{display:flex;justify-content:center;padding:2px 0 12px}
+.rail-mark svg{width:30px;height:30px}
+.rail button{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 2px 7px;border-radius:8px;font-size:10.5px;min-height:48px}
+.rail button .ic{width:18px;height:18px}
+.rail button:hover{color:#fff;background:var(--ink-2)}
+.rail button[aria-current=page]{color:#fff;background:var(--ink-3)}
+.rail button[aria-current=page]::before{content:"";position:absolute;left:-7px;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;background:var(--blue)}
+.rail .cnt{position:absolute;top:4px;right:8px;min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:var(--blue);color:#fff;font-size:10px;line-height:15px;text-align:center;font-weight:600}
+.rail .cnt.warn{background:#f2b84b;color:var(--ink)}
+.top{grid-column:2;grid-row:1;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);min-width:0}
+.top h1{font-size:15px;font-weight:650;letter-spacing:-.015em;white-space:nowrap}
+.top .sub{color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.top .grow{flex:1;min-width:0}
+.view{grid-column:2;grid-row:2;min-height:0;min-width:0;overflow:hidden}
+.foot{grid-column:2;grid-row:3;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 16px;border-top:1px solid var(--line);color:var(--mute);font-size:11px;white-space:nowrap;overflow:hidden}
+.foot kbd{font-family:var(--mono);font-size:10.5px;border:1px solid var(--line-2);border-radius:4px;padding:0 4px;background:var(--card)}
+
+/* 공용 부품 */
+.pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--line-2);border-radius:999px;background:var(--card);font-size:12px;white-space:nowrap}
+.pill:hover{border-color:var(--ink)}
+.pill.off{background:var(--ink);color:#fff;border-color:var(--ink)}
+.pill.warn{background:var(--amber-soft);border-color:#dcc48f;color:var(--amber)}
+.pill.bad{background:var(--red-soft);border-color:#e3b4ae;color:var(--red)}
+.pill .led{width:7px;height:7px;border-radius:50%;background:var(--blue)}
+.pill.off .led{background:#f2b84b}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:0 12px;border:1px solid var(--line-2);border-radius:7px;background:var(--card);font-size:12.5px;font-weight:550;white-space:nowrap}
+.btn:hover:not(:disabled){border-color:var(--ink)}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.primary:hover:not(:disabled){background:var(--blue-ink);border-color:var(--blue-ink)}
+.btn.ink{background:var(--ink);border-color:var(--ink);color:#fff}
+.btn.quiet{border-color:transparent;background:transparent;color:var(--mute);padding:0 6px}
+.btn.quiet:hover:not(:disabled){color:var(--ink);border-color:var(--line-2)}
+.btn:disabled{opacity:.45}
+.chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:1px solid var(--line);border-radius:999px;font-size:12px;color:var(--mute);background:transparent;white-space:nowrap}
+.chip b{font-weight:500;font-size:11px;opacity:.75}
+.chip:hover{border-color:var(--line-2);color:var(--ink)}
+.chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+.bdg{display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 6px;border-radius:5px;font-size:11px;font-weight:550;background:var(--paper-2);color:var(--ink);white-space:nowrap;vertical-align:middle}
+.bdg .ic{width:12px;height:12px}
+.bdg.blue{background:var(--blue-soft);color:var(--blue-ink)}
+.bdg.amber{background:var(--amber-soft);color:var(--amber)}
+.bdg.red{background:var(--red-soft);color:var(--red)}
+.bdg.ink{background:var(--ink);color:#fff}
+.bdg.line{background:transparent;border:1px solid var(--line-2);color:var(--mute)}
+.pulse{width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.25}}
+.lbl{font-size:11px;font-weight:600;color:var(--mute);letter-spacing:.02em}
+.hint{font-size:11.5px;color:var(--mute)}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.only-compact{display:none}
+.back{display:none}
+
+/* 목록·상세 구조 */
+.wb{display:grid;grid-template-columns:212px minmax(280px,1fr) minmax(360px,1.15fr);height:100%}
+.md{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);height:100%}
+.side{border-right:1px solid var(--line);background:var(--paper-2);padding:12px 8px;overflow:auto;min-height:0}
+.side .lbl{display:block;padding:10px 8px 4px}
+.side button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:6px;font-size:12.5px}
+.side button span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side button .n{color:var(--mute);font-size:11px;font-family:var(--mono);flex:none}
+.side button .n .u{font-family:var(--sans)}
+.side button:hover{background:var(--line)}
+.side button[aria-current=true]{background:var(--card);box-shadow:0 0 0 1px var(--line-2);font-weight:600}
+.side .sep{font-size:11px;color:var(--mute);padding:2px 8px 6px;line-height:1.4}
+.pane-list{display:flex;flex-direction:column;min-height:0;min-width:0;border-right:1px solid var(--line)}
+.pane-head{flex:none;padding:10px 12px 8px;display:grid;gap:8px;border-bottom:1px solid var(--line)}
+.pane-head .search{flex:1;min-width:0}
+.search{position:relative}
+.search .ic{position:absolute;left:9px;top:50%;margin-top:-8px;color:var(--mute);pointer-events:none}
+.search input[type=search]{width:100%;height:32px;padding:0 10px 0 31px}
+input[type=text],input[type=search],select,textarea{border:1px solid var(--line-2);border-radius:7px;background:var(--card);padding:6px 9px;min-width:0;-webkit-appearance:none;appearance:none}
+select{padding-right:26px;background-image:linear-gradient(45deg,transparent 50%,var(--mute) 50%),linear-gradient(135deg,var(--mute) 50%,transparent 50%);background-position:calc(100% - 14px) 50%,calc(100% - 9px) 50%;background-size:5px 5px;background-repeat:no-repeat;height:32px}
+textarea{resize:vertical;line-height:1.55;width:100%}
+input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--blue);outline-offset:0;border-color:var(--blue)}
+input:disabled,select:disabled,textarea:disabled{background:var(--paper-2);color:var(--mute)}
+[aria-invalid=true]{border-color:var(--red)}
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.scroll{flex:1;min-height:0;overflow:auto}
+.row-item{display:grid;grid-template-columns:18px minmax(0,1fr);gap:9px;width:100%;padding:9px 12px 9px 13px;border-bottom:1px solid var(--line);position:relative}
+.row-item:hover{background:var(--paper-2)}
+.row-item[aria-current=true]{background:var(--card)}
+.row-item[aria-current=true]::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--blue)}
+.row-item:focus-visible{outline-offset:-2px}
+.row-item>svg{margin-top:2px}
+.ri-body{display:grid;gap:3px;min-width:0}
+.ri-top{display:flex;gap:7px;align-items:baseline;min-width:0}
+.ri-top .id{color:var(--mute);flex:none}
+.ri-title{font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ri-meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:var(--mute);font-size:11.5px}
+.empty{padding:28px 16px;text-align:center;color:var(--mute);display:grid;gap:10px;justify-items:center}
+.pane-detail{overflow:auto;min-height:0;min-width:0;background:var(--card)}
+.detail{padding:14px 18px 24px;display:grid;gap:16px;max-width:760px}
+.d-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;outline:none}
+.d-head .id{font-size:12.5px;color:var(--mute)}
+.d-title{font-size:17px;font-weight:650;letter-spacing:-.02em;line-height:1.3;overflow-wrap:anywhere;outline:none}
+.sec{display:grid;gap:8px}
+.sec-h{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.form{display:grid;gap:10px}
+.form .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fld{display:grid;gap:4px;min-width:0}
+.fld input,.fld select{width:100%}
+.err{color:var(--red);font-size:12px}
+.dirty{color:var(--amber);font-size:12px}
+.box{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:12px}
+.box.tight{padding:10px 12px}
+.txt{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:12.5px}
+.kv dt{color:var(--mute)}
+.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+dl{margin:0}
+.linkbtn{color:var(--blue-ink);font-weight:550;text-decoration:underline;text-underline-offset:2px}
+.attach{display:flex;gap:6px;flex-wrap:wrap}
+.attach .chip{color:var(--ink)}
+details.picker{border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+details.picker summary{padding:7px 10px;cursor:pointer;font-size:12.5px;font-weight:550}
+details.picker label{display:flex;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--line);font-size:12.5px;cursor:pointer}
+details.picker label small{color:var(--mute);margin-left:auto;white-space:nowrap}
+details.picker .pbody{padding:10px;border-top:1px solid var(--line);display:grid;gap:10px}
+input[type=checkbox],input[type=radio]{width:15px;height:15px;accent-color:var(--blue);flex:none}
+
+/* 승인 */
+.approval{border:1px solid #c9d2ff;border-radius:10px;background:#f3f5ff;padding:12px;display:grid;gap:10px}
+.approval h3{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--blue-ink)}
+.term{background:var(--ink);color:#d7dbe4;border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:11.5px;line-height:1.6;overflow:auto;max-height:300px}
+.term div{white-space:pre-wrap;overflow-wrap:anywhere}
+.term .dim{color:#8e95a6}
+
+/* 충돌 */
+.conflict{border:1px solid #e3b4ae;background:#fdf3f1;border-radius:10px;padding:12px;display:grid;gap:10px}
+.conflict-h{display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:var(--red)}
+.conflict-h span{color:var(--ink);font-size:12px}
+.vers{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ver{border:1px solid var(--line-2);border-radius:8px;background:var(--card);padding:9px 10px;display:grid;gap:7px;align-content:start;min-width:0}
+.ver.mine{border-color:var(--blue)}
+.ver-h{font-size:11.5px;font-weight:650}
+.ver.mine .ver-h{color:var(--blue-ink)}
+.ver-f{display:grid;gap:1px;font-size:12.5px}
+.ver-f .k{font-size:11px;color:var(--mute)}
+.ver-f .v{white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto}
+.kept li{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--line);font-size:12.5px}
+.kept li>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kept small{color:var(--mute)}
+
+/* 동기화·호스트 화면 */
+.page{height:100%;overflow:auto;padding:16px 18px 28px}
+.page-in{max-width:960px;margin:0 auto;display:grid;gap:16px}
+.conn{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:12px;background:var(--ink);color:#e9e7e1}
+.conn .big{font-size:17px;font-weight:650;letter-spacing:-.02em;color:#fff}
+.conn p{color:#aab0be;font-size:12px}
+.conn .grow{flex:1;min-width:180px}
+.conn .btn{background:var(--paper);color:var(--ink);border-color:var(--paper)}
+.devs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.dev{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:11px 12px;display:grid;gap:5px;min-width:0}
+.dev .nm{display:flex;align-items:center;gap:7px;font-weight:600}
+.dev small{color:var(--mute);font-size:11.5px}
+.qlist li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line)}
+.qlist li:first-child{border-top:0}
+.qlist .t{font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qlist .m{color:var(--mute);font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.panel{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+.panel-h{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 12px;border-bottom:1px solid var(--line);background:var(--paper)}
+.log li{display:flex;justify-content:space-between;gap:12px;padding:6px 12px;border-top:1px solid var(--line);font-size:12.5px}
+.log li:first-child{border-top:0}
+.log small{color:var(--mute);white-space:nowrap}
+.hosts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.hostc{position:relative;display:grid;gap:6px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:12px;cursor:pointer;min-width:0}
+.hostc:hover{border-color:var(--line-2)}
+.hostc.on{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue);background:#f7f8ff}
+.hostc .nm{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:650;letter-spacing:-.01em}
+.hostc small{color:var(--mute);font-size:11.5px}
+.schem{display:block;width:100%;height:auto;background:var(--ink);border-radius:10px}
+.schem text{font-family:var(--sans);font-size:12px;fill:#d7dbe4}
+.schem text.s{font-size:10.5px;fill:#8e95a6}
+.schem text.b{fill:#9fb1ff}
+.rules{display:flex;gap:6px 16px;flex-wrap:wrap;color:var(--mute);font-size:12px}
+.rules span{display:inline-flex;gap:5px;align-items:center}
+
+.mk{width:14px;height:14px;flex:none}
+.pane-head select{width:100%}
+.conn>.ic{width:22px;height:22px}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+legend{padding:0;margin-bottom:8px}
+.attach .chip{height:auto;min-height:26px;white-space:normal;text-align:left;padding-top:3px;padding-bottom:3px}
+.kv select{max-width:100%}
+
+/* 알림 */
+#toasts{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);display:grid;gap:6px;z-index:30;pointer-events:none;width:max-content;max-width:calc(100vw - 24px)}
+.toast{background:var(--ink);color:#fff;padding:8px 14px;border-radius:8px;font-size:12.5px;box-shadow:0 8px 24px -10px rgba(13,16,23,.6);border-left:3px solid var(--blue)}
+.toast.bad{border-left-color:var(--red)}
+
+/* ── 반응형 ── */
+@media (max-width:1080px){
+  .app{grid-template-columns:54px minmax(0,1fr)}
+  .rail{padding:10px 5px}
+  .rail button .t{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .rail button{justify-content:center;min-height:42px}
+  .rail button[aria-current=page]::before{left:-5px}
+  .rail .cnt{right:3px;top:2px}
+  .wb{grid-template-columns:minmax(250px,320px) minmax(0,1fr)}
+  .side{display:none}
+  .only-compact{display:block}
+  .devs,.hosts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .foot .keys{display:none}
+}
+@media (max-width:700px){
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr) auto}
+  .top{grid-column:1;grid-row:1;padding:0 12px;gap:8px}
+  .view{grid-column:1;grid-row:2}
+  .rail{grid-column:1;grid-row:3;flex-direction:row;padding:4px 4px 6px;gap:0;border-top:1px solid var(--ink-line)}
+  .rail-mark,.foot,.top .hide-narrow{display:none}
+  .rail button{flex:1;min-height:50px;justify-content:center}
+  .rail button .t{position:static;width:auto;height:auto;clip-path:none}
+  .rail button[aria-current=page]::before{left:22%;right:22%;top:-4px;bottom:auto;width:auto;height:3px;border-radius:0 0 3px 3px}
+  .rail .cnt{right:calc(50% - 22px);top:3px}
+  .wb,.md{grid-template-columns:minmax(0,1fr)}
+  .app[data-pane=list] .pane-detail{display:none}
+  .app[data-pane=detail] .pane-list{display:none}
+  .pane-list{border-right:0}
+  .back{display:inline-flex}
+  .detail{padding:12px 14px 28px}
+  .btn,.pill,select,.search input{min-height:44px}
+  .chip{height:34px;padding:0 12px}
+  .row-item{padding-top:12px;padding-bottom:12px}
+  input[type=text],input[type=search],select,textarea{font-size:16px}
+  .form .two,.vers{grid-template-columns:minmax(0,1fr)}
+  .page{padding:12px 12px 24px}
+  .devs,.hosts{grid-template-columns:minmax(0,1fr)}
+  .qlist li{grid-template-columns:18px minmax(0,1fr)}
+  .qlist .acts{grid-column:1/-1}
+  details.picker label{min-height:44px}
+  input[type=checkbox],input[type=radio]{width:20px;height:20px}
+}
+@media (prefers-reduced-motion:reduce){.pulse{animation:none}}
+@media (forced-colors:active){.row-item[aria-current=true],.hostc.on,.chip[aria-pressed=true]{outline:2px solid Highlight}}
+</style>
+</head>
+<body>
+<a class="skip" href="#app-main">본문으로 건너뛰기</a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-mark" viewBox="0 0 32 32">
+    <rect width="32" height="32" rx="8" fill="#f6f4ef"/>
+    <g fill="#0d1017">
+      <circle cx="6.6" cy="16" r="1.35"/><circle cx="25.4" cy="16" r="1.35"/>
+      <circle cx="13" cy="8.5" r="1.9"/><circle cx="13" cy="13.5" r="1.9"/><circle cx="13" cy="18.5" r="1.9"/><circle cx="13" cy="23.5" r="1.9"/>
+      <circle cx="19" cy="13.5" r="1.9"/><circle cx="19" cy="18.5" r="1.9"/><circle cx="19" cy="23.5" r="1.9"/>
+    </g>
+    <circle cx="19" cy="8.5" r="1.9" fill="#1f44ff"/>
+  </symbol>
+  <symbol id="i-bench" viewBox="0 0 20 20"><rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M3 8h14M8 8v8.5"/></symbol>
+  <symbol id="i-session" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M6 8.5l2.5 2-2.5 2M10.5 12.5H14"/></symbol>
+  <symbol id="i-book" viewBox="0 0 20 20"><path d="M4 4.5A1.5 1.5 0 015.5 3H16v12H5.5A1.5 1.5 0 004 16.5zM4 16.5A1.5 1.5 0 005.5 18H16M7.5 7h5M7.5 10h3.5"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 20 20"><path d="M16 8a6.2 6.2 0 00-11.3-2M4 3.5v2.7h2.7M4 12a6.2 6.2 0 0011.3 2M16 16.5v-2.7h-2.7"/></symbol>
+  <symbol id="i-host" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M10 3.5v13M10 10h7.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l3.5 3.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></symbol>
+  <symbol id="i-back" viewBox="0 0 20 20"><path d="M11.5 4.5L6 10l5.5 5.5"/></symbol>
+  <symbol id="i-online" viewBox="0 0 20 20"><path d="M3 8.5a10 10 0 0114 0M5.8 11.6a6 6 0 018.4 0"/><circle cx="10" cy="14.8" r="1.1"/></symbol>
+  <symbol id="i-offline" viewBox="0 0 20 20"><path d="M3 8.5a10 10 0 0114 0M5.8 11.6a6 6 0 018.4 0M3.5 3.5l13 13"/><circle cx="10" cy="14.8" r="1.1"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 20 20"><path d="M7 5v10M13 5v10"/></symbol>
+  <symbol id="i-play" viewBox="0 0 20 20"><path d="M7 4.5v11l8.5-5.5z"/></symbol>
+  <symbol id="i-hold" viewBox="0 0 20 20"><path d="M7 2.8h6L17.2 7v6L13 17.2H7L2.8 13V7z"/><path d="M7 10h6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4.3l2.8 1.7"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 20 20"><path d="M10 3.2l7.3 12.6H2.7z"/><path d="M10 8v3.6M10 13.9v.2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2.8l6 2.2v4.6c0 3.6-2.5 6.3-6 7.6-3.5-1.3-6-4-6-7.6V5z"/><path d="M7.4 10l1.9 1.9 3.4-3.7"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 20 20"><circle cx="5.5" cy="4.5" r="1.8"/><circle cx="5.5" cy="15.5" r="1.8"/><circle cx="14.5" cy="7" r="1.8"/><path d="M5.5 6.3v7.4M14.5 8.8c0 3-9 1.6-9 4.9"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 20 20"><rect x="4" y="4.5" width="12" height="8" rx="1.2"/><path d="M2 15.5h16"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 20 20"><rect x="6" y="2.5" width="8" height="15" rx="1.8"/><path d="M9 14.8h2"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2.4 2.2 2.4 11.8 0 14M10 3c-2.4 2.2-2.4 11.8 0 14"/></symbol>
+  <symbol id="i-vault" viewBox="0 0 20 20"><path d="M5 2.8h7l3.5 3.5v10.9H5z"/><path d="M12 2.8v3.5h3.5M7.5 10h5M7.5 13h3.5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 20 20"><path d="M8.5 11.5a3 3 0 004.2 0l2.6-2.6a3 3 0 00-4.2-4.2l-.9.9M11.5 8.5a3 3 0 00-4.2 0l-2.6 2.6a3 3 0 004.2 4.2l.9-.9"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 20 20"><path d="M7 4L3.5 7.5 7 11M3.5 7.5H12a4.5 4.5 0 010 9H8"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" rx="1.5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 20 20"><path d="M3 10l14-6-5 14-2.6-5.4z"/></symbol>
+</svg>
+
+<div id="root"></div>
+<noscript><p style="padding:24px">이 앱은 스크립트가 켜져 있어야 동작합니다.</p></noscript>
+
+<div id="toasts" aria-hidden="true"></div>
+<div id="live" class="sr" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+'use strict';
+
+/* ───────── 화면·용어 ───────── */
+const VIEWS = [
+  { id: 'bench', label: '작업대', icon: 'bench' },
+  { id: 'sess', label: '세션', icon: 'session' },
+  { id: 'know', label: '지식', icon: 'book' },
+  { id: 'sync', label: '동기화', icon: 'sync' },
+  { id: 'host', label: '호스트', icon: 'host' },
+];
+const STATUS = { todo: '할 일', doing: '진행 중', review: '검토', done: '완료' };
+const PRIORITY = { high: '높음', mid: '보통', low: '낮음' };
+const FIELDS = { task: ['title', 'project', 'status', 'priority', 'note'], note: ['title', 'project', 'tags', 'body', 'taskId'] };
+const FIELD_LABEL = { title: '제목', project: '프로젝트', status: '상태', priority: '우선순위', note: '메모', tags: '태그', body: '본문', taskId: '연결된 작업' };
+const KIND_LABEL = { task: '작업', note: '노트' };
+const SSTATE = {
+  approval: { label: '승인 대기', icon: 'shield', cls: 'blue' },
+  running: { label: '실행 중', icon: 'play', cls: 'ink' },
+  paused: { label: '일시정지', icon: 'pause', cls: 'line' },
+  hold: { label: '멈춤 · HOLD', icon: 'hold', cls: 'amber' },
+  idle: { label: '대기', icon: 'clock', cls: 'line' },
+  done: { label: '완료', icon: 'check', cls: '' },
+};
+const MAX_TITLE = 120;
+const MAX_TEXT = 4000;
+/* 쓰기 가능한 식별자: 소문자 슬러그 또는 원본 숫자·점 표기 */
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const NUMDOT_RE = /^[0-9]+(?:[.][0-9]+)*$/;
+const QUEUE_KINDS = { task: true, note: true };
+
+/* ───────── 신뢰할 수 없는 응답을 다루는 변환기 ───────── */
+const str = (v) => (typeof v === 'string' ? v : typeof v === 'number' && isFinite(v) ? String(v) : '');
+const num = (v) => (typeof v === 'number' && isFinite(v) ? v : typeof v === 'string' && /^-?[0-9]+$/.test(v) ? Number(v) : 0);
+const arr = (v) => (Array.isArray(v) ? v : []);
+const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const strList = (v) => arr(v).map(str).filter((x) => x !== '');
+
+function uuid() {
+  const c = typeof crypto !== 'undefined' ? crypto : null;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  if (c && typeof c.getRandomValues === 'function') {
+    const b = c.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 15) | 64;
+    b[8] = (b[8] & 63) | 128;
+    const hex = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+  throw new Error('이 브라우저에서 안전한 식별자를 만들 수 없습니다');
+}
+function ago(ms) {
+  if (!ms) return '';
+  const diff = Date.now() - ms;
+  if (diff < 0 || diff < 45000) return '방금';
+  if (diff < 3600000) return Math.round(diff / 60000) + '분 전';
+  if (diff < 86400000) return Math.round(diff / 3600000) + '시간 전';
+  try { return new Date(ms).toLocaleDateString('ko-KR'); } catch (e) { return ''; }
+}
+function slugify(text) {
+  return String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+}
+const validId = (id) => SLUG_RE.test(id) || NUMDOT_RE.test(id);
+
+/* ───────── 영속 저장: IndexedDB → localStorage → 메모리 ───────── */
+const DB_NAME = 'aigentry-web';
+const DB_VERSION = 1;
+const STORE_NAMES = ['cache', 'queue', 'preserved', 'audit'];
+const LS_PREFIX = 'aigentry.web.';
+const persist = { mode: 'memory', db: null, mem: new Map(), error: null };
+const MODE_LABEL = { idb: 'IndexedDB', ls: '로컬 저장소', memory: '메모리만 · 저장 안 됨' };
+
+function idbRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('저장소 오류'));
+  });
+}
+async function openPersist() {
+  if (typeof indexedDB !== 'undefined' && indexedDB) {
+    try {
+      persist.db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          for (const name of STORE_NAMES) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error('IndexedDB 열기 실패'));
+        request.onblocked = () => reject(new Error('IndexedDB가 다른 탭에서 잠겨 있습니다'));
+      });
+      persist.mode = 'idb';
+      return;
+    } catch (error) {
+      persist.db = null;
+      persist.error = str(error && error.message);
+    }
+  }
+  try {
+    localStorage.setItem(LS_PREFIX + 'probe', '1');
+    localStorage.removeItem(LS_PREFIX + 'probe');
+    persist.mode = 'ls';
+  } catch (error) {
+    persist.mode = 'memory';
+    persist.error = persist.error || '브라우저 저장소를 쓸 수 없습니다';
+  }
+}
+const memKey = (name, key) => name + '|' + key;
+function parseJson(text) { try { return JSON.parse(text); } catch (error) { return null; } }
+
+async function pGet(name, key, strict = false) {
+  try {
+    if (persist.mode === 'idb') { const out = await idbRequest(persist.db.transaction(name, 'readonly').objectStore(name).get(key)); return out == null ? null : out; }
+    if (persist.mode === 'ls') { const raw = localStorage.getItem(LS_PREFIX + name + '.' + key); return raw == null ? null : parseJson(raw); }
+  } catch (error) { persist.error = str(error && error.message); if (strict) throw error; return null; }
+  const got = persist.mem.get(memKey(name, key));
+  return got == null ? null : got;
+}
+async function pAll(name) {
+  try {
+    if (persist.mode === 'idb') { const out = await idbRequest(persist.db.transaction(name, 'readonly').objectStore(name).getAll()); return arr(out); }
+    if (persist.mode === 'ls') {
+      const prefix = LS_PREFIX + name + '.';
+      const out = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.indexOf(prefix) === 0) { const value = parseJson(localStorage.getItem(key)); if (value) out.push(value); }
+      }
+      return out;
+    }
+  } catch (error) { persist.error = str(error && error.message); return []; }
+  const out = [];
+  for (const [key, value] of persist.mem) if (key.indexOf(name + '|') === 0) out.push(value);
+  return out;
+}
+async function pPut(name, key, value) {
+  try {
+    if (persist.mode === 'idb') {
+      // A successful request can still be rolled back before transaction commit.
+      await new Promise((resolve, reject) => {
+        const tx = persist.db.transaction(name, 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new Error('저장 실패'));
+        tx.objectStore(name).put(value, key);
+      });
+      return true;
+    }
+    if (persist.mode === 'ls') { localStorage.setItem(LS_PREFIX + name + '.' + key, JSON.stringify(value)); return true; }
+  } catch (error) { persist.error = str(error && error.message) || '저장 실패'; return false; }
+  persist.mem.set(memKey(name, key), value);
+  return true;
+}
+async function pDel(name, key) {
+  try {
+    if (persist.mode === 'idb') { await idbRequest(persist.db.transaction(name, 'readwrite').objectStore(name).delete(key)); return true; }
+    if (persist.mode === 'ls') { localStorage.removeItem(LS_PREFIX + name + '.' + key); return true; }
+  } catch (error) { persist.error = str(error && error.message); return false; }
+  persist.mem.delete(memKey(name, key));
+  return true;
+}
+
+/* ───────── 서버 계약 ───────── */
+async function readJson(response) {
+  let data = null;
+  try { data = await response.json(); } catch (error) { data = null; }
+  if (!response.ok) {
+    const message = data && typeof data.error === 'string' && data.error ? data.error : 'HTTP ' + response.status;
+    const error = new Error(message);
+    error.status = response.status;
+    error.rejected = response.status === 400 && typeof data?.error === 'string' && !!data.error.trim();
+    throw error;
+  }
+  if (!data || typeof data !== 'object') throw new Error('서버 응답 형식이 올바르지 않습니다');
+  return data;
+}
+async function apiGet(path) {
+  let response;
+  try {
+    response = await fetch(path, { method: 'GET', headers: { accept: 'application/json' }, credentials: 'omit', cache: 'no-store', mode: 'same-origin' });
+  } catch (error) {
+    const wrapped = new Error('서버에 연결할 수 없습니다');
+    wrapped.offline = true;
+    throw wrapped;
+  }
+  return readJson(response);
+}
+async function apiPost(path, body) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json', 'X-Aigentry': '1' },
+      credentials: 'omit', cache: 'no-store', mode: 'same-origin',
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    const wrapped = new Error('서버에 연결할 수 없습니다');
+    wrapped.offline = true;
+    throw wrapped;
+  }
+  return readJson(response);
+}
+
+function normRecord(raw, fromCache) {
+  const row = obj(raw);
+  const kind = str(row.kind);
+  const id = str(row.id);
+  if (!QUEUE_KINDS[kind] || !id) return null;
+  const record = { source: row.source === 'legacy' ? 'legacy' : 'current', kind, id, revision: num(row.revision), body: obj(row.body) };
+  // Normalization can otherwise turn an unknown source or string revision into a candidate.
+  if (kind === 'note' && id.startsWith('work-context-')) {
+    record.contextHead = row.source === 'current' && Number.isSafeInteger(row.revision) && row.revision > 0
+      && (!fromCache || row.contextHead === true);
+    if (fromCache && record.contextHead) record.contextStamp = str(row.contextStamp);
+  }
+  return record;
+}
+function normConflict(raw) {
+  const row = obj(raw);
+  const kind = str(row.kind);
+  const id = str(row.id);
+  if (!QUEUE_KINDS[kind] || !id) return null;
+  return {
+    slot: num(row.slot), changeId: str(row.changeId), source: row.source === 'legacy' ? 'legacy' : 'current',
+    id, kind, base: num(row.base), head: num(row.head), body: obj(row.body),
+  };
+}
+function normSession(raw) {
+  const row = obj(raw);
+  const id = str(row.id);
+  if (!id) return null;
+  return { id, role: str(row.role), cli: str(row.cli), taskId: str(row.taskId), state: str(row.state), host: str(row.host), log: strList(row.log) };
+}
+function normHost(raw) {
+  const row = obj(raw);
+  const id = str(row.id);
+  if (!id) return null;
+  return { id, name: str(row.name) || id, state: str(row.state), capabilities: strList(row.capabilities) };
+}
+function normDevice(raw) {
+  const row = obj(raw);
+  const id = str(row.id);
+  if (!id && !str(row.name)) return null;
+  return { id: id, name: str(row.name) || id, role: str(row.role) || str(row.kind), state: str(row.state), seen: str(row.lastSeen) || str(row.at) };
+}
+function normState(raw, fromCache = false) {
+  const row = obj(raw);
+  return {
+    schemaVersion: num(row.schemaVersion),
+    slots: num(row.slots),
+    storeId: str(row.storeId),
+    records: arr(row.records).map(record => normRecord(record, fromCache)).filter(Boolean),
+    conflicts: arr(row.conflicts).map(normConflict).filter(Boolean),
+    sessions: arr(row.sessions).map(normSession).filter(Boolean),
+    hosts: arr(row.hosts).map(normHost).filter(Boolean),
+    devices: arr(row.devices).map(normDevice).filter(Boolean),
+    desktopEditor: Object.hasOwn(row, 'desktopEditor') && row.desktopEditor === true,
+    capabilities: { sessions: obj(row.capabilities).sessions === true },
+  };
+}
+
+/* ───────── 상태: 서버 응답 + 이 기기의 대기열 ───────── */
+const state = {
+  view: 'bench', pane: 'list',
+  online: typeof navigator === 'undefined' || navigator.onLine !== false,
+  loaded: false, loadError: null, refreshing: false, actionBusy: false,
+  schemaVersion: 0, slots: 0, storeId: '',
+  desktopEditor: false,
+  records: [], conflicts: [], sessions: [], hosts: [], devices: [], capabilities: { sessions: false },
+  projectId: 'all', statusFilter: 'all', query: '', taskId: '', taskSource: '',
+  noteId: '', noteSource: '', noteQuery: '', sessionId: '', sessFilter: 'all', hostId: '',
+  queueScope: 'all', pickerOpen: false, newSession: { role: '', cli: '', host: '' },
+  drafts: {}, formError: null, creating: null,
+  queue: [], audit: [], preserved: {}, seq: 1, lastSync: 0, swState: '',
+};
+
+/* ───────── DOM 도우미: 문자열은 항상 텍스트 노드로만 들어간다 ───────── */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const root = document.getElementById('root');
+const toasts = document.getElementById('toasts');
+const live = document.getElementById('live');
+
+function appendKids(el, kids) {
+  for (const kid of kids) {
+    if (kid == null || kid === false) continue;
+    if (Array.isArray(kid)) appendKids(el, kid);
+    else el.appendChild(typeof kid === 'object' ? kid : document.createTextNode(String(kid)));
+  }
+}
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  const props = attrs || {};
+  for (const key of Object.keys(props)) {
+    const value = props[key];
+    if (value == null || value === false || key === 'value') continue;
+    if (key === 'class') el.className = value;
+    else if (key.slice(0, 2) === 'on') el.addEventListener(key.slice(2), value);
+    else if (key === 'checked' || key === 'disabled' || key === 'open') el[key] = true;
+    else el.setAttribute(key, value === true ? '' : String(value));
+  }
+  appendKids(el, kids);
+  if (props.value != null) el.value = props.value; // select는 option이 붙은 뒤에 값 지정
+  return el;
+}
+function s(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const key of Object.keys(attrs || {})) el.setAttribute(key, String(attrs[key]));
+  appendKids(el, kids);
+  return el;
+}
+function icon(name, cls) {
+  return s('svg', { class: 'ic' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', focusable: 'false' }, s('use', { href: '#i-' + name }));
+}
+function mark(cls) {
+  return s('svg', { class: cls || '', viewBox: '0 0 32 32', 'aria-hidden': 'true', focusable: 'false' }, s('use', { href: '#i-mark' }));
+}
+function statusGlyph(status, size) {
+  const px = size || 16;
+  const svg = s('svg', { width: px, height: px, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' });
+  if (status === 'done') {
+    appendKids(svg, [s('circle', { cx: 8, cy: 8, r: 6.5, fill: '#0d1017' }), s('path', { d: 'M5 8.3l2 2 4-4.4', fill: 'none', stroke: '#f6f4ef', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })]);
+  } else if (status === 'doing') {
+    appendKids(svg, [s('circle', { cx: 8, cy: 8, r: 5.75, fill: 'none', stroke: '#1f44ff', 'stroke-width': 1.5 }), s('path', { d: 'M8 2.25a5.75 5.75 0 010 11.5z', fill: '#1f44ff' })]);
+  } else if (status === 'review') {
+    appendKids(svg, [s('circle', { cx: 8, cy: 8, r: 5.75, fill: 'none', stroke: '#1f44ff', 'stroke-width': 1.5 }), s('circle', { cx: 8, cy: 8, r: 2.4, fill: '#1f44ff' })]);
+  } else {
+    svg.appendChild(s('circle', { cx: 8, cy: 8, r: 5.75, fill: 'none', stroke: '#8b8f9a', 'stroke-width': 1.5 }));
+  }
+  return svg;
+}
+
+/* ───────── 조회 ───────── */
+const recordsOf = (kind) => state.records.filter((r) => r.kind === kind);
+const sourceOf = row => row.source === 'legacy' ? 'legacy' : 'current';
+const matches = (row, kind, id, source) => row.kind === kind && row.id === id && sourceOf(row) === source;
+function recordOf(kind, id, source) {
+  const row = state.records.find(row => matches(row, kind, id, source || 'current'));
+  return row || (!source && state.records.find(row => matches(row, kind, id, 'legacy'))) || null;
+}
+let selectedConflict = null;
+function detailConflict(kind, id, source) {
+  const selected = selectedConflict;
+  if (!selected || !matches(selected, kind, id, source)) return conflictOf(kind, id, source);
+  return state.conflicts.find(c => matches(c, kind, id, source) &&
+    c.slot === selected.slot && c.changeId === selected.changeId) || null;
+}
+const conflictOf = (kind, id, source = 'current') => state.conflicts.find(c => matches(c, kind, id, source)) || null;
+const opOf = (kind, id, source = 'current') => state.queue.find(op => op.storeId === state.storeId && matches(op, kind, id, source)) || null;
+const selectedRecord = kind => recordOf(kind, state[kind + 'Id'], state[kind + 'Source']);
+function rowFid(prefix, rec) {
+  const duplicate = isLegacy(rec) && recordOf(rec.kind, rec.id, 'current');
+  return (duplicate ? 'legacy:' : '') + prefix + ':' + rec.id;
+}
+function ownerLabel(row) {
+  return '저장소 ' + (row.storeId ?? state.storeId) + ' · ' + (isLegacy(row) ? '레거시' : '현재') +
+    ' · ' + KIND_LABEL[row.kind] + ' ' + row.id;
+}
+const field = (rec, name) => str(obj(rec.body)[name]);
+const titleOf = (rec) => field(rec, 'title') || '(제목 없음)';
+const tagList = (text) => String(text).split(',').map((t) => t.trim()).filter(Boolean);
+const sessionMeta = (sess) => SSTATE[sess.state] || { label: sess.state || '상태 알 수 없음', icon: 'clock', cls: 'line' };
+const hostById = (id) => state.hosts.find((x) => x.id === id) || null;
+const hostLabel = (id) => { const host = hostById(id); return host ? host.name : id || '호스트 미지정'; };
+function ambiguousTask(id) {
+  return !!id && !!recordOf('task', id, 'current') && !!recordOf('task', id, 'legacy');
+}
+const uniqueTask = id => ambiguousTask(id) ? null : recordOf('task', id);
+const sessionsForTask = task => uniqueTask(task.id) !== task
+  ? [] : state.sessions.filter(session => session.taskId === task.id);
+const approvals = () => state.sessions.filter((x) => x.state === 'approval');
+const isLegacy = (rec) => rec.source === 'legacy';
+const isNarrow = () => (typeof matchMedia === 'function' ? matchMedia('(max-width:700px)').matches : false);
+const histories = new Map();
+const untagged = new WeakSet();
+// Old rows share the original current disk key. Once ownership is ambiguous,
+// leave that row untouched and use a source-qualified key for new writes.
+function separateHistory() {
+  const history = state.preserved;
+  for (const rec of state.records) {
+    if (!isLegacy(rec)) continue;
+    const key = historyKey(rec.kind, rec.id, 'current');
+    if (untagged.has(history[key])) {
+      history['unknown:' + key] = history[key];
+      delete history[key];
+    }
+  }
+}
+function historyFor(storeId) {
+  if (!histories.has(storeId)) histories.set(storeId, {});
+  return histories.get(storeId);
+}
+const historyKey = (kind, id, source) => (source === 'legacy' ? 'legacy:' : '') + kind + ':' + id;
+const preservedOf = (kind, id, source) => arr(state.preserved[historyKey(kind, id, source)]);
+function linkedTaskFor(note) {
+  const id = field(note, 'taskId');
+  return id && uniqueTask(id);
+}
+function canLink(note, task) {
+  return !isLegacy(note) && !conflictOf('note', note.id, note.source) &&
+    uniqueTask(task.id) === task;
+}
+
+function projectNames() {
+  const seen = new Set();
+  for (const rec of state.records) { const name = field(rec, 'project'); if (name) seen.add(name); }
+  return Array.from(seen).sort((a, b) => a.localeCompare(b, 'ko'));
+}
+function snapshot(kind, rec) {
+  const snap = {};
+  for (const name of FIELDS[kind]) snap[name] = field(rec, name);
+  return snap;
+}
+function show(name, value) {
+  if (name === 'status') return STATUS[value] || value || '(비어 있음)';
+  if (name === 'priority') return PRIORITY[value] || value || '(비어 있음)';
+  return value || '(비어 있음)';
+}
+const fieldNames = (names) => names.map((f) => FIELD_LABEL[f] || f).join(', ');
+function diffFields(kind, left, right) {
+  return FIELDS[kind].filter((name) => str(obj(left)[name]) !== str(obj(right)[name]));
+}
+function filteredTasks() {
+  const query = state.query.trim().toLowerCase();
+  return recordsOf('task').filter((t) => {
+    if (state.projectId !== 'all' && field(t, 'project') !== state.projectId) return false;
+    if (state.statusFilter !== 'all' && field(t, 'status') !== state.statusFilter) return false;
+    if (!query) return true;
+    return (t.id + ' ' + field(t, 'title') + ' ' + field(t, 'note')).toLowerCase().includes(query);
+  });
+}
+function filteredNotes() {
+  const query = state.noteQuery.trim().toLowerCase();
+  return recordsOf('note').filter((n) => {
+    if (state.projectId !== 'all' && field(n, 'project') !== state.projectId) return false;
+    if (!query) return true;
+    return (n.id + ' ' + field(n, 'title') + ' ' + field(n, 'tags') + ' ' + field(n, 'body')).toLowerCase().includes(query);
+  });
+}
+const filteredSessions = () => state.sessions.filter((x) => state.sessFilter === 'all' || x.state === state.sessFilter);
+
+/* ───────── 알림 ───────── */
+function toast(message, bad) {
+  const text = String(message);
+  live.textContent = text;
+  const el = h('div', { class: 'toast' + (bad ? ' bad' : '') }, text);
+  toasts.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+/* ───────── 대기열·보존본·감사 기록 ───────── */
+const volatileChanges = new WeakSet();
+function queueKey(op) { return op.changeId; }
+function queueRows(queue) {
+  return queue.map(obj).filter((op) => QUEUE_KINDS[str(op.kind)] && str(op.id) && str(op.changeId))
+    .map((op) => ({
+      changeId: str(op.changeId), storeId: str(op.storeId), kind: str(op.kind), id: str(op.id),
+      base: num(op.base), body: obj(op.body), source: op.source === 'legacy' ? 'legacy' : 'current',
+      ...(op.proposalId ? { proposalId: str(op.proposalId) } : {}),
+      ...(op.slot != null ? { review: op.review, attempted: op.attempted === true } : {}),
+      ...(op.slot == null && op.attempted === true ? { attempted: true } : {}),
+      slot: op.slot == null ? null : num(op.slot), seq: num(op.seq), at: num(op.at),
+      fields: strList(op.fields), title: str(op.title), fatal: str(op.fatal), inflight: false,
+    }))
+    .sort((a, b) => a.seq - b.seq);
+}
+async function loadLocal() {
+  state.queue = queueRows(await pAll('queue'));
+  state.seq = state.queue.reduce((max, op) => Math.max(max, op.seq), 0) + 1;
+  const audit = await pAll('audit');
+  state.audit = audit.map(obj).map((row) => ({ at: num(row.at), receipt: str(row.receipt), id: str(row.id), kind: str(row.kind), action: str(row.action), note: str(row.note) }))
+    .sort((a, b) => b.at - a.at).slice(0, 60);
+  const preserved = await pAll('preserved');
+  state.preserved = historyFor(state.storeId);
+  for (const row of preserved.map(obj)) {
+    const kind = str(row.kind);
+    const id = str(row.id);
+    if (!QUEUE_KINDS[kind] || !id) continue;
+    const history = historyFor(str(row.storeId) || state.storeId);
+    const key = historyKey(kind, id, row.source);
+    const items = arr(row.items).map(obj).map((item) => ({ label: str(item.label), at: num(item.at), body: obj(item.body) }));
+    if (row.source == null) untagged.add(items);
+    if (row.source !== 'current' && row.source !== 'legacy' && (history[key] || row.source != null)) {
+      history['unknown:' + key] = items;
+    } else {
+      if (untagged.has(history[key])) history['unknown:' + key] = history[key];
+      history[key] = items;
+    }
+  }
+  separateHistory();
+}
+async function addAudit(entry) {
+  const row = { at: num(entry.at) || Date.now(), receipt: str(entry.receipt), id: str(entry.id), kind: str(entry.kind), action: str(entry.action), note: str(entry.note) };
+  state.audit.unshift(row);
+  state.audit = state.audit.slice(0, 60);
+  await pPut('audit', String(row.at) + ':' + (row.receipt || row.id + ':' + state.seq), row);
+}
+function preservedKey(kind, id, source) {
+  if (source === 'legacy' || state.preserved['unknown:' + kind + ':' + id]) return JSON.stringify([state.storeId, source, kind, id]);
+  return (state.storeId || 'default') + '|' + kind + '|' + id;
+}
+async function addPreserved(kind, id, item, source) {
+  const key = historyKey(kind, id, source);
+  const items = preservedOf(kind, id, source).slice();
+  items.unshift({ label: str(item.label), at: num(item.at) || Date.now(), body: obj(item.body) });
+  const history = state.preserved;
+  const previous = history[key];
+  const next = items.slice(0, 12);
+  history[key] = next;
+  const saved = await pPut('preserved', preservedKey(kind, id, source), { storeId: state.storeId, source, kind, id, items: next });
+  if (!saved && history[key] === next) history[key] = previous;
+  return saved;
+}
+
+/* ───────── 쓰기: 큐에 먼저 적고(멱등) 보낸다 ───────── */
+function payloadOf(op) {
+  const payload = { changeId: op.changeId, source: op.source, kind: op.kind, id: op.id, base: op.base, body: op.body };
+  if (op.slot != null) payload.slot = op.slot;
+  return payload;
+}
+// wr2 binds both reviewed versions and the selected payload. Sort object keys
+// recursively, preserving array order and all extension fields.
+function resolutionMaterial(nonce, proposal, head, body) {
+  return JSON.stringify(['wr2', nonce, proposal.slot, proposal.source, proposal.kind,
+    String(proposal.id), proposal.changeId, proposal.base, proposal.head, proposal.body,
+    head.revision, head.body, body], (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value);
+}
+const guardedResolution = /^wr2\.([0-9a-f-]{36})\.([0-9a-f]{64})$/;
+
+// Synchronous SHA-256 for offline queues, including contexts without SubtleCrypto.
+// Encode JS code units little-endian, matching the server's utf16le input.
+const roundConstants = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+function resolutionDigest(text) {
+  const size = text.length * 2;
+  const data = new DataView(new ArrayBuffer(Math.ceil((size + 9) / 64) * 64));
+  for (let i = 0; i < text.length; i++) data.setUint16(i * 2, text.charCodeAt(i), true);
+  data.setUint8(size, 128);
+  data.setUint32(data.byteLength - 8, Math.floor(size / 0x20000000));
+  data.setUint32(data.byteLength - 4, size * 8);
+  const hash = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const w = new Uint32Array(64);
+  const rotate = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let offset = 0; offset < data.byteLength; offset += 64) {
+    let [a,b,c,d,e,f,g,h] = hash;
+    for (let i = 0; i < 64; i++) {
+      if (i < 16) w[i] = data.getUint32(offset + 4 * i);
+      else {
+        const x = w[i - 15], y = w[i - 2];
+        w[i] = w[i - 16] + (rotate(x,7) ^ rotate(x,18) ^ (x >>> 3)) +
+          w[i - 7] + (rotate(y,17) ^ rotate(y,19) ^ (y >>> 10));
+      }
+      const t1 = h + (rotate(e,6) ^ rotate(e,11) ^ rotate(e,25)) +
+        ((e & f) ^ (~e & g)) + roundConstants[i] + w[i];
+      const t2 = (rotate(a,2) ^ rotate(a,13) ^ rotate(a,22)) + ((a & b) ^ (a & c) ^ (b & c));
+      h = g; g = f; f = e; e = (d + t1) | 0;
+      d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    [a,b,c,d,e,f,g,h].forEach((word, i) => { hash[i] += word; });
+  }
+  return Array.from(hash, word => word.toString(16).padStart(8, '0')).join('');
+}
+
+ // Local only. A changed request or re-keyed row cannot inherit a prior review.
+function resolutionIntent(op) {
+  return JSON.stringify([op.storeId, op.proposalId, op.seq, op.at, payloadOf(op)]);
+}
+function resolutionState(op) {
+  const guard = guardedResolution.exec(op.changeId);
+  if (!guard || op.storeId !== state.storeId || !op.proposalId || op.review !== resolutionIntent(op) ||
+      !Number.isSafeInteger(op.slot) || op.slot < 1) return 'hold';
+  const rec = recordOf(op.kind, op.id, op.source);
+  const slots = state.conflicts.filter(c => c.slot === op.slot);
+  if (!rec || !uniqueHeads(state.records)) return 'hold';
+  if (!slots.length && op.attempted && rec.revision > op.base && state.slots > op.slot) return 'uncertain';
+  return slots.length === 1 && slots[0].changeId === op.proposalId &&
+    matches(slots[0], op.kind, op.id, op.source) && rec.revision === op.base &&
+    resolutionDigest(resolutionMaterial(guard[1], slots[0], rec, op.body)) === guard[2] ? 'open' : 'hold';
+}
+function resolutionHint(op) {
+  if (state.desktopEditor && op.storeId === state.storeId) return desktopConflictHint;
+  if (resolutionState(op) === 'hold') return '이전 선택 보류 · 대기열에서 취소하고 최신 버전을 확인하세요';
+  return op.attempted ? '결과 미확인 · 수동 동기화로 확인하세요' : '충돌 정리 대기 · 수동 동기화가 필요합니다';
+}
+const desktopConflictHint = '읽기 전용 · 데스크톱 소유자가 충돌을 정리해야 합니다';
+function desktopReceiptNote(response, op) {
+  const r = response.receipt;
+  if (!r || typeof r !== 'object' || Array.isArray(r) || !appliedContext(response, op) ||
+      !Number.isSafeInteger(r.revision) || !Number.isSafeInteger(r.slot) || r.slot < 1 ||
+      typeof r.duplicate !== 'boolean' || !['local', 'pending', 'uncertain'].includes(response.delivery)) return '';
+  const delivery = { local: '로컬 저장 확인', pending: '로컬 저장 · 전달 대기', uncertain: '로컬 저장 · 전달 미확인' };
+  return delivery[response.delivery] + (r.duplicate ? ' · 기존 저장 확인' : '');
+}
+function validResolution(response, op, recovery, slots) {
+  const r = response.receipt;
+  if (!r || r.durable !== true || typeof r.duplicate !== 'boolean' ||
+      !Number.isSafeInteger(r.slot) || r.slot <= op.slot ||
+      typeof r.digest !== 'string' || !/^[0-9a-f]{64}$/.test(r.digest) ||
+      r.changeId !== 'r' + op.slot + '.' + op.changeId ||
+      !['source', 'kind', 'id', 'base'].every(key => r[key] === op[key]) ||
+      [response, r].some(row => Object.hasOwn(row, 'storeId') && row.storeId !== op.storeId)) return false;
+  if (response.conflict === true) return !recovery && r.status === 'conflict' &&
+    Number.isSafeInteger(r.head) && r.head > op.base && r.revision === null;
+  return response.conflict === false && r.status === 'applied' && r.head === op.base &&
+    r.revision === op.base + 1 && (!recovery || (r.duplicate && r.slot <= slots));
+}
+function sameChange(row, submitted) {
+  return row && row.storeId === submitted.storeId && row.proposalId === submitted.proposalId &&
+    (submitted.slot == null || (row.review === submitted.review && row.seq === submitted.seq && row.at === submitted.at)) &&
+    JSON.stringify(payloadOf(row)) === JSON.stringify(payloadOf(submitted));
+}
+// A merge replaces only the version we read. An ACK retires the submitted
+// ID, moving a peer's newer contents to a fresh ID in the same transaction.
+async function replaceQueued(submitted, merge = null, cancel = false) {
+  const key = queueKey(submitted);
+  let replacement = merge, matched = false;
+  const update = (saved, put, remove) => {
+    // A peer may already have dispatched what this tab still sees as unsent.
+    const matches = sameChange(saved, submitted) && !(merge && saved.attempted);
+    matched = !!matches;
+    if (cancel) {
+      if (matches) remove();
+      return;
+    }
+    if (saved && !matches && !merge) {
+      replacement = { ...saved, changeId: uuid(), inflight: false };
+      delete replacement.attempted;
+      delete replacement.review;
+    }
+    if (replacement?.changeId === key) throw new Error('변경 식별자 중복');
+    if (replacement) put(replacement);
+    if (saved && (matches || !merge)) remove();
+  };
+  const stored = await withQueueRow(key, update);
+  return { stored, replacement, matched };
+}
+// Keep the final read and the synchronous decision in one storage operation.
+async function withQueueRow(key, update) {
+  try {
+    if (persist.mode === 'idb') {
+      await new Promise((resolve, reject) => {
+        const tx = persist.db.transaction('queue', 'readwrite');
+        const rows = tx.objectStore('queue');
+        const read = rows.get(key);
+        const reportsCommit = 'oncomplete' in tx;
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new Error('저장 실패'));
+        read.onerror = () => reject(read.error);
+        read.onsuccess = () => {
+          try {
+            update(read.result, row => rows.put(row, row.changeId), () => rows.delete(key));
+            if (!reportsCommit) resolve();
+          } catch (error) {
+            tx.abort?.();
+            reject(error);
+          }
+        };
+      });
+    } else if (persist.mode === 'ls') {
+      const prefix = LS_PREFIX + 'queue.';
+      const write = () => update(parseJson(localStorage.getItem(prefix + key)),
+        row => localStorage.setItem(prefix + row.changeId, JSON.stringify(row)),
+        () => localStorage.removeItem(prefix + key));
+      const locks = typeof navigator !== 'undefined' && navigator.locks;
+      if (locks?.request) await locks.request(prefix + 'write', write);
+      else write();
+    } else {
+      update(persist.mem.get(memKey('queue', key)),
+        row => persist.mem.set(memKey('queue', row.changeId), row),
+        () => persist.mem.delete(memKey('queue', key)));
+    }
+    return true;
+  } catch (error) {
+    persist.error = str(error && error.message) || '저장 실패';
+    return false;
+  }
+}
+async function acknowledge(op, submitted) {
+  const { stored, replacement, matched } = await replaceQueued(submitted);
+  op.inflight = false;
+  if (!stored) {
+    toast('대기열 정리 실패 · 저장소를 확인하세요', true);
+    if (submitted.slot != null) return false;
+  }
+  // Never discard an independent edit in this page just because disk matched.
+  for (const local of state.queue.slice()) {
+    if (local.changeId !== submitted.changeId) continue;
+    if (sameChange(local, submitted) ||
+        (replacement && sameChange(local, { ...replacement, changeId: submitted.changeId }))) {
+      state.queue = state.queue.filter(row => row !== local);
+    } else {
+      lostAttempts.delete(local);
+      local.changeId = uuid();
+      delete local.attempted;
+      delete local.review;
+      local.inflight = false;
+      if (!await pPut('queue', local.changeId, local)) toast('대기열 저장 실패', true);
+    }
+  }
+  if (replacement) state.queue.push(...queueRows([replacement]));
+  return matched;
+}
+
+/** 아직 보내지 못한 같은 항목의 변경은 하나로 합친다 (base가 어긋나 스스로 충돌하지 않게 한다). */
+function mergeTarget(kind, id, slot, source = 'current') {
+  if (slot != null) return null;
+  return state.queue.find((op) => op.storeId === state.storeId && matches(op, kind, id, source) && op.slot == null && !op.attempted && !op.fatal && !op.inflight) || null;
+}
+async function submitChange(kind, id, body, options) {
+  const opts = options || {};
+  const slot = opts.slot == null ? null : num(opts.slot);
+  if (state.desktopEditor && (slot != null || opts.proposalId || conflictOf(kind, id, sourceOf(opts)))) {
+    toast(desktopConflictHint, true);
+    return { failed: desktopConflictHint };
+  }
+  const merged = mergeTarget(kind, id, slot, sourceOf(opts));
+  let changeId;
+  try { changeId = uuid(); } catch (error) { toast(str(error.message), true); return { failed: str(error.message) }; }
+  const op = merged ? {
+    ...merged, changeId, body: obj(body), at: Date.now(), title: str(opts.title) || merged.title,
+    fields: [...new Set([...merged.fields, ...strList(opts.fields)])],
+  } : {
+    changeId, storeId: state.storeId, kind, id,
+    base: num(opts.base), body: obj(body), source: opts.source === 'legacy' ? 'legacy' : 'current',
+    ...(opts.proposalId ? { proposalId: opts.proposalId } : {}),
+    slot, seq: state.seq++, at: Date.now(), fields: strList(opts.fields), title: str(opts.title), fatal: '', inflight: false,
+  };
+  // Keep incomplete choices queued without a wr2 guard so resolutionState holds them.
+  const holdChoice = slot != null && (!opts.proposal || !opts.reviewed || !op.proposalId);
+  if (slot != null && !holdChoice) {
+    const material = resolutionMaterial(changeId, opts.proposal, opts.reviewed, op.body);
+    op.changeId = 'wr2.' + changeId + '.' + resolutionDigest(material);
+    op.review = resolutionIntent(op);
+  }
+  if (merged) merged.inflight = true;
+  const resultRow = merged && await replaceQueued(merged, op);
+  const stored = merged ? resultRow.stored : await pPut('queue', queueKey(op), op);
+  if (resultRow?.matched && lostAttempts.has(merged)) lostAttempts.set(op, lostAttempts.get(merged));
+  if (merged) {
+    merged.inflight = false;
+    if (stored && resultRow.matched) state.queue = state.queue.filter(row => row !== merged);
+  }
+  if (!stored) volatileChanges.add(op);
+  state.queue.push(op);
+  if (stored && persist.mode !== 'memory' && opts.onQueued) await opts.onQueued();
+  if (!stored && !state.online) toast('이 브라우저에 대기열을 저장하지 못했습니다 · 탭을 닫으면 사라집니다', true);
+  if (!state.online || holdChoice) {
+    toast(slot != null ? resolutionHint(op) : op.id + ' 대기열에 추가 · 연결되면 보냅니다');
+    render('detail-head');
+    return { queued: true };
+  }
+  render('detail-head');
+  const result = await flush(null, op);
+  if (slot != null) {
+    if (!result.sent && !result.failed && state.queue.includes(op)) toast(resolutionHint(op));
+    render('detail-head');
+    return result;
+  }
+  if (result.desktopNote) return result;
+  if (result.sent) toast(op.id + ' 저장됨' + (result.conflicted ? ' · 충돌로 보류되었습니다' : ''), result.conflicted);
+  else if (result.failed) toast(op.id + (state.desktopEditor ? ' · ' : ' 전송 실패 · ') + result.failed, true);
+  else toast(op.id + ' 대기열에 추가 · 연결되면 보냅니다');
+  return result;
+}
+
+// Order snapshot replacements and targeted invalidations in this page.
+let snapshotTail = Promise.resolve();
+let refreshVersion = 0;
+function invalidateRead() {
+  ++refreshVersion;
+  state.refreshing = false;
+  if (recovering) {
+    recovering.invalid = true;
+    recovering.resume = null;
+  }
+}
+let sendingContext = null;
+// Page-local ownership follows only a committed replacement of this exact row.
+// A peer loading the same queue ID cannot inherit another page's attempts.
+const lostAttempts = new WeakMap();
+function writeSnapshot(work) {
+  const result = snapshotTail.then(work);
+  snapshotTail = result.catch(() => {});
+  return result;
+}
+function invalidateContext(data, edit) {
+  if (!edit || data.storeId !== edit.storeId) return false;
+  let changed = false;
+  for (const row of arr(data.records)) {
+    if (row && row.kind === 'note' && row.id === edit.id && row.contextHead === true) {
+      delete row.contextHead;
+      changed = true;
+    }
+  }
+  return changed;
+}
+// Keep generations outside snapshots so a late writer cannot roll them back.
+function contextKey(storeId, id) {
+  return 'context:' + JSON.stringify([storeId, id]);
+}
+function attemptKey(key, changeId, token) {
+  return key + ':pending:' + JSON.stringify([changeId, token]);
+}
+function contextGeneration(key, pendingKeys) {
+  const prefix = key + ':pending:';
+  const epoch = key + ':generation';
+  // Keep legacy pending markers closed. Read both generations and all
+  // outstanding attempts together, including attempts from other tabs.
+  const stamp = (legacy, current, pending) => {
+    const valid = value => value === undefined || (typeof value === 'string' && value.startsWith('ack:') && value.length > 4);
+    if (pending || !valid(legacy) || !valid(current)) return null;
+    return current ? JSON.stringify([legacy || '', current]) : legacy || '';
+  };
+  try {
+    if (persist.mode === 'idb') {
+      const cache = persist.db.transaction('cache', 'readonly').objectStore('cache');
+      return Promise.all([idbRequest(cache.get(key)), idbRequest(cache.get(epoch)),
+        idbRequest(cache.getKey(IDBKeyRange.bound(prefix, prefix + '\uffff')))])
+        .then(([legacy, current, pending]) => stamp(legacy, current, pending !== undefined), () => null);
+    }
+    if (persist.mode === 'ls') {
+      const base = LS_PREFIX + 'cache.';
+      const read = name => {
+        const raw = localStorage.getItem(base + name);
+        return raw === null ? undefined : JSON.parse(raw);
+      };
+      if (pendingKeys) {
+        if (pendingKeys.has(key)) return null;
+      } else {
+        for (let i = 0; i < localStorage.length; i++) {
+          if (localStorage.key(i).startsWith(base + prefix)) return null;
+        }
+      }
+      return stamp(read(key), read(epoch), false);
+    }
+    for (const name of persist.mem.keys()) if (name.startsWith(memKey('cache', prefix))) return null;
+    return stamp(persist.mem.get(memKey('cache', key)), persist.mem.get(memKey('cache', epoch)), false);
+  } catch (error) { return null; }
+}
+async function contextGenerations(data, beforeGet = false) {
+  const keys = new Set(data.records.filter(row => row.kind === 'note' && row.id.startsWith('work-context-'))
+    .map(row => contextKey(data.storeId, row.id)));
+  const prefix = 'context:';
+  let names, pendingKeys;
+  if (persist.mode === 'ls' && (beforeGet || keys.size)) {
+    // Scan and read stamps synchronously within this pass only.
+    try { names = localContextKeys(prefix); }
+    catch (error) { return null; }
+    pendingKeys = new Set();
+    for (const name of names) {
+      // The delimiter can also occur inside a JSON string.
+      for (let i = name.indexOf(':pending:'); i >= 0; i = name.indexOf(':pending:', i + 1)) {
+        pendingKeys.add(name.slice(0, i));
+      }
+    }
+    // A different store may have only an attempt and no generation yet.
+    if (beforeGet) for (const key of pendingKeys) names.push(key);
+  }
+  if (beforeGet) {
+    // The GET may return another store. Capture its stamps without loading snapshots.
+    try { names ??= await contextCacheKeys(prefix); }
+    catch (error) { names = []; } // Unseen keys cannot match a nonempty generation.
+    for (const name of names) {
+      const key = name.endsWith(':generation') ? name.slice(0, -':generation'.length) : name;
+      const pair = parseJson(key.slice(prefix.length));
+      if (Array.isArray(pair) && pair.length === 2 && typeof pair[1] === 'string' &&
+          pair[1].startsWith('work-context-') && key === contextKey(...pair)) keys.add(key);
+    }
+  }
+  const generations = new Map();
+  await Promise.all(Array.from(keys, async key => {
+    generations.set(key, await contextGeneration(key, pendingKeys));
+  }));
+  return generations;
+}
+async function checkContextHeads(data, beforeGet) {
+  const current = await contextGenerations(data);
+  for (const row of data.records) {
+    if (!row.contextHead) continue;
+    const key = contextKey(data.storeId, row.id);
+    const stamp = beforeGet ? (beforeGet.has(key) ? beforeGet.get(key) : '') : row.contextStamp ?? '';
+    if (beforeGet === null || !current || stamp === null || current.get(key) !== stamp) delete row.contextHead;
+    else if (stamp) row.contextStamp = stamp;
+  }
+}
+async function protectContext(edit) {
+  const key = 'state:' + (edit.storeId || 'default');
+  const cached = obj(await pGet('cache', key, true));
+  if (invalidateContext(obj(cached.data), edit) && !await pPut('cache', key, cached)) {
+    throw new Error('컨텍스트 저장 실패');
+  }
+  if (!await pPut('cache', edit.marker, 'pending')) {
+    throw new Error('컨텍스트 저장 실패');
+  }
+}
+function localContextKeys(prefix) {
+  const base = LS_PREFIX + 'cache.';
+  const names = [];
+  const count = localStorage.length;
+  for (let i = 0; i < count; i++) {
+    const name = localStorage.key(i);
+    if (name.startsWith(base + prefix)) names.push(name.slice(base.length));
+  }
+  if (localStorage.length !== count) throw new Error('컨텍스트 저장소 변경');
+  return names;
+}
+async function contextCacheKeys(prefix) {
+  let names = [];
+  if (persist.mode === 'idb') {
+    const cache = persist.db.transaction('cache', 'readonly').objectStore('cache');
+    names = await idbRequest(cache.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff')));
+  } else if (persist.mode === 'ls') {
+    return localContextKeys(prefix);
+  } else {
+    const base = memKey('cache', '');
+    for (const name of persist.mem.keys()) if (name.startsWith(base + prefix)) names.push(name.slice(base.length));
+  }
+  return names;
+}
+async function settledContextMarkers(op, discarded) {
+  const key = contextKey(op.storeId, op.id);
+  const prefix = key + ':pending:[' + JSON.stringify(op.changeId) + ',';
+  const names = await contextCacheKeys(prefix);
+  const markers = [];
+  for (const marker of names) {
+    const status = await pGet('cache', marker, true);
+    if (status === 'rejected' || (!discarded && status === 'uncertain')) markers.push(marker);
+  }
+  return markers;
+}
+async function finishContext(op, markers, guard = null) {
+  const key = contextKey(op.storeId, op.id);
+  // Rotate before deleting. A crash between writes leaves protection active.
+  let generation;
+  try { generation = uuid(); } catch (error) { return false; }
+  op.epoch = 'ack:' + generation;
+  if (persist.mode === 'idb') {
+    try {
+      return await new Promise(resolve => {
+        const tx = persist.db.transaction('cache', 'readwrite');
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = () => resolve(false);
+        const cache = tx.objectStore('cache');
+        const commit = () => {
+          cache.put('ack:' + generation, key + ':generation');
+          for (const marker of markers) cache.delete(marker);
+        };
+        if (!guard) return commit();
+        const epoch = cache.get(key + ':generation');
+        const reads = markers.map(marker => cache.get(marker));
+        reads[reads.length - 1].onsuccess = () => {
+          if (epoch.result === guard.epoch && reads.every(read => read.result === 'uncertain') && guard.current()) commit();
+          else tx.abort();
+        };
+      });
+    } catch (error) { return false; }
+  }
+  if (guard) {
+    // Check and retire exact tokens synchronously within this storage pass.
+    if (persist.mode !== 'ls') return false;
+    const prefix = LS_PREFIX + 'cache.';
+    const read = name => parseJson(localStorage.getItem(prefix + name));
+    if (read(key + ':generation') !== guard.epoch || !guard.current() ||
+        markers.some(marker => read(marker) !== 'uncertain')) return false;
+    localStorage.setItem(prefix + key + ':generation', JSON.stringify('ack:' + generation));
+    for (const marker of markers) localStorage.removeItem(prefix + marker);
+    return true;
+  }
+  if (!await pPut('cache', key + ':generation', 'ack:' + generation)) return false;
+  for (const marker of markers) if (!await pDel('cache', marker)) return false;
+  return true;
+}
+function appliedContext(response, op) {
+  if (response.conflict !== false || (Object.hasOwn(response, 'storeId') && response.storeId !== op.storeId) ||
+      op.source !== 'current' || op.slot != null ||
+      !op.storeId.trim() || !Number.isSafeInteger(op.base) || op.base < 0) return false;
+  const receipt = response.receipt;
+  return receipt === 'applied' || (receipt?.status === 'applied' && receipt.durable === true &&
+    (!Object.hasOwn(receipt, 'storeId') || receipt.storeId === op.storeId) &&
+    receipt.head === op.base && receipt.revision === op.base + 1 &&
+    ['changeId', 'kind', 'id', 'source', 'base'].every(field => receipt[field] === op[field]));
+}
+async function reconcileContext(data, { op, markers, epoch }, version) {
+  const current = () => version === refreshVersion && state.storeId === op.storeId &&
+    !sendingContext && !opOf('note', op.id) && !state.drafts[draftKey('note', op)];
+  if (!current() || data.storeId !== op.storeId || data.conflicts.some(c => c.kind === 'note' && c.id === op.id)) return false;
+  const head = eligibleContext(op.body.project, data.records);
+  if (!head || head.id !== op.id || head.revision !== op.base + 1 ||
+      Object.keys(head.body).length !== Object.keys(op.body).length ||
+      !Object.keys(op.body).every(k => Object.hasOwn(head.body, k) && head.body[k] === op.body[k])) return false;
+  return finishContext(op, markers, { epoch, current });
+}
+let flushing = false;
+async function manualSync() {
+  const ops = new Map(state.queue.map(op => [op, JSON.stringify(payloadOf(op))]));
+  const fresh = await refreshState();
+  if (fresh && confirmed(fresh)) await flush({ ...fresh, manual: true, ops });
+}
+// Sync and recovery carry a confirmed read. An edit or retry owns only its
+// queued row. A direct drain can use the cached store when only POST works.
+async function flush(replay = null, target = null, retry = false) {
+  if (flushing) return { sent: 0, conflicted: false, failed: '' };
+  flushing = true;
+  const drain = replay || { storeId: state.storeId, version: refreshVersion };
+  const current = () => replay ? confirmed(replay) :
+    pageVisible() && drain.storeId === state.storeId && drain.version === refreshVersion;
+  const intent = target && JSON.stringify(payloadOf(target));
+  const unchanged = op => op.storeId === drain.storeId &&
+    (!target || intent === JSON.stringify(payloadOf(op))) &&
+    (!replay || replay.ops.get(op) === JSON.stringify(payloadOf(op)));
+  const outcome = { sent: 0, conflicted: false, failed: '' };
+  let dirty = false;
+  const reconciliations = [];
+  try {
+    const ops = state.queue.filter(op => (!target || op === target) && (retry || !op.fatal) &&
+      op.storeId && op.storeId === drain.storeId).sort((a, b) => a.seq - b.seq);
+    // Try uncertain desktop rows first, but let skipped rows yield to other edits.
+    const desktopReplay = state.desktopEditor && replay;
+    if (desktopReplay) ops.sort((a, b) => Number(!!b.attempted) - Number(!!a.attempted));
+    for (const op of ops) {
+      const recoveringAttempt = desktopReplay && op.attempted;
+      if (op.inflight || !state.queue.includes(op)) continue;
+      if (!current()) break;
+      if (!unchanged(op)) continue;
+      if (replay) {
+        if (!await persistedChange(op, false, replay.manual)) continue;
+        if (!current()) break;
+        if (!unchanged(op) || !state.queue.includes(op) || op.inflight || op.fatal) continue;
+      }
+      const fatal = op.fatal;
+      const resolving = op.slot != null;
+      if (state.desktopEditor && conflictOf(op.kind, op.id, op.source)) continue;
+      if (!resolving && op.proposalId) continue;
+      let recovery = false;
+      if (resolving) {
+        if (state.desktopEditor) continue;
+        if ((replay && !replay.manual) || state.refreshing || !foreground()) break;
+        // Each choice needs its own read, including siblings in a manual batch.
+        const fresh = await refreshState();
+        if (!fresh || !confirmed(fresh) || fresh.storeId !== drain.storeId) break;
+        drain.version = fresh.version;
+        if (state.desktopEditor) break;
+        if (!current() || !unchanged(op) || !state.queue.includes(op) || op.inflight || op.fatal !== fatal) continue;
+        const status = resolutionState(op);
+        recovery = status === 'uncertain';
+        if (status === 'hold' || (recovery && !replay?.manual && !retry)) {
+          toast(resolutionHint(op), true);
+          continue;
+        }
+        if (volatileChanges.has(op) || persist.mode === 'memory') {
+          toast('대기열을 저장할 수 없어 충돌 정리를 보류했습니다', true);
+          continue;
+        }
+      }
+      let response;
+      op.inflight = true;
+      if (op.kind === 'note' && op.id.startsWith('work-context-')) {
+        // Protect before sending so a storage failure never requires replaying an acknowledgement.
+        sendingContext = { storeId: op.storeId || state.storeId, id: op.id, changeId: op.changeId };
+        try {
+          sendingContext.marker = attemptKey(contextKey(sendingContext.storeId, op.id), op.changeId, uuid());
+          // A retry can reconcile earlier failures, never another tab's active POST.
+          sendingContext.markers = await settledContextMarkers(sendingContext, false);
+          await writeSnapshot(() => protectContext(sendingContext));
+          sendingContext.markers.push(sendingContext.marker);
+        } catch (error) {
+          op.inflight = false;
+          sendingContext = null;
+          outcome.failed = str(error && error.message) || '컨텍스트 저장 실패';
+          break;
+        }
+        if (!current() || state.refreshing || sendingContext.storeId !== state.storeId ||
+            (replay && (!await persistedChange(op, true, replay.manual) || !current())) ||
+            !unchanged(op) || !state.queue.includes(op) || !op.inflight || op.fatal !== fatal) {
+          // No POST occurred, so only this attempt can be retired.
+          if (!await finishContext(sendingContext, [sendingContext.marker])) {
+            outcome.failed = '컨텍스트 저장 실패';
+          }
+          op.inflight = false;
+          sendingContext = null;
+          if (replay && confirmed(replay) && !outcome.failed) continue;
+          break;
+        }
+      } else if (state.refreshing) {
+        // A pending read may switch stores. Leave the edit queued.
+        op.inflight = false;
+        break;
+      }
+      const desktop = !resolving && (state.desktopEditor || op.attempted === true);
+      let desktopNote = '';
+      const slots = state.slots;
+      const submitted = { storeId: op.storeId, proposalId: op.proposalId, review: op.review,
+        seq: op.seq, at: op.at, ...JSON.parse(JSON.stringify(payloadOf(op))) };
+      let request;
+      const ready = (saved, put) => {
+        if (!current() || state.refreshing || !unchanged(op) || !state.queue.includes(op) ||
+            !op.inflight || op.fatal !== fatal || !sameChange(op, submitted)) return false;
+        if (resolving && state.desktopEditor) return false;
+        if (op.kind === 'note' && ambiguousTask(op.body.taskId) &&
+            field(recordOf('note', op.id, op.source) || {}, 'taskId') !== op.body.taskId) return;
+        if (resolving && (!put || !confirmed(drain) || !saved || saved.review !== op.review ||
+            saved.review !== resolutionIntent(saved) || !!saved.attempted !== !!op.attempted ||
+            resolutionState(op) !== (recovery ? 'uncertain' : 'open'))) return;
+        if (put) {
+          if (!sameChange(saved, submitted) || str(saved.fatal) !== fatal ||
+              num(saved.seq) !== op.seq || num(saved.at) !== op.at ||
+              (persist.mode !== 'memory' && saved.inflight) ||
+              (replay && !replay.manual && !eligibleChange(saved))) return;
+        }
+        return true;
+      };
+      const dispatch = (saved, put) => {
+        if (!ready(saved, put) || (resolving && saved.attempted !== true) ||
+            (desktop && put && saved.attempted !== true)) return;
+        if (put && retry && fatal) put({ ...saved, fatal: '', inflight: false });
+        op.fatal = '';
+        request = apiPost(submitted.slot == null ? '/api/change' : '/api/resolve', payloadOf(submitted));
+        // The transaction may complete after the network promise settles.
+        request.catch(() => {});
+      };
+      // Commit uncertainty first, then compare the durable row again at POST.
+      if ((resolving || (desktop && !volatileChanges.has(op))) && !op.attempted) {
+        let marked = false;
+        const committed = await withQueueRow(queueKey(op), (saved, put) => {
+          if (!ready(saved, put)) return;
+          put({ ...saved, attempted: true });
+          marked = true;
+        });
+        if (committed && marked) op.attempted = true;
+        else if (!committed) toast('전송 기록을 저장하지 못했습니다', true);
+      }
+      if (volatileChanges.has(op) && (!replay || replay.manual)) {
+        if (desktop) op.attempted = true;
+        dispatch();
+      }
+      else await withQueueRow(queueKey(op), dispatch);
+      if (!request) {
+        if (sendingContext && !await finishContext(sendingContext, [sendingContext.marker])) {
+          outcome.failed = '컨텍스트 저장 실패';
+        }
+        sendingContext = null;
+        op.inflight = false;
+        if (outcome.failed || !current()) break;
+        continue;
+      }
+      try {
+        response = await request;
+        if (desktop) {
+          desktopNote = desktopReceiptNote(response, submitted);
+          if (!desktopNote) throw new Error('저장 결과 미확인');
+        }
+        if (resolving && !validResolution(response, submitted, recovery, slots)) {
+          throw new Error('충돌 정리 결과를 확인할 수 없습니다');
+        }
+      } catch (error) {
+        if (sendingContext) {
+          const saved = await pPut('cache', sendingContext.marker, !desktop && error.rejected ? 'rejected' : 'uncertain');
+          if (saved && error.offline && sameChange(op, submitted) && submitted.storeId === sendingContext.storeId) {
+            const attempts = lostAttempts.get(op) || [];
+            attempts.push({ marker: sendingContext.marker, changeId: submitted.changeId, base: submitted.base });
+            lostAttempts.set(op, attempts);
+          }
+        }
+        op.inflight = false;
+        sendingContext = null;
+        if (resolving) {
+          toast(error.status ? '충돌 정리 거부 · ' + error.message : '결과 미확인 · 수동 동기화로 확인하세요', true);
+          if (!error.status) {
+            if (error.offline) { setOnline(false); render(); }
+            else dirty = true;
+            break;
+          }
+        }
+        if (error.offline) { setOnline(false); break; }
+        op.fatal = desktop ? '로컬 저장 결과 미확인 · 같은 변경으로 다시 확인하세요' : str(error.message) || '전송 실패';
+        outcome.failed = op.fatal;
+        if (!volatileChanges.has(op)) await withQueueRow(queueKey(op), (saved, put) => {
+          if (sameChange(saved, submitted) && !saved.fatal) put({ ...saved, fatal: op.fatal, inflight: false });
+        });
+        dirty = true;
+        if (desktop) break;
+        continue;
+      }
+      let reconciliation;
+      if (sendingContext) {
+        // A failed write leaves the pending marker in place. Never replay an ACK.
+        if (!await finishContext(sendingContext, sendingContext.markers)) {
+          toast('컨텍스트 저장 실패', true);
+        } else if (lostAttempts.has(op) && sameChange(op, submitted) && appliedContext(response, submitted)) {
+          const prefix = contextKey(submitted.storeId, submitted.id) + ':pending:';
+          const markers = lostAttempts.get(op)
+            .filter(a => a.base === submitted.base && a.changeId !== submitted.changeId && a.marker.startsWith(prefix))
+            .map(a => a.marker);
+          if (markers.length) reconciliation = { op: submitted, markers, epoch: sendingContext.epoch };
+        }
+        // Reject older GETs without reviving a superseded or suspended drain.
+        if (drain.version === refreshVersion) drain.version++;
+        ++refreshVersion;
+        invalidateContext(state, sendingContext);
+        sendingContext = null;
+        state.refreshing = false;
+      }
+      const matched = await acknowledge(op, submitted);
+      if (matched && reconciliation) reconciliations.push(reconciliation);
+      const conflicted = response.conflict === true;
+      if (resolving && matched) toast(conflicted ? '충돌이 남아 있습니다 · 최신 버전을 다시 선택하세요' :
+        op.id + ' 충돌 정리 완료 · 선택하지 않은 버전은 보존본에 남았습니다', conflicted);
+      if (conflicted) outcome.conflicted = true;
+      outcome.sent += 1;
+      dirty = true;
+      if (desktop) {
+        outcome.desktopNote = desktopNote;
+        toast(op.id + ' · ' + desktopNote);
+      }
+      await addAudit({
+        receipt: resolving || desktop ? response.receipt.changeId : str(response.receipt), id: op.id, kind: op.kind,
+        action: op.slot == null ? 'change' : 'resolve',
+        note: desktop ? desktopNote : conflicted ? '충돌 보류' : op.slot == null ? '반영' : '충돌 정리 · 슬롯 ' + op.slot,
+      });
+      if (recoveringAttempt) break;
+    }
+  } finally {
+    flushing = false;
+  }
+  if (dirty && current()) await refreshState(null, reconciliations); // 계약: POST 뒤에는 다시 읽는다
+  return outcome;
+}
+async function retryOp(op) {
+  if (state.desktopEditor && op.slot != null) return;
+  if (op.storeId !== state.storeId || op.inflight || !state.queue.includes(op)) return;
+  await flush(null, op, true);
+  render();
+}
+async function cancelOp(op) {
+  if (op.inflight || !state.queue.includes(op)) return;
+  if (op.kind === 'note' && op.id.startsWith('work-context-')) {
+    op.inflight = true;
+    const edit = { ...op, storeId: op.storeId || state.storeId };
+    try {
+      const markers = await settledContextMarkers(edit, true);
+      if (markers.length) {
+        if (!await finishContext(edit, markers)) throw new Error('컨텍스트 저장 실패');
+        invalidateContext(state, edit);
+      }
+    } catch (error) {
+      op.inflight = false;
+      toast('컨텍스트 저장 실패', true);
+      return;
+    }
+  }
+  op.inflight = true;
+  const result = volatileChanges.has(op) ? { stored: true, matched: true } : await replaceQueued(op, null, true);
+  op.inflight = false;
+  if (!result.stored || !result.matched) {
+    toast('대기열 변경을 확인할 수 없습니다. 새로고침 후 다시 시도하세요.', true);
+    return;
+  }
+  state.queue = state.queue.filter((x) => x !== op);
+  toast(op.id + ' 대기 중인 변경을 취소했습니다');
+  render();
+}
+
+/* ───────── 읽기 ───────── */
+function markOnline() { if (!state.online) { state.online = true; } }
+function setOnline(next) {
+  if (state.online === next) return;
+  state.online = next;
+  if (!next) clearTerminal();
+  if (!next) toast('오프라인 — 작업·노트 편집은 대기열에 쌓입니다');
+}
+function keepSelections() {
+  for (const kind of ['task', 'note']) {
+    const row = selectedRecord(kind) || recordsOf(kind)[0];
+    state[kind + 'Id'] = row?.id || '';
+    state[kind + 'Source'] = row?.source || '';
+  }
+  if (!state.sessions.some((x) => x.id === state.sessionId)) state.sessionId = state.sessions.length ? state.sessions[0].id : '';
+  if (!hostById(state.hostId)) state.hostId = state.hosts.length ? state.hosts[0].id : '';
+  if (state.projectId !== 'all' && !projectNames().includes(state.projectId)) state.projectId = 'all';
+}
+function applyState(data, fromCache) {
+  state.schemaVersion = data.schemaVersion;
+  state.slots = data.slots;
+  if (state.storeId !== data.storeId) {
+    selectedConflict = null;
+    state.taskId = state.noteId = state.taskSource = state.noteSource = '';
+  }
+  state.storeId = data.storeId;
+  state.preserved = historyFor(state.storeId);
+  if (state.formError && state.formError.storeMismatch && state.creating && state.creating.storeId === state.storeId) {
+    state.formError = null;
+  }
+  state.records = data.records;
+  separateHistory();
+  state.conflicts = data.conflicts;
+  state.sessions = data.sessions;
+  // Older snapshots inferred agent-sessions from a listing. Require a fresh report.
+  state.hosts = fromCache
+    ? data.hosts.map(host => ({
+        ...host,
+        capabilities: host.capabilities.filter(capability => capability !== 'agent-sessions'),
+      }))
+    : data.hosts;
+  state.devices = data.devices;
+  state.desktopEditor = data.desktopEditor === true;
+  state.capabilities = data.capabilities;
+  state.loaded = true;
+  if (!fromCache) { state.lastSync = Date.now(); state.loadError = null; }
+  keepSelections();
+}
+// Reject incomplete responses before normalization can silently remove rows.
+function uniqueHeads(rows) {
+  const seen = new Set();
+  for (const row of rows) {
+    const key = JSON.stringify([sourceOf(row), row.kind, str(row.id)]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+function validSnapshot(raw) {
+  const validRow = row => row && (row.kind === 'task' || row.kind === 'note') &&
+    (row.source === 'current' || row.source === 'legacy') && str(row.id).trim() && obj(row.body) === row.body;
+  const natural = n => Number.isSafeInteger(n) && n >= 0;
+  return typeof raw.storeId === 'string' && raw.storeId.trim() &&
+    Array.isArray(raw.records) && raw.records.every(row => validRow(row) && natural(row.revision) && row.revision > 0) && uniqueHeads(raw.records) &&
+    Array.isArray(raw.conflicts) && raw.conflicts.every(row => validRow(row) && natural(row.slot) &&
+      natural(row.base) && natural(row.head) && typeof row.changeId === 'string' && row.changeId.trim());
+}
+async function refreshState(cycle = null, reconciliations = []) {
+  const version = ++refreshVersion;
+  // A local host may answer even when the browser reports no network.
+  // Departure and offline events invalidate outstanding reads by version.
+  const current = () => version === refreshVersion && !cycle?.invalid && pageVisible();
+  state.refreshing = true;
+  render();
+  try {
+    const beforeGet = await contextGenerations(state, true);
+    if (!current()) return;
+    const raw = await apiGet('/api/state');
+    if (!current()) return;
+    if (!validSnapshot(raw)) throw new Error('서버 응답 형식이 올바르지 않습니다');
+    const data = normState(raw);
+    if (reconciliations.length) {
+      let retired = false;
+      for (const item of reconciliations) {
+        if (raw.storeId === item.op.storeId && await reconcileContext(data, item, version)) retired = true;
+      }
+      // The confirming GET began while protected. Only expose a fresh, stamped read.
+      if (retired && current()) return await refreshState(cycle);
+    }
+    await checkContextHeads(data, beforeGet);
+    if (!current()) return;
+    invalidateContext(data, sendingContext);
+    markOnline();
+    applyState(data, false);
+    if (updateDraftContext) updateDraftContext();
+    await writeSnapshot(async () => {
+      if (!current()) return;
+      const storeId = data.storeId || 'default';
+      if (await pPut('cache', 'state:' + storeId, { at: Date.now(), data })) {
+        if (current()) await pPut('cache', 'lastStore', { storeId });
+      }
+    });
+    if (current()) return { version, storeId: raw.storeId };
+  } catch (error) {
+    if (!current()) return;
+    if (error.offline) setOnline(false);
+    state.loadError = str(error.message) || '불러오기 실패';
+    // Pin the old rows so a slow check cannot invalidate a later successful GET.
+    await checkContextHeads({ storeId: state.storeId, records: state.records });
+  } finally {
+    if (version === refreshVersion) {
+      state.refreshing = false;
+      render();
+    }
+  }
+}
+async function refreshSessions() {
+  if (state.view === 'host' && state.online) {
+    void refreshTerminal();
+    render();
+  }
+  try {
+    const data = obj(await apiGet('/api/session-state'));
+    markOnline();
+    state.sessions = arr(data.sessions).map(normSession).filter(Boolean);
+    state.hosts = arr(data.hosts).map(normHost).filter(Boolean);
+    state.capabilities = { sessions: obj(data.capabilities).sessions === true };
+    keepSelections();
+  } catch (error) {
+    if (error.offline) setOnline(false);
+    else state.loadError = str(error.message);
+  }
+  render();
+}
+async function sessionAction(payload, label) {
+  if (!state.capabilities.sessions || ambiguousTask(payload.taskId)) return;
+  state.actionBusy = true;
+  render();
+  try {
+    const response = obj(await apiPost('/api/session', payload));
+    await addAudit({ receipt: str(response.receipt), id: str(payload.sessionId) || str(payload.taskId), kind: 'session', action: str(payload.action), note: label || '' });
+    toast((label || '요청') + ' 전송됨' + (str(response.receipt) ? ' · ' + str(response.receipt) : ''));
+    markOnline();
+    await refreshSessions();
+  } catch (error) {
+    if (error.offline) { setOnline(false); toast('오프라인 — 세션 제어는 대기열에 넣지 않습니다', true); }
+    else if (error.status === 503) toast('세션 요청을 처리할 수 없습니다 · 503', true);
+    else toast(str(error.message) || '세션 요청 실패', true);
+  } finally {
+    state.actionBusy = false;
+    render('detail-head');
+  }
+}
+
+/* ───────── 편집 ───────── */
+function draftKey(kind, rec) {
+  if (rec.isNew) return kind + ':';
+  // Keep existing current-record draft keys stable.
+  const key = [state.storeId, kind, rec.id];
+  if (isLegacy(rec)) key.push('legacy');
+  return JSON.stringify(key);
+}
+function staleDraft(kind, rec) {
+  const draft = state.drafts[draftKey(kind, rec)];
+  if (rec.isNew || !draft) return false;
+  const queued = mergeTarget(kind, rec.id, null, rec.source);
+  return draft.base !== rec.revision || (!!queued && queued.base !== draft.base);
+}
+function getDraft(kind, rec) { return state.drafts[draftKey(kind, rec)] || snapshot(kind, rec); }
+function normalizedDraft(kind, draft) {
+  const out = {};
+  for (const name of FIELDS[kind]) out[name] = String(draft[name] == null ? '' : draft[name]);
+  out.title = out.title.trim();
+  out.project = out.project.trim();
+  if (kind === 'note') out.tags = tagList(out.tags).join(', ');
+  return out;
+}
+function isDirty(kind, rec) {
+  return diffFields(kind, normalizedDraft(kind, getDraft(kind, rec)), snapshot(kind, rec)).length > 0;
+}
+async function saveDraft(kind, rec) {
+  const key = draftKey(kind, rec);
+  const creating = !!rec.isNew;
+  if (creating && state.creating !== rec) return;
+  if (!creating && (!state.storeId || recordOf(kind, rec.id, rec.source) !== rec || isLegacy(rec) ||
+      conflictOf(kind, rec.id, rec.source) || staleDraft(kind, rec))) return;
+  const fail = (message, storeMismatch = false) => {
+    state.formError = { key, message, storeMismatch };
+    render(creating ? 'f-id' : 'f-title');
+  };
+  if (creating && (!rec.storeId || rec.storeId !== state.storeId)) {
+    return fail('초안을 작성한 저장소로 돌아가서 저장하세요.', true);
+  }
+  const values = normalizedDraft(kind, getDraft(kind, rec));
+  const id = creating ? str(rec.id).trim() : rec.id;
+  if (!values.title) return fail('제목을 입력하세요.');
+  if (values.title.length > MAX_TITLE) return fail('제목이 너무 깁니다.');
+  if (FIELDS[kind].some((name) => values[name].length > MAX_TEXT)) return fail('입력이 너무 깁니다.');
+  if (creating) {
+    if (!id) return fail('식별자를 입력하세요. 영문 소문자·숫자·하이픈 또는 숫자·점 형식입니다.');
+    if (!validId(id)) return fail('식별자는 영문 소문자·숫자·하이픈(abc-def) 또는 숫자·점(1.2) 형식만 됩니다.');
+    if (recordOf(kind, id)) return fail('같은 식별자가 이미 있습니다.');
+  }
+  const changed = creating ? FIELDS[kind] : diffFields(kind, values, snapshot(kind, rec));
+  if (kind === 'note' && changed.includes('taskId') && ambiguousTask(values.taskId)) {
+    return fail('중복된 작업 ID에는 연결할 수 없습니다.');
+  }
+  const hadError = !!state.formError;
+  state.formError = null;
+  delete state.drafts[key];
+  if (!creating && !changed.length) { if (hadError) render('f-title'); return; }
+  const body = Object.assign({}, obj(rec.body)); // 모르는 필드는 그대로 보존
+  for (const name of FIELDS[kind]) {
+    if (kind === 'note' && name === 'taskId' && !values.taskId) { delete body.taskId; continue; }
+    body[name] = values[name];
+  }
+  if (creating) state.creating = null;
+  await submitChange(kind, id, body, { base: creating ? 0 : rec.revision, fields: changed, title: values.title });
+  if (creating) {
+    if (kind === 'task') { state.taskId = id; state.taskSource = 'current'; state.view = 'bench'; } else { state.noteId = id; state.noteSource = 'current'; state.view = 'know'; }
+    state.pane = 'detail';
+    render('detail-head');
+  }
+}
+function createButton(kind) {
+  const storeId = state.storeId;
+  const button = h('button', { type: 'button', class: 'btn', 'data-fid': 'new:' + kind,
+    disabled: !storeId, title: storeId ? null : '저장소를 확인한 후 새 기록을 만들 수 있습니다.',
+    onclick: () => {
+      if (storeId && storeId === state.storeId && button.isConnected !== false) startCreate(kind);
+    } }, icon('plus'), '새 ' + KIND_LABEL[kind]);
+  return button;
+}
+function startCreate(kind) {
+  if (!state.storeId) return;
+  const project = state.projectId === 'all' ? '' : state.projectId;
+  const body = kind === 'task' ? { project, status: 'todo', priority: 'mid' } : { project };
+  state.creating = { isNew: true, storeId: state.storeId, kind, id: '', source: 'current', revision: 0, body };
+  state.drafts[kind + ':'] = snapshot(kind, state.creating);
+  state.formError = null;
+  state.pane = 'detail';
+  render('f-id');
+}
+function cancelCreate() {
+  const kind = state.creating ? state.creating.kind : '';
+  if (kind) delete state.drafts[kind + ':'];
+  state.creating = null;
+  state.formError = null;
+  render('detail-head');
+}
+async function resolveConflict(kind, id, choice, expected, reviewed) {
+  if (state.desktopEditor) return;
+  const conflict = detailConflict(kind, id, expected?.source);
+  if (!conflict || conflict !== expected || !state.conflicts.includes(expected)) return;
+  const rec = recordOf(kind, id, conflict.source);
+  if (!rec || reviewed !== rec || !uniqueHeads(state.records) || !conflict.changeId ||
+      state.conflicts.filter(c => c.slot === conflict.slot).length !== 1) {
+    toast('최신 버전을 확인하고 다시 선택하세요', true);
+    return;
+  }
+  if (state.queue.some(op => op.storeId === state.storeId && op.slot === conflict.slot &&
+      op.proposalId === conflict.changeId && op.base === rec.revision)) {
+    toast('이미 선택한 버전이 있습니다 · 대기열에서 확인하거나 취소하세요', true);
+    return;
+  }
+  const serverBody = obj(rec.body);
+  const mineBody = obj(conflict.body);
+  const keepMine = choice === 'mine';
+  if (!await addPreserved(kind, id, { label: keepMine ? '서버 버전 · 충돌 정리 시점' : '내 버전 · 충돌 정리 시점', body: keepMine ? serverBody : mineBody }, conflict.source)) {
+    toast('보존본을 저장하지 못했습니다', true);
+    return;
+  }
+  if (detailConflict(kind, id, conflict.source) !== conflict || recordOf(kind, id, conflict.source) !== rec) {
+    toast('최신 버전을 확인하고 다시 선택하세요', true);
+    return;
+  }
+  await submitChange(kind, id, keepMine ? mineBody : serverBody, {
+    proposal: conflict, reviewed: rec,
+    base: rec.revision, slot: conflict.slot, proposalId: conflict.changeId, source: conflict.source, title: str(obj(conflict.body).title),
+  });
+  render('detail-head');
+}
+async function restoreVersion(kind, rec, index) {
+  const id = rec.id;
+  if (isLegacy(rec) || recordOf(kind, id, rec.source) !== rec || conflictOf(kind, id, rec.source)) return;
+  const history = state.preserved;
+  const key = historyKey(kind, id, rec.source);
+  const previous = preservedOf(kind, id, rec.source);
+  const kept = previous[index];
+  if (!kept) return;
+  // Keep even the oldest entry until its replacement has committed.
+  const preimage = { label: '되돌리기 전 버전', at: Date.now(), body: obj(rec.body) };
+  // A retry can find the preimage already persisted. Keep a fresh array for the identity guards.
+  const first = previous[0];
+  const reuse = first !== kept && first.label === preimage.label &&
+    Object.keys(first.body).length === Object.keys(preimage.body).length &&
+    Object.keys(preimage.body).every(name => first.body[name] === preimage.body[name]);
+  const items = reuse ? previous.slice() : [preimage, ...previous];
+  const row = { storeId: state.storeId, source: rec.source, kind, id, items };
+  const diskKey = preservedKey(kind, id, rec.source);
+  history[key] = items;
+  if (!await pPut('preserved', diskKey, row)) {
+    if (history[key] === items) history[key] = previous;
+    toast('되돌리기 전 버전을 저장하지 못했습니다', true);
+    return;
+  }
+  if (isLegacy(rec) || recordOf(kind, id, rec.source) !== rec || conflictOf(kind, id, rec.source) || history[key] !== items) return;
+  const body = Object.assign({}, obj(rec.body));
+  for (const name of FIELDS[kind]) if (name in obj(kept.body)) body[name] = str(obj(kept.body)[name]);
+  await submitChange(kind, id, body, {
+    base: rec.revision, fields: diffFields(kind, kept.body, rec.body), title: titleOf(rec),
+    async onQueued() {
+      if (history[key] !== items) return;
+      const remaining = items.filter(item => item !== kept).slice(0, 12);
+      if (await pPut('preserved', diskKey, { ...row, items: remaining }) && history[key] === items) {
+        history[key] = remaining;
+      }
+    },
+  });
+  render('detail-head');
+}
+async function toggleNoteLink(note, task) {
+  if (!note || !task || recordOf('note', note.id, note.source) !== note || !canLink(note, task)) return;
+  const body = { ...note.body };
+  if (field(note, 'taskId') === task.id) delete body.taskId;
+  else body.taskId = task.id;
+  await submitChange('note', note.id, body, { base: note.revision, fields: ['taskId'], title: titleOf(note) });
+}
+
+/* ───────── 그리기 ───────── */
+function findFid(fid) {
+  return Array.from(root.querySelectorAll('[data-fid]')).find((el) => el.dataset.fid === fid) || null;
+}
+function focusOwner(el) {
+  for (let node = el; node && node !== root; node = node.parentElement) {
+    if (node.dataset?.owner) return node.dataset.owner;
+  }
+  return null;
+}
+function captureFocus() {
+  const active = document.activeElement;
+  if (!active || !root.contains(active) || !active.dataset || !active.dataset.fid) return null;
+  let start = null;
+  let end = null;
+  try { start = active.selectionStart; end = active.selectionEnd; } catch (error) { /* 선택 범위가 없는 요소 */ }
+  return { fid: active.dataset.fid, owner: focusOwner(active), start, end };
+}
+function render(focusFid) {
+  const kept = captureFocus();
+  const scrolls = {};
+  for (const el of root.querySelectorAll('[data-scroll]')) scrolls[el.dataset.scroll] = el.scrollTop;
+  updateDraftContext = null;
+  root.replaceChildren(buildApp());
+  for (const el of root.querySelectorAll('[data-scroll]')) if (scrolls[el.dataset.scroll]) el.scrollTop = scrolls[el.dataset.scroll];
+  const fid = focusFid || (kept && kept.fid);
+  if (!fid) return;
+  const target = findFid(fid);
+  if (!target || target.disabled || (!focusFid && kept.owner !== focusOwner(target))) {
+    if (kept?.owner) {
+      const heading = findFid('detail-head') || findFid('view-head');
+      heading?.focus();
+      live.textContent = '선택한 항목이나 편집 상태가 변경되었습니다. ' +
+        (heading?.getAttribute('aria-label') || heading?.textContent || '');
+    }
+    return;
+  }
+  target.focus({ preventScroll: !focusFid });
+  if (!focusFid && kept && typeof kept.start === 'number' && typeof target.setSelectionRange === 'function') {
+    try { target.setSelectionRange(kept.start, kept.end); } catch (error) { /* 범위를 지원하지 않는 입력 */ }
+  }
+}
+function buildApp() {
+  const view = VIEWS.find((v) => v.id === state.view) || VIEWS[0];
+  const body = { bench: benchView, sess: sessionsView, know: knowledgeView, sync: syncView, host: hostsView }[view.id]();
+  return h('div', { class: 'app', id: 'app', 'data-view': view.id, 'data-pane': state.pane },
+    rail(), topbar(view), h('div', { class: 'view', id: 'app-main', tabindex: '-1', role: 'region', 'aria-label': view.label }, body), foot());
+}
+function rail() {
+  const counts = { sess: state.capabilities.sessions ? approvals().length : 0, sync: state.queue.length + state.conflicts.length };
+  return h('nav', { class: 'rail', 'aria-label': '주요 화면' },
+    h('div', { class: 'rail-mark' }, mark()),
+    VIEWS.map((v) => h('button', { type: 'button', 'aria-current': v.id === state.view ? 'page' : null, 'data-fid': 'nav:' + v.id, title: v.label, onclick: () => goView(v.id) },
+      icon(v.icon), h('span', { class: 't' }, v.label),
+      counts[v.id] ? h('span', { class: 'cnt' + (v.id === 'sync' && state.conflicts.length ? ' warn' : '') }, counts[v.id],
+        h('span', { class: 'sr' }, v.id === 'sess' ? '건 승인 대기' : '건 동기화 대기')) : null)));
+}
+function topbar(view) {
+  const pending = state.queue.length;
+  const conflicts = state.conflicts.length;
+  let sub;
+  if (view.id === 'bench') sub = (state.projectId === 'all' ? '전체 프로젝트' : state.projectId) + ' · 작업 ' + recordsOf('task').length;
+  else if (view.id === 'sess') sub = state.capabilities.sessions ? '마지막 보고 · 세션 ' + state.sessions.length + ' · 승인 대기 ' + approvals().length : '세션 이용 불가';
+  else if (view.id === 'know') sub = '노트 ' + recordsOf('note').length;
+  else if (view.id === 'sync') sub = state.desktopEditor
+    ? (state.lastSync ? '로컬 새로고침 ' + ago(state.lastSync) : '로컬 새로고침 전')
+    : state.lastSync ? '마지막 동기화 ' + ago(state.lastSync) : '아직 동기화하지 않음';
+  else sub = state.hosts.length ? '마지막 보고 · 호스트 ' + state.hosts.length : '호스트 정보 없음';
+  return h('header', { class: 'top' },
+    h('h1', { tabindex: '-1', 'data-fid': 'view-head' }, view.label), h('span', { class: 'sub' }, sub), h('span', { class: 'grow' }),
+    conflicts ? h('button', { type: 'button', class: 'pill bad', 'data-fid': 'top:conf', onclick: () => goView('sync') }, icon('branch'), '충돌 ' + conflicts) : null,
+    pending ? h('button', { type: 'button', class: 'pill warn', 'data-fid': 'top:queue', onclick: () => goView('sync') }, icon('clock'), '대기 ' + pending) : null,
+    state.hosts.length ? h('button', { type: 'button', class: 'pill hide-narrow', 'data-fid': 'top:host', 'aria-label': '기본 호스트 ' + hostLabel(state.hostId), onclick: () => goView('host') }, icon('host'), '기본 ' + hostLabel(state.hostId)) : null,
+    h('button', {
+      type: 'button', class: 'pill' + (state.online ? '' : ' off'), 'data-fid': 'top:online',
+      title: '다시 불러오기', disabled: state.refreshing,
+      onclick: () => {
+        if (state.view === 'host') void refreshTerminal();
+        void manualSync();
+      },
+    }, h('span', { class: 'led' }), state.refreshing ? '불러오는 중' : state.online ? '온라인' : '오프라인',
+      h('span', { class: 'sr' }, ' · 다시 불러오기')));
+}
+function foot() {
+  const left = [state.storeId ? '저장소 ' + state.storeId : '저장소 미확인', '스키마 v' + state.schemaVersion,
+    '기록 ' + state.records.length, '슬롯 ' + state.slots, MODE_LABEL[persist.mode]].join(' · ');
+  return h('footer', { class: 'foot' },
+    h('span', null, left),
+    h('span', { class: 'keys' }, h('kbd', null, '1'), '–', h('kbd', null, '5'), ' 화면  ', h('kbd', null, '/'), ' 검색  ', h('kbd', null, '↑'), h('kbd', null, '↓'), ' 목록  ', h('kbd', null, 'Ctrl'), '+', h('kbd', null, 'Enter'), ' 저장'));
+}
+
+/* 공용 조각 */
+function chip(label, pressed, onclick, fid, count) {
+  return h('button', { type: 'button', class: 'chip', 'aria-pressed': String(pressed), 'data-fid': fid, onclick }, label, count != null ? h('b', null, count) : null);
+}
+function sessBadge(sess) {
+  const meta = sessionMeta(sess);
+  return h('span', { class: 'bdg ' + meta.cls }, sess.state === 'running' ? h('span', { class: 'pulse' }) : icon(meta.icon), meta.label);
+}
+function syncBadge(kind, rec) {
+  if (conflictOf(kind, rec.id, rec.source)) return h('span', { class: 'bdg red' }, icon('branch'), '충돌');
+  const op = opOf(kind, rec.id, rec.source);
+  if (op && op.fatal) return h('span', { class: 'bdg red' }, icon('alert'), (state.desktopEditor ? '결과 미확인' : '전송 실패'));
+  return op ? h('span', { class: 'bdg amber' }, icon('clock'), '대기열') : null;
+}
+function syncChip(kind, rec) {
+  return syncBadge(kind, rec) || (state.online ? h('span', { class: 'bdg blue' }, icon('check'), state.desktopEditor ? '이 항목의 브라우저 대기 없음' : '동기화됨') : h('span', { class: 'bdg line' }, '오프라인 · 보낼 변경 없음'));
+}
+function legacyBadge(rec) {
+  return isLegacy(rec) ? h('span', { class: 'bdg amber' }, '레거시 · 읽기 전용') : null;
+}
+function listKeys(event) {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const items = Array.from(event.currentTarget.querySelectorAll('.row-item'));
+  const index = items.indexOf(document.activeElement);
+  const next = index < 0 ? null : items[index + (event.key === 'ArrowDown' ? 1 : -1)];
+  if (next) { event.preventDefault(); next.focus(); }
+}
+function searchBox(label, value, oninput) {
+  return h('div', { class: 'search' }, icon('search'),
+    h('input', { type: 'search', 'aria-label': label, placeholder: label, value, autocomplete: 'off', spellcheck: 'false', maxlength: 80, 'data-fid': 'search', oninput }));
+}
+function currentRowFid() {
+  if (state.view === 'sess') return 'sess:' + state.sessionId;
+  const kind = state.view === 'bench' ? 'task' : 'note';
+  const rec = selectedRecord(kind);
+  return rec && rowFid(kind, rec);
+}
+function backButton() {
+  return h('button', { type: 'button', class: 'btn quiet back', 'data-fid': 'back', onclick: () => { state.pane = 'list'; render(currentRowFid()); } }, icon('back'), '목록');
+}
+function selectRow(patch) {
+  selectedConflict = null;
+  const narrow = isNarrow();
+  Object.assign(state, patch, { pane: 'detail', formError: null, creating: null });
+  render(narrow ? 'detail-head' : null);
+}
+function goView(id, patch) {
+  if (state.view === 'host') clearTerminal();
+  state.view = id;
+  state.pane = 'list';
+  state.formError = null;
+  state.creating = null;
+  Object.assign(state, patch || {});
+  render();
+  if ((id === 'sess' || id === 'host') && state.online) refreshSessions();
+}
+function openTask(id, source = recordOf('task', id)?.source) { goView('bench', { taskId: id, taskSource: source, pane: 'detail', statusFilter: 'all', query: '' }); render('detail-head'); }
+function openNote(id, source = recordOf('note', id)?.source) { goView('know', { noteId: id, noteSource: source, pane: 'detail', noteQuery: '' }); render('detail-head'); }
+function openSession(id) { goView('sess', { sessionId: id, pane: 'detail', sessFilter: 'all' }); render('detail-head'); }
+function openRecord(kind, id, source, conflict = null) {
+  if (conflict && !state.conflicts.includes(conflict)) return;
+  selectedConflict = conflict;
+  if (kind === 'task') openTask(id, source); else openNote(id, source);
+}
+function loadingOrEmpty(message) {
+  if (!state.loaded) return h('div', { class: 'empty' }, state.loadError ? '불러오지 못했습니다 · ' + state.loadError : '불러오는 중…',
+    state.loadError ? h('button', { type: 'button', class: 'btn', 'data-fid': 'retry', onclick: () => refreshState() }, '다시 시도') : null);
+  return h('div', { class: 'empty' }, message);
+}
+
+/* ───────── 작업대 ───────── */
+function benchView() {
+  return h('div', { class: 'wb' }, projectSide(), taskListPane(), taskDetailPane());
+}
+function projectSide() {
+  const entry = (id, label) => {
+    const open = recordsOf('task').filter((t) => (id === 'all' || field(t, 'project') === id) && field(t, 'status') !== 'done').length;
+    return h('button', { type: 'button', 'aria-current': state.projectId === id ? 'true' : null, 'data-fid': 'proj:' + id, onclick: () => { state.projectId = id; render(); } },
+      h('span', null, label), h('span', { class: 'n' }, open, h('span', { class: 'u' }, ' 미완료')));
+  };
+  const names = projectNames();
+  return h('aside', { class: 'side', 'aria-label': '프로젝트' },
+    entry('all', '전체 프로젝트'),
+    h('span', { class: 'lbl' }, '프로젝트 · ' + names.length),
+    names.length ? names.map((name) => entry(name, name)) : h('p', { class: 'sep' }, '기록에 프로젝트 값이 없습니다.'));
+}
+function taskRow(t) {
+  const sessions = sessionsForTask(t);
+  const status = field(t, 'status');
+  const priority = field(t, 'priority');
+  return h('li', null, h('button', { type: 'button', class: 'row-item', 'aria-current': t.id === state.taskId && t.source === state.taskSource && !state.creating ? 'true' : null, 'data-fid': rowFid('task', t), 'data-owner': draftKey('task', t), onclick: () => selectRow({ taskId: t.id, taskSource: t.source }) },
+    statusGlyph(status),
+    h('span', { class: 'ri-body' },
+      h('span', { class: 'ri-top' }, h('span', { class: 'mono id' }, t.id), h('span', { class: 'ri-title' }, titleOf(t))),
+      h('span', { class: 'ri-meta' }, show('status', status), field(t, 'project') ? [' · ', field(t, 'project')] : null,
+        priority ? ' · 우선 ' + show('priority', priority) : null,
+        sessions.length ? ['마지막 보고 ', sessBadge(sessions[0])] : null, legacyBadge(t), syncBadge('task', t)))));
+}
+function taskListPane() {
+  const list = h('ul', { 'aria-label': '작업 목록', onkeydown: listKeys });
+  const count = h('span', { class: 'hint' });
+  const clear = () => { Object.assign(state, { statusFilter: 'all', query: '' }); render('search'); };
+  const fill = () => {
+    const rows = filteredTasks();
+    count.textContent = rows.length + '건';
+    list.replaceChildren(...(rows.length ? rows.map(taskRow)
+      : [h('li', { class: 'empty' }, recordsOf('task').length ? '조건에 맞는 작업이 없습니다.' : state.loaded ? '아직 작업이 없습니다.' : '불러오는 중…',
+        recordsOf('task').length ? h('button', { type: 'button', class: 'btn', 'data-fid': 'reset', onclick: clear }, '필터 지우기') : null)]));
+  };
+  fill();
+  const inProject = recordsOf('task').filter((t) => state.projectId === 'all' || field(t, 'project') === state.projectId);
+  const statusChip = (id, label) => chip(label, state.statusFilter === id, () => { state.statusFilter = id; render(); }, 'st:' + id,
+    id === 'all' ? inProject.length : inProject.filter((t) => field(t, 'status') === id).length);
+  const names = projectNames();
+  return h('section', { class: 'pane-list', 'aria-label': '작업' },
+    h('div', { class: 'pane-head' },
+      h('div', { class: 'only-compact' }, h('select', { 'aria-label': '프로젝트', 'data-fid': 'projsel', value: state.projectId,
+        onchange: (e) => { const id = e.target.value; state.projectId = id === 'all' || names.includes(id) ? id : 'all'; render(); } },
+        h('option', { value: 'all' }, '전체 프로젝트'), names.map((name) => h('option', { value: name }, name)))),
+      h('div', { class: 'row' }, searchBox('작업 검색', state.query, (e) => { state.query = e.target.value; fill(); }),
+        createButton('task')),
+      h('div', { class: 'chips' }, statusChip('all', '전체'), Object.keys(STATUS).map((id) => statusChip(id, STATUS[id]))),
+      count),
+    h('div', { class: 'scroll', 'data-scroll': 'tasks' }, list));
+}
+function localContext(project) {
+  const head = eligibleContext(project, state.records);
+  if (!head) return '';
+  const id = head.id;
+  if (conflictOf('note', id) || opOf('note', id) || state.drafts[draftKey('note', { id })]) return '';
+  return head;
+}
+function eligibleContext(project, records) {
+  if (typeof project !== 'string' || !/^[A-Za-z][A-Za-z0-9]{0,47}$/.test(project)) return '';
+  const id = 'work-context-' + project.toLowerCase();
+  const heads = records.filter(r => r.kind === 'note' && r.source === 'current' && r.id === id);
+  if (heads.length !== 1 || !heads[0].contextHead) return '';
+  const { body, revision } = heads[0];
+  if (!Number.isSafeInteger(revision) || revision < 1 || body.project !== project || body.title !== 'Work context'
+      || body.tags !== 'work-context,approved' || typeof body.body !== 'string' || !body.body.trim()) return '';
+  const lines = body.body.split(/\r\n?|\n/);
+  if (lines.length > 12) return '';
+  const seen = new Set();
+  for (const line of lines) {
+    const match = /^(d\d{4}) r[1-9]\d{0,3} (\d{4}-\d{2}-\d{2}) (\S+) (?:plan-v2|decision-\d{4}) \[\[decision:\1\]\] - \S/.exec(line);
+    if (!match || seen.has(match[1]) || (match[3] !== project && match[3] !== 'common')) return '';
+    const time = Date.parse(match[2] + 'T00:00:00Z');
+    if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== match[2]) return '';
+    seen.add(match[1]);
+  }
+  return heads[0];
+}
+
+let updateDraftContext = null;
+function newTaskPane(task) {
+  const panel = h('section', { 'aria-label': '컨텍스트 지식' });
+  const content = h('div', { class: 'txt' });
+  const details = h('details', { class: 'picker' },
+    h('summary', { 'data-fid': 'draft-context', onclick: () => { if (!details.open) update(); } }, '컨텍스트 지식 · 로컬 참고용'),
+    h('div', { class: 'pbody' }, content));
+  const show = text => {
+    panel.className = text ? 'sec' : '';
+    panel.hidden = !text;
+    content.textContent = text;
+    if (!text) panel.replaceChildren();
+    else if (details.parentNode !== panel) panel.replaceChildren(details);
+  };
+  show('');
+  let version = 0;
+  const update = async () => {
+    if (updateDraftContext !== update || state.creating !== task) return;
+    const request = ++version;
+    if (!task.storeId || task.storeId !== state.storeId) return show('');
+    const project = getDraft('task', task).project.trim();
+    const head = localContext(project);
+    if (!head) return show('');
+    content.textContent = '';
+    const generation = contextGeneration(contextKey(task.storeId, head.id));
+    const stamp = generation instanceof Promise ? await generation : generation;
+    if (request !== version || updateDraftContext !== update || state.creating !== task) return;
+    if (task.storeId !== state.storeId || localContext(project) !== head) return show('');
+    if (stamp === null || stamp !== (head.contextStamp ?? '')) {
+      delete head.contextHead;
+      return show('');
+    }
+    show(head.body.body);
+  };
+  updateDraftContext = update;
+  update();
+  return h('section', { class: 'pane-detail', 'aria-label': '새 작업', 'data-scroll': 'd:task:', 'data-owner': JSON.stringify([state.storeId, 'new', 'task']) },
+    h('div', { class: 'detail' }, createHead('task'), editForm('task', task, update), panel));
+}
+
+function taskDetailPane() {
+  const creating = state.creating && state.creating.kind === 'task' ? state.creating : null;
+  const t = creating || selectedRecord('task');
+  if (!t) return h('section', { class: 'pane-detail', 'aria-label': '작업 상세' }, loadingOrEmpty('왼쪽에서 작업을 고르거나 새 작업을 만드세요.'));
+  if (creating) return newTaskPane(t);
+  return h('section', { class: 'pane-detail', 'aria-label': '작업 상세', 'data-scroll': draftKey('task', t), 'data-owner': draftKey('task', t) },
+    h('div', { class: 'detail' },
+      h('div', { class: 'd-head' },
+        backButton(), h('span', { class: 'mono id' }, t.id),
+        h('span', { class: 'bdg' }, statusGlyph(field(t, 'status'), 13), show('status', field(t, 'status'))),
+        field(t, 'project') ? h('span', { class: 'bdg line' }, field(t, 'project')) : null,
+        legacyBadge(t), syncChip('task', t), h('span', { class: 'bdg line' }, 'rev ' + t.revision)),
+      h('h2', { class: 'd-title', tabindex: '-1', 'data-fid': 'detail-head', 'aria-label': titleOf(t) + ' · ' + ownerLabel(t) }, titleOf(t)),
+      conflictBlock('task', t),
+      queueNotice('task', t),
+      editForm('task', t),
+      storedTextSection('task', t),
+      knowledgeSection(t),
+      sessionSection(t),
+      preservedSection('task', t)));
+}
+function createHead(kind) {
+  return h('div', { class: 'd-head', tabindex: '-1', 'data-fid': 'detail-head', role: 'group', 'aria-label': '새 ' + KIND_LABEL[kind] },
+    backButton(), h('span', { class: 'bdg ink' }, icon('plus'), '새 ' + KIND_LABEL[kind]),
+    h('button', { type: 'button', class: 'btn quiet', 'data-fid': 'cancel-new', onclick: cancelCreate }, '취소'));
+}
+
+/* ───────── 편집·충돌·보존본 (작업과 노트가 함께 쓴다) ───────── */
+const FORM_SPEC = {
+  task: [{ f: 'title', type: 'text' }, [{ f: 'status', type: 'select', options: STATUS }, { f: 'priority', type: 'select', options: PRIORITY }],
+    { f: 'project', type: 'text', hint: '프로젝트 이름' }, { f: 'note', type: 'area', rows: 6 }],
+  note: [{ f: 'title', type: 'text' }, { f: 'project', type: 'text', hint: '프로젝트 이름' }, { f: 'tags', type: 'text', hint: '쉼표로 구분' }, { f: 'body', type: 'area', rows: 11 }],
+};
+function editForm(kind, rec, onProjectInput) {
+  const creating = !!rec.isNew;
+  const key = draftKey(kind, rec);
+  const stale = staleDraft(kind, rec);
+  const locked = (!creating && !!conflictOf(kind, rec.id, rec.source)) || isLegacy(rec);
+  const draft = getDraft(kind, rec);
+  const error = state.formError && state.formError.key === key ? state.formError.message : null;
+  const save = h('button', { type: 'submit', class: 'btn primary', 'data-fid': 'save' }, creating ? '만들기' : '저장');
+  const revert = h('button', { type: 'button', class: 'btn', 'data-fid': 'revert', onclick: () => { delete state.drafts[key]; state.formError = null; render('detail-head'); } }, '되돌리기');
+  const dirtyTag = h('span', { class: 'dirty' });
+  const refresh = () => {
+    const replaced = !creating && recordOf(kind, rec.id, rec.source) !== rec;
+    const dirty = creating || replaced || isDirty(kind, rec);
+    save.disabled = locked || replaced || staleDraft(kind, rec) || !dirty;
+    revert.disabled = locked || (!dirty && !stale);
+    dirtyTag.textContent = !creating && dirty ? '저장 안 된 변경' : '';
+  };
+  const set = (name, value) => {
+    if (locked || (creating && state.creating !== rec)) return;
+    // The visible form can outlive applyState while either cache write waits.
+    const values = state.drafts[key] || draft;
+    state.drafts[key] = { ...values, [name]: value };
+    if (!creating) state.drafts[key].base = values.base ?? rec.revision;
+    if (name === 'project' && onProjectInput) onProjectInput();
+    refresh();
+  };
+  const control = (spec) => {
+    const id = 'f-' + spec.f;
+    const common = { id, 'data-fid': id, disabled: locked, value: draft[spec.f] };
+    let input;
+    if (spec.type === 'select') {
+      const current = str(draft[spec.f]);
+      const unknown = current && !Object.prototype.hasOwnProperty.call(spec.options, current);
+      input = h('select', Object.assign({ onchange: (e) => set(spec.f, e.target.value) }, common),
+        unknown ? h('option', { value: current }, current + ' · 알 수 없는 값') : null,
+        Object.keys(spec.options).map((value) => h('option', { value }, spec.options[value])));
+    } else if (spec.type === 'area') {
+      input = h('textarea', Object.assign({ rows: spec.rows, maxlength: MAX_TEXT, oninput: (e) => set(spec.f, e.target.value) }, common));
+    } else {
+      const invalid = spec.f === 'title' && error;
+      input = h('input', Object.assign({ type: 'text', maxlength: spec.f === 'title' ? MAX_TITLE : 200, autocomplete: 'off',
+        'aria-invalid': invalid ? 'true' : null, 'aria-describedby': invalid ? 'f-error' : null, list: spec.f === 'project' ? 'projects' : null,
+        oninput: (e) => set(spec.f, e.target.value) }, common));
+    }
+    return h('div', { class: 'fld' }, h('label', { class: 'lbl', for: id }, (FIELD_LABEL[spec.f] || spec.f) + (spec.hint ? ' · ' + spec.hint : '')), input);
+  };
+  const idField = () => h('div', { class: 'fld' },
+    h('label', { class: 'lbl', for: 'f-id' }, '식별자 · 영문 소문자·숫자·하이픈 또는 숫자·점'),
+    h('input', { type: 'text', id: 'f-id', 'data-fid': 'f-id', maxlength: 64, autocomplete: 'off', value: str(state.creating && state.creating.id),
+      'aria-invalid': error ? 'true' : null, 'aria-describedby': error ? 'f-error' : null,
+      oninput: (e) => { if (state.creating === rec) rec.id = e.target.value.trim(); },
+      onblur: (e) => {
+        if (state.creating !== rec || e.target.value.trim()) return;
+        const guess = slugify(str(getDraft(kind, rec).title));
+        if (!guess) return;
+        state.creating.id = guess;
+        if (kind === 'task') e.target.value = guess;
+        else render('f-id');
+      } }));
+  const hint = isLegacy(rec) ? '레거시 저장소 기록입니다. 이 화면에서는 고칠 수 없습니다.'
+    : locked ? (state.desktopEditor ? desktopConflictHint : '충돌을 먼저 정리하세요.')
+      : stale ? '서버 버전이 변경되었습니다. 초안을 복사한 뒤 되돌리기를 눌러 최신 버전을 확인하세요.'
+      : state.online ? (state.desktopEditor ? '저장하면 로컬 저장을 요청합니다.' : '저장하면 서버에 바로 보냅니다.') : '오프라인 — 저장하면 대기열에 쌓이고 다시 연결될 때 보냅니다.';
+  const form = h('form', { class: 'form', novalidate: true, 'aria-label': (creating ? '새 ' + KIND_LABEL[kind] : ownerLabel(rec)) + ' 편집',
+    onsubmit: (e) => { e.preventDefault(); saveDraft(kind, rec); },
+    onkeydown: (e) => { if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key === 's')) { e.preventDefault(); saveDraft(kind, rec); } } },
+    creating ? idField() : null,
+    FORM_SPEC[kind].map((spec) => (Array.isArray(spec) ? h('div', { class: 'two' }, spec.map(control)) : control(spec))),
+    h('datalist', { id: 'projects' }, projectNames().map((name) => h('option', { value: name }))),
+    error ? h('p', { class: 'err', id: 'f-error', role: 'alert' }, error) : null,
+    h('div', { class: 'row' }, save, creating ? null : revert, dirtyTag, h('span', { class: 'hint', role: stale || locked ? 'status' : null }, hint)));
+  refresh();
+  return form;
+}
+/* 저장된 원문: 편집란의 초안이 아니라 서버에 저장된 긴 글을, 표시 없이 텍스트 노드로만 보여 준다. */
+function storedTextSection(kind, rec) {
+  const spec = FORM_SPEC[kind].find((entry) => !Array.isArray(entry) && entry.type === 'area');
+  const value = spec ? field(rec, spec.f) : '';
+  if (!value) return null;
+  return h('section', { class: 'sec', 'aria-label': '저장된 원문' },
+    h('span', { class: 'lbl' }, (FIELD_LABEL[spec.f] || spec.f) + ' · 저장된 원문'),
+    h('p', { class: 'box tight txt' }, value));
+}
+function queueNotice(kind, rec) {
+  const op = opOf(kind, rec.id, rec.source);
+  if (!op) return null;
+  if (state.desktopEditor && op.slot != null) return h('div', { class: 'box tight row' }, resolutionHint(op));
+  if (op.fatal) {
+    return h('div', { class: 'box tight row' }, h('span', { class: 'bdg red' }, icon('alert'), (state.desktopEditor ? '결과 미확인' : '전송 실패')), h('span', { class: 'hint' }, op.fatal),
+      h('button', { type: 'button', class: 'btn', ...queueControl(op, 'retry', '다시 보내기', true), onclick: () => retryOp(op) }, '다시 보내기'),
+      h('button', { type: 'button', class: 'btn quiet', ...queueControl(op, 'cancel', '변경 취소', true), onclick: () => cancelOp(op) }, '변경 취소'));
+  }
+  return h('div', { class: 'box tight row' }, h('span', { class: 'bdg amber' }, icon('clock'), '대기열 #' + op.seq),
+    h('span', { class: 'hint' }, op.slot != null ? resolutionHint(op) : '보낼 항목: ' + (op.fields.length ? fieldNames(op.fields) : '본문') + ' · 다시 연결되면 순서대로 보냅니다'),
+    h('button', { type: 'button', class: 'btn quiet', ...queueControl(op, 'cancel', '변경 취소', true), onclick: () => cancelOp(op) }, '변경 취소'));
+}
+function conflictBlock(kind, rec) {
+  const conflict = detailConflict(kind, rec.id, rec.source);
+  if (!conflict) return null;
+  const serverBody = obj(rec.body);
+  const mineBody = obj(conflict.body);
+  const diff = diffFields(kind, mineBody, serverBody);
+  const column = (title, body, cls) => h('div', { class: 'ver ' + cls }, h('div', { class: 'ver-h' }, title),
+    diff.length ? diff.map((name) => h('div', { class: 'ver-f' }, h('span', { class: 'k' }, FIELD_LABEL[name] || name), h('span', { class: 'v' }, show(name, str(obj(body)[name])))))
+      : h('span', { class: 'hint' }, '내용이 같습니다.'));
+  return h('section', { class: 'conflict', 'aria-label': '동기화 충돌 · ' + ownerLabel(rec), 'data-owner': JSON.stringify([draftKey(kind, rec), conflict.slot, conflict.changeId]) },
+    h('div', { class: 'conflict-h' }, icon('branch'), h('strong', null, '같은 항목이 양쪽에서 바뀌었습니다'),
+      h('span', null, '슬롯 ' + conflict.slot + ' · 충돌 당시 base ' + conflict.base + ' → head ' + conflict.head + (state.desktopEditor ? ' · ' + desktopConflictHint : '. 어느 쪽을 골라도 다른 버전은 보존본으로 남습니다.'))),
+    h('div', { class: 'vers' }, column('내 버전 · 이 기기', mineBody, 'mine'), column('서버 버전 · 현재 head ' + rec.revision, serverBody, 'theirs')),
+    state.desktopEditor ? null : h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn primary', 'data-fid': 'cf:mine', 'aria-label': '내 버전을 현재로 · ' + ownerLabel(rec), onclick: () => resolveConflict(kind, rec.id, 'mine', conflict, rec) }, '내 버전을 현재로'),
+      h('button', { type: 'button', class: 'btn', 'data-fid': 'cf:server', 'aria-label': '서버 버전을 현재로 · ' + ownerLabel(rec), onclick: () => resolveConflict(kind, rec.id, 'server', conflict, rec) }, '서버 버전을 현재로'),
+      h('span', { class: 'hint' }, '정리 기록은 감사 기록에 남습니다.')));
+}
+function preservedSection(kind, rec) {
+  const items = preservedOf(kind, rec.id, rec.source);
+  const unknown = arr(state.preserved['unknown:' + kind + ':' + rec.id]);
+  const notice = unknown.length ? h('p', { class: 'hint' }, '출처를 확인할 수 없는 이전 버전 ' + unknown.length + '개는 별도로 보관됩니다.') : null;
+  if (!items.length) return notice;
+  return h('section', { class: 'sec', 'aria-label': '보존된 버전' }, notice, h('span', { class: 'lbl' }, '보존된 버전 · ' + items.length + ' · 이 기기에만 보관'),
+    h('ul', { class: 'kept' }, items.map((kept, index) => {
+      const diff = diffFields(kind, kept.body, rec.body);
+      return h('li', null, h('span', null, kept.label || '보존본', ' ', h('small', null, (diff.length ? '다른 항목: ' + fieldNames(diff) : '현재와 같음') + (kept.at ? ' · ' + ago(kept.at) : ''))),
+        h('button', { type: 'button', class: 'btn', disabled: !!conflictOf(kind, rec.id, rec.source) || isLegacy(rec) || !diff.length, 'data-fid': 'keep:' + index, onclick: () => restoreVersion(kind, rec, index) }, icon('undo'), '이 버전으로'));
+    })));
+}
+function knowledgeSection(t) {
+  const notes = recordsOf('note');
+  const attached = notes.filter(note => field(note, 'taskId') === t.id && linkedTaskFor(note) === t);
+  return h('section', { class: 'sec', 'aria-label': '컨텍스트 지식' },
+    h('span', { class: 'lbl' }, '컨텍스트 지식 · ' + attached.length),
+    attached.length ? h('div', { class: 'attach' }, attached.map((n) => h('button', { type: 'button', class: 'chip', 'data-fid': rowFid('kn', n), 'aria-label': titleOf(n) + ' · ' + ownerLabel(n), onclick: () => openNote(n.id, n.source) }, icon('book'), titleOf(n))))
+      : h('p', { class: 'hint' }, '붙인 노트가 없습니다.'),
+    notes.length ? h('details', { class: 'picker', open: state.pickerOpen, ontoggle: (e) => { state.pickerOpen = e.currentTarget.open; } },
+      h('summary', { 'data-fid': 'picker' }, '지식 선택'),
+      notes.map((n) => h('label', null,
+        h('input', { type: 'checkbox', checked: attached.includes(n), disabled: !canLink(n, t), 'data-fid': rowFid('att', n), 'aria-label': titleOf(n) + ' · ' + ownerLabel(n), onchange: () => toggleNoteLink(n, t) }),
+        h('span', null, titleOf(n)), h('small', null, isLegacy(n) ? '레거시 · 변경 불가' : field(n, 'project') || n.id))))
+      : null);
+}
+
+/* ───────── 세션·승인 ───────── */
+function sessionsBlocked() {
+  return h('div', { class: 'empty' }, h('span', { class: 'bdg amber' }, icon('alert'), '세션 이용 불가'),
+    h('p', null, '세션 기능을 사용할 수 없습니다 (capabilities.sessions = false).'),
+    h('p', { class: 'hint' }, '세션 목록과 작업자 배치를 확인할 수 없습니다.'),
+    h('button', { type: 'button', class: 'btn', 'data-fid': 'sess:refresh', disabled: !state.online, onclick: () => refreshSessions() }, icon('sync'), '다시 확인'));
+}
+function approvalBlock(sess) {
+  const disabled = state.actionBusy || !state.online || !state.capabilities.sessions;
+  return h('div', { class: 'approval', role: 'group', 'aria-label': sess.id + ' 승인' },
+    h('h3', null, icon('shield'), '마지막 보고 · 승인 대기 · ' + (sess.role || sess.id)),
+    h('p', { class: 'hint' }, '승인은 대기열에 넣지 않습니다. 연결된 상태에서만 보냅니다.'),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn primary', disabled, 'data-fid': 'ap:approve', onclick: () => sessionAction({ action: 'approve', sessionId: sess.id }, sess.id + ' 승인') }, icon('check'), '승인'),
+      h('button', { type: 'button', class: 'btn', disabled, 'data-fid': 'ap:stop', onclick: () => sessionAction({ action: 'stop', sessionId: sess.id }, sess.id + ' 중지') }, icon('stop'), '중지'),
+      state.online ? null : h('span', { class: 'hint' }, '오프라인에서는 결정을 보낼 수 없습니다.')));
+}
+function sessionSection(t) {
+  const sessions = sessionsForTask(t);
+  if (!state.capabilities.sessions) {
+    return h('section', { class: 'sec', 'aria-label': '연결된 세션' }, h('span', { class: 'lbl' }, '연결된 세션'),
+      h('p', { class: 'hint' }, '세션 목록을 확인할 수 없습니다.'));
+  }
+  if (!sessions.length) {
+    return h('section', { class: 'sec', 'aria-label': '연결된 세션' }, h('span', { class: 'lbl' }, '연결된 세션'), h('p', { class: 'hint' }, '마지막 보고에 연결된 세션이 없습니다.'));
+  }
+  return h('section', { class: 'sec', 'aria-label': '연결된 세션' },
+    h('div', { class: 'sec-h' }, h('span', { class: 'lbl' }, '연결된 세션 · ' + sessions.length),
+      h('button', { type: 'button', class: 'linkbtn', 'data-fid': 'opensess', onclick: () => openSession(sessions[0].id) }, '세션 열기')),
+    sessions.map((sess) => h('div', { class: 'box tight row' }, h('span', { class: 'mono' }, sess.id), h('span', null, sess.role), sessBadge(sess),
+      h('span', { class: 'hint' }, hostLabel(sess.host) + (sess.cli ? ' · ' + sess.cli : '') + ' · 마지막 보고'))),
+    sessions.filter((x) => x.state === 'approval').map(approvalBlock));
+}
+function sessionRow(sess) {
+  const t = uniqueTask(sess.taskId);
+  const meta = sessionMeta(sess);
+  return h('li', null, h('button', { type: 'button', class: 'row-item', 'aria-current': sess.id === state.sessionId ? 'true' : null, 'data-fid': 'sess:' + sess.id, onclick: () => selectRow({ sessionId: sess.id }) },
+    icon(meta.icon),
+    h('span', { class: 'ri-body' },
+      h('span', { class: 'ri-top' }, h('span', { class: 'mono id' }, sess.id), h('span', { class: 'ri-title' }, (sess.role || '역할 미지정') + (t ? ' · ' + titleOf(t) : sess.taskId ? ' · ' + sess.taskId : ''))),
+      h('span', { class: 'ri-meta' }, sessBadge(sess), hostLabel(sess.host), sess.cli ? [' · ', sess.cli] : null))));
+}
+function sessionsView() {
+  if (!state.capabilities.sessions) {
+    return h('div', { class: 'md' },
+      h('section', { class: 'pane-list', 'aria-label': '세션' }, sessionsBlocked()),
+      h('section', { class: 'pane-detail', 'aria-label': '세션 상세' }, h('div', { class: 'empty' }, '표시할 세션이 없습니다.')));
+  }
+  const rows = filteredSessions();
+  const filterChip = (id, label) => chip(label, state.sessFilter === id, () => { state.sessFilter = id; render(); }, 'sf:' + id,
+    id === 'all' ? state.sessions.length : state.sessions.filter((x) => x.state === id).length);
+  return h('div', { class: 'md' },
+    h('section', { class: 'pane-list', 'aria-label': '세션' },
+      h('div', { class: 'pane-head' },
+        h('div', { class: 'chips' }, filterChip('all', '전체'), filterChip('approval', '승인 대기'), filterChip('running', '실행 중'), filterChip('hold', '멈춤')),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn quiet', 'data-fid': 'sess:refresh', disabled: !state.online, onclick: () => refreshSessions() }, icon('sync'), '새로고침'),
+          state.online ? null : h('span', { class: 'hint' }, '오프라인 — 마지막으로 본 상태입니다.')),
+        newSessionPicker()),
+      h('div', { class: 'scroll', 'data-scroll': 'sessions' }, h('ul', { 'aria-label': '세션 목록', onkeydown: listKeys },
+        rows.length ? rows.map(sessionRow) : h('li', { class: 'empty' }, state.sessions.length ? '이 상태의 세션이 없습니다.' : '보고된 세션이 없습니다.')))),
+    sessionDetailPane());
+}
+function newSessionPicker() {
+  const task = selectedRecord('task');
+  const form = state.newSession;
+  const disabled = state.actionBusy || !state.online || !task || uniqueTask(task.id) !== task;
+  const textField = (name, label) => h('div', { class: 'fld' }, h('label', { class: 'lbl', for: 'ns-' + name }, label),
+    h('input', { type: 'text', id: 'ns-' + name, 'data-fid': 'ns-' + name, maxlength: 60, autocomplete: 'off', value: form[name], oninput: (e) => { form[name] = e.target.value; } }));
+  return h('details', { class: 'picker' }, h('summary', { 'data-fid': 'ns' }, '새 세션'),
+    h('div', { class: 'pbody' },
+      h('p', { class: 'hint' }, task ? '작업 ' + task.id + '에 연결해 만듭니다. 작업대에서 다른 작업을 고르면 대상이 바뀝니다.' : '먼저 작업대에서 작업을 고르세요.'),
+      textField('role', '역할'), textField('cli', 'CLI'),
+      h('div', { class: 'fld' }, h('label', { class: 'lbl', for: 'ns-host' }, '호스트'),
+        h('select', { id: 'ns-host', 'data-fid': 'ns-host', value: form.host, onchange: (e) => { form.host = e.target.value; } },
+          h('option', { value: '' }, state.hostId ? '기본값 따름 (' + hostLabel(state.hostId) + ')' : '호스트 미지정'),
+          state.hosts.map((host) => h('option', { value: host.id }, host.name)))),
+      h('div', { class: 'row' }, h('button', {
+        type: 'button', class: 'btn ink', disabled, 'data-fid': 'ns-create',
+        onclick: () => sessionAction({ action: 'create', taskId: task ? task.id : '', role: form.role.trim(), cli: form.cli.trim(), host: form.host || state.hostId }, '세션 생성'),
+      }, icon('plus'), '세션 시작'), h('span', { class: 'hint' }, '생성 가능 여부는 서버가 판단합니다.'))));
+}
+function sessionDetailPane() {
+  const sess = state.sessions.find((x) => x.id === state.sessionId);
+  if (!sess) return h('section', { class: 'pane-detail', 'aria-label': '세션 상세' }, h('div', { class: 'empty' }, '세션을 고르세요.'));
+  const t = uniqueTask(sess.taskId);
+  const disabled = state.actionBusy || !state.online || !state.capabilities.sessions;
+  const action = (label, iconName, act, cls) => h('button', { type: 'button', class: 'btn' + (cls ? ' ' + cls : ''), disabled, 'data-fid': 'ctl:' + act, onclick: () => sessionAction({ action: act, sessionId: sess.id }, sess.id + ' ' + label) }, icon(iconName), label);
+  const controls = [];
+  if (sess.state === 'running') controls.push(action('일시정지', 'pause', 'pause'));
+  if (sess.state === 'paused' || sess.state === 'idle' || sess.state === 'hold') controls.push(action('재개', 'play', 'resume', 'ink'));
+  if (sess.state !== 'done') controls.push(action('중지', 'stop', 'stop'));
+  const hostSelect = h('select', { id: 'sess-host', 'data-fid': 'sess-host', value: sess.host || '' },
+    h('option', { value: '' }, state.hostId ? '기본값 따름 (' + hostLabel(state.hostId) + ')' : '호스트 미지정'),
+    state.hosts.map((host) => h('option', { value: host.id }, host.name)));
+  return h('section', { class: 'pane-detail', 'aria-label': '세션 상세', 'data-scroll': 'd:sess:' + sess.id },
+    h('div', { class: 'detail' },
+      h('div', { class: 'd-head' },
+        backButton(), h('span', { class: 'mono id' }, sess.id), sessBadge(sess), h('span', { class: 'bdg line' }, '마지막 보고')),
+      h('h2', { class: 'd-title', tabindex: '-1', 'data-fid': 'detail-head' }, (sess.role || '역할 미지정') + (t ? ' · ' + titleOf(t) : '')),
+      h('dl', { class: 'kv box tight' },
+        h('dt', null, '작업'), h('dd', null, t ? h('button', { type: 'button', class: 'linkbtn', 'data-fid': 'opentask', onclick: () => uniqueTask(t.id) === t && openTask(t.id, t.source) }, t.id + ' ' + titleOf(t)) : ambiguousTask(sess.taskId) ? sess.taskId + ' · 중복된 작업 ID' : sess.taskId || '연결된 작업 없음'),
+        h('dt', null, 'CLI'), h('dd', null, sess.cli || '미지정'),
+        h('dt', null, '상태'), h('dd', null, sessionMeta(sess).label),
+        h('dt', null, h('label', { for: 'sess-host' }, '위임 대상 호스트')), h('dd', null, hostSelect)),
+      h('div', { class: 'row' },
+        h('button', {
+          type: 'button', class: 'btn', disabled: disabled || ambiguousTask(sess.taskId), 'data-fid': 'ctl:delegate',
+          onclick: () => sessionAction({ action: 'delegate', sessionId: sess.id, taskId: sess.taskId, role: sess.role, cli: sess.cli, host: hostSelect.value || state.hostId }, sess.id + ' 위임'),
+        }, icon('send'), '이 호스트로 위임'),
+        controls,
+        disabled ? h('span', { class: 'hint' }, state.capabilities.sessions ? '오프라인에서는 세션을 제어할 수 없습니다.' : '세션을 제어할 수 없습니다.') : null),
+      sess.state === 'approval' ? approvalBlock(sess) : null,
+      h('section', { class: 'sec', 'aria-label': '세션 기록' }, h('span', { class: 'lbl' }, '기록'),
+        sess.log.length ? h('div', { class: 'term', tabindex: '0', role: 'log', 'aria-label': sess.id + ' 세션 기록' }, sess.log.map((line) => h('div', null, line)))
+          : h('p', { class: 'hint' }, '받은 기록이 없습니다.'))));
+}
+
+/* ───────── 지식 ───────── */
+function noteRow(n) {
+  return h('li', null, h('button', { type: 'button', class: 'row-item', 'aria-current': n.id === state.noteId && n.source === state.noteSource && !state.creating ? 'true' : null, 'data-fid': rowFid('note', n), 'data-owner': draftKey('note', n), onclick: () => selectRow({ noteId: n.id, noteSource: n.source }) },
+    icon('vault'),
+    h('span', { class: 'ri-body' },
+      h('span', { class: 'ri-top' }, h('span', { class: 'mono id' }, n.id), h('span', { class: 'ri-title' }, titleOf(n))),
+      h('span', { class: 'ri-meta' }, field(n, 'project') || '프로젝트 없음', tagList(field(n, 'tags')).map((t) => h('span', { class: 'bdg' }, '#' + t)), legacyBadge(n), syncBadge('note', n)))));
+}
+function knowledgeView() {
+  const list = h('ul', { 'aria-label': '노트 목록', onkeydown: listKeys });
+  const fill = () => {
+    const rows = filteredNotes();
+    list.replaceChildren(...(rows.length ? rows.map(noteRow)
+      : [h('li', { class: 'empty' }, recordsOf('note').length ? '찾는 노트가 없습니다.' : state.loaded ? '아직 노트가 없습니다.' : '불러오는 중…')]));
+  };
+  fill();
+  return h('div', { class: 'md' },
+    h('section', { class: 'pane-list', 'aria-label': '지식' },
+      h('div', { class: 'pane-head' },
+        h('div', { class: 'row' }, searchBox('노트 검색', state.noteQuery, (e) => { state.noteQuery = e.target.value; fill(); }),
+          createButton('note')),
+        state.projectId === 'all' ? null : h('span', { class: 'hint' }, '프로젝트 필터: ' + state.projectId)),
+      h('div', { class: 'scroll', 'data-scroll': 'notes' }, list)),
+    noteDetailPane());
+}
+function noteDetailPane() {
+  const creating = state.creating && state.creating.kind === 'note' ? state.creating : null;
+  const n = creating || selectedRecord('note');
+  if (!n) return h('section', { class: 'pane-detail', 'aria-label': '노트 상세' }, loadingOrEmpty('왼쪽에서 노트를 고르거나 새 노트를 만드세요.'));
+  if (creating) return h('section', { class: 'pane-detail', 'aria-label': '새 노트', 'data-owner': JSON.stringify([state.storeId, 'new', 'note']) }, h('div', { class: 'detail' }, createHead('note'), editForm('note', n)));
+  const linkedTaskId = field(n, 'taskId');
+  const linkedTask = linkedTaskFor(n);
+  const current = selectedRecord('task');
+  return h('section', { class: 'pane-detail', 'aria-label': '노트 상세', 'data-scroll': draftKey('note', n), 'data-owner': draftKey('note', n) },
+    h('div', { class: 'detail' },
+      h('div', { class: 'd-head' },
+        backButton(), h('span', { class: 'mono id' }, n.id),
+        field(n, 'project') ? h('span', { class: 'bdg line' }, field(n, 'project')) : null,
+        legacyBadge(n), syncChip('note', n), h('span', { class: 'bdg line' }, 'rev ' + n.revision)),
+      h('h2', { class: 'd-title', tabindex: '-1', 'data-fid': 'detail-head', 'aria-label': titleOf(n) + ' · ' + ownerLabel(n) }, titleOf(n)),
+      conflictBlock('note', n),
+      queueNotice('note', n),
+      editForm('note', n),
+      storedTextSection('note', n),
+      h('section', { class: 'sec', 'aria-label': '작업 연결' },
+        h('div', { class: 'sec-h' }, h('span', { class: 'lbl' }, '연결된 작업'),
+          current ? h('button', {
+            type: 'button', class: 'chip', 'aria-pressed': String(linkedTask === current), 'data-fid': 'attach-current',
+            disabled: !canLink(n, current), onclick: () => toggleNoteLink(n, current),
+          }, icon('link'), current.id + (linkedTask === current ? '에서 떼기' : '에 붙이기')) : null),
+        linkedTaskId
+          ? h('div', { class: 'attach' }, linkedTask
+            ? h('button', { type: 'button', class: 'chip', 'data-fid': 'lt:' + linkedTask.id, onclick: () => uniqueTask(linkedTask.id) === linkedTask && openTask(linkedTask.id, linkedTask.source) }, linkedTask.id + ' ' + titleOf(linkedTask))
+            : h('span', { class: 'chip' }, linkedTaskId + (ambiguousTask(linkedTaskId) ? ' · 중복된 작업 ID' : ' · 목록에 없는 작업')))
+          : h('p', { class: 'hint' }, '아직 어떤 작업에도 붙지 않았습니다.')),
+      preservedSection('note', n)));
+}
+
+/* ───────── 동기화 ───────── */
+function queueControl(op, action, label, detail = false) {
+  const duplicate = !detail && state.queue.some(other => other !== op && other.seq === op.seq);
+  const suffix = duplicate ? ':change:' + op.changeId : ':' + op.seq;
+  return {
+    'data-fid': 'q:' + action + (detail ? '' : suffix),
+    'data-owner': JSON.stringify([op.storeId, sourceOf(op), op.kind, op.id, op.changeId]),
+    'aria-label': label + ' · ' + ownerLabel(op) + ' · 대기 #' + op.seq + (duplicate ? ' · ' + op.changeId : ''),
+  };
+}
+function opRow(op) {
+  const sameStore = op.storeId === state.storeId;
+  const rec = sameStore && recordOf(op.kind, op.id, op.source);
+  const held = state.desktopEditor && sameStore && op.slot != null;
+  return h('li', null, icon(op.fatal ? 'alert' : op.kind === 'task' ? 'bench' : 'vault'),
+    h('div', { class: 'ri-body' }, h('span', { class: 't' }, op.id + ' ' + (rec ? titleOf(rec) : op.title || '(새 항목)')),
+      h('span', { class: 'm' }, h('span', { class: 'bdg ' + (op.fatal ? 'red' : 'amber') }, op.fatal ? (state.desktopEditor ? '결과 미확인' : '전송 실패') : '대기 #' + op.seq),
+        ownerLabel(op), op.slot != null ? ' · 충돌 정리 슬롯 ' + op.slot + (op.fatal ? '' : ' · ' + resolutionHint(op)) : '', op.fields.length ? ' · ' + fieldNames(op.fields) : '',
+        op.at ? ' · ' + ago(op.at) : '', op.fatal ? h('span', { class: 'hint' }, op.fatal) : null)),
+    h('div', { class: 'row acts' },
+      h('button', { type: 'button', class: 'btn', disabled: !rec, title: rec ? null : '서버에 반영되면 열 수 있습니다', ...queueControl(op, 'open', '열기'), onclick: () => openRecord(op.kind, op.id, op.source) }, rec ? '열기' : '새 항목'),
+      !held && op.fatal ? h('button', { type: 'button', class: 'btn', ...queueControl(op, 'retry', '다시 보내기'), disabled: !sameStore || !state.online, onclick: () => retryOp(op) }, '다시 보내기') : null,
+      held ? null : h('button', { type: 'button', class: 'btn quiet', ...queueControl(op, 'cancel', '변경 취소'), onclick: () => cancelOp(op) }, '변경 취소')));
+}
+function conflictRow(conflict) {
+  const rec = recordOf(conflict.kind, conflict.id, conflict.source);
+  return h('li', null, icon('branch'),
+    h('div', { class: 'ri-body' }, h('span', { class: 't' }, conflict.id + ' ' + (rec ? titleOf(rec) : '')),
+      h('span', { class: 'm' }, h('span', { class: 'bdg red' }, '충돌 · 슬롯 ' + conflict.slot), ownerLabel(conflict),
+        ' · base ' + conflict.base + ' → head ' + conflict.head, conflict.source === 'legacy' ? h('span', { class: 'bdg amber' }, '레거시') : null)),
+    h('div', { class: 'row acts' }, h('button', { type: 'button', class: 'btn', 'data-fid': 'cq:' + conflict.slot, 'aria-label': (state.desktopEditor ? '충돌 보기 · ' : '충돌 정리 · ') + ownerLabel(conflict) + ' · 슬롯 ' + conflict.slot, 'data-owner': JSON.stringify([draftKey(conflict.kind, conflict), conflict.slot, conflict.changeId]), disabled: !rec, onclick: () => openRecord(conflict.kind, conflict.id, conflict.source, conflict) }, state.desktopEditor ? '충돌 보기' : '충돌 정리')));
+}
+function syncView() {
+  const pending = state.queue.length;
+  const conflicts = state.conflicts.length;
+  const here = conflicts ? ['bdg red', '충돌 ' + conflicts + (state.desktopEditor ? '건 · 읽기 전용' : '건 정리 필요')]
+    : pending ? ['bdg amber', (state.desktopEditor ? '브라우저 대기열 ' : '보낼 변경 ') + pending + '건']
+    : state.online ? ['bdg blue', state.desktopEditor ? '브라우저 대기열 비어 있음' : '동기화됨'] : ['bdg line', '오프라인 · 보낼 변경 없음'];
+  const deviceCard = (iconName, name, role, badge, when) => h('li', { class: 'dev' }, h('span', { class: 'nm' }, icon(iconName), name), h('small', null, role),
+    h('span', null, h('span', { class: badge[0] }, badge[1])), h('small', null, when));
+  const scopeNames = projectNames();
+  const ops = state.queue.filter((op) => {
+    if (state.queueScope === 'all') return true;
+    if (op.storeId !== state.storeId) return false;
+    const rec = recordOf(op.kind, op.id, op.source);
+    return rec ? field(rec, 'project') === state.queueScope : false;
+  });
+  const scopeChip = (id, label) => chip(label, state.queueScope === id, () => { state.queueScope = id; render(); }, 'qs:' + id);
+  return h('div', { class: 'page', 'data-scroll': 'sync' }, h('div', { class: 'page-in' },
+    h('section', { class: 'conn', 'aria-label': '연결' },
+      icon(state.online ? 'online' : 'offline'),
+      h('div', { class: 'grow' },
+        h('div', { class: 'big' }, state.online ? '온라인' + (state.lastSync ? (state.desktopEditor ? ' · 로컬 새로고침 ' : ' · 마지막 동기화 ') + ago(state.lastSync) : '') : '오프라인 · 편집은 이 기기의 대기열에'),
+        h('p', null, state.desktopEditor ? '브라우저 대기열은 로컬 저장 요청만 표시합니다. 다른 기기로 전달됐는지는 데스크톱에서 확인하세요.' : '대기열 범위는 작업·노트 편집입니다. 승인과 세션 제어는 넣지 않습니다. 같은 변경은 같은 changeId로 다시 보내므로 중복 반영되지 않습니다.'),
+        state.loadError ? h('p', null, '마지막 오류: ' + state.loadError) : null),
+      h('button', { type: 'button', class: 'btn', 'data-fid': 'conn', disabled: state.refreshing, onclick: () => { void manualSync(); } }, icon('sync'), state.desktopEditor ? '새로고침 및 로컬 저장' : '지금 동기화')),
+    h('section', { class: 'sec', 'aria-label': '저장소' }, h('span', { class: 'lbl' }, '저장소'),
+      h('dl', { class: 'kv box tight' },
+        h('dt', null, 'storeId'), h('dd', { class: 'mono' }, state.storeId || '미확인'),
+        h('dt', null, '스키마'), h('dd', null, 'v' + state.schemaVersion),
+        h('dt', null, '충돌 슬롯'), h('dd', null, conflicts + ' / ' + state.slots),
+        h('dt', null, '로컬 캐시'), h('dd', null, MODE_LABEL[persist.mode] + (persist.error ? ' · ' + persist.error : '')))),
+    h('section', { class: 'sec', 'aria-label': '기기' }, h('span', { class: 'lbl' }, '기기 · ' + (state.devices.length + 1)),
+      h('ul', { class: 'devs' },
+        deviceCard('laptop', '이 기기', '이 브라우저', here, state.online ? (state.lastSync ? ago(state.lastSync) : state.desktopEditor ? '새로고침 전' : '동기화 전') : '연결 끊김'),
+        state.devices.map((d) => deviceCard('globe', d.name || d.id, d.role || '기기', d.state ? ['bdg line', d.state] : ['bdg line', '상태 알 수 없음'], d.seen)))),
+    conflicts ? h('section', { class: 'panel', 'aria-label': '충돌' },
+      h('div', { class: 'panel-h' }, h('strong', null, '충돌 · ' + conflicts), h('span', { class: 'hint' }, '두 버전 모두 보존합니다')),
+      h('ul', { class: 'qlist' }, state.conflicts.map(conflictRow))) : null,
+    h('section', { class: 'panel', 'aria-label': '오프라인 대기열' },
+      h('div', { class: 'panel-h' }, h('strong', null, '대기열 · ' + ops.length),
+        h('div', { class: 'chips' }, scopeChip('all', '전체'), scopeNames.map((name) => scopeChip(name, name)))),
+      ops.length ? h('ul', { class: 'qlist' }, ops.map(opRow))
+        : h('div', { class: 'empty' }, pending ? '이 범위에 쌓인 변경이 없습니다.' : '대기 중인 변경이 없습니다. 오프라인에서 저장한 편집이 여기에 쌓입니다.')),
+    h('section', { class: 'panel', 'aria-label': '감사 기록' }, h('div', { class: 'panel-h' }, h('strong', null, '감사 기록 · ' + state.audit.length), h('span', { class: 'hint' }, '이 기기에 보관한 접수증')),
+      state.audit.length ? h('ul', { class: 'log' }, state.audit.map((entry) => h('li', null,
+        h('span', null, entry.id + ' · ' + (entry.action === 'resolve' ? '충돌 정리' : entry.action === 'change' ? '변경' : entry.action) + (entry.note ? ' · ' + entry.note : '') + (entry.receipt ? ' · ' + entry.receipt : '')),
+        h('small', null, ago(entry.at)))))
+        : h('div', { class: 'empty' }, '아직 보낸 변경이 없습니다.'))));
+}
+
+/* ───────── 터미널 호스트 ───────── */
+function schematic(list) {
+  const W = 640;
+  const H = 230;
+  const svg = s('svg', { class: 'schem', viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': '마지막 보고 세션 ' + list.length + '개 도식 · 실제 배치 미확인' });
+  const pane = (x, y, w, height, title, sub, accent) => {
+    svg.appendChild(s('rect', { x, y, width: w, height, rx: 6, fill: '#171c27', stroke: accent ? '#5f7bff' : '#333b4d', 'stroke-width': accent ? 1.5 : 1 }));
+    svg.appendChild(s('text', { x: x + 10, y: y + 21, class: accent ? 'b' : 'n' }, title));
+    svg.appendChild(s('text', { x: x + 10, y: y + 38, class: 's' }, sub));
+  };
+  pane(10, 10, 170, H - 20, '세션 도식', '실제 배치 미확인', false);
+  if (!list.length) {
+    svg.appendChild(s('text', { x: 200, y: H / 2, class: 's' }, '이 호스트에 표시할 세션이 없습니다'));
+    return svg;
+  }
+  const cols = list.length > 2 ? 2 : 1;
+  const rows = Math.ceil(list.length / cols);
+  const gap = 8;
+  const left = 190;
+  const w = (W - 10 - left - gap * (cols - 1)) / cols;
+  const height = (H - 20 - gap * (rows - 1)) / rows;
+  list.forEach((sess, index) => {
+    pane(left + (index % cols) * (w + gap), 10 + Math.floor(index / cols) * (height + gap), w, height,
+      sess.id + (sess.role ? ' · ' + sess.role : ''), sessionMeta(sess).label + (sess.taskId ? ' · ' + sess.taskId : ''), sess.state === 'approval' || sess.state === 'running');
+  });
+  return svg;
+}
+// Keep the server observation outside snapshots, host selection and session rights.
+const terminalFamilies = new Map([
+  ['paseo', ['Paseo', 'unconfirmed']], ['cmux', ['Orca Herdr T3 cmux', 'unconfirmed']],
+  ['aterm', ['aterm', 'unconfirmed']], ['unknown', ['알 수 없음', 'absent']],
+  ['tmux', ['tmux', 'documented']], ['zellij', ['Zellij', 'documented']],
+  ['screen', ['GNU screen', 'documented']], ['vscode', ['VS Code 통합 터미널', 'documented']],
+  ['iterm2', ['iTerm2', 'documented']], ['apple-terminal', ['Apple 터미널', 'documented']],
+  ['wezterm', ['WezTerm', 'documented']], ['kitty', ['kitty', 'documented']],
+  ['ghostty', ['Ghostty', 'documented']], ['alacritty', ['Alacritty', 'documented']],
+  ['windows-terminal', ['Windows 터미널', 'documented']], ['jetbrains', ['JetBrains JediTerm', 'documented']],
+  ['konsole', ['Konsole', 'documented']],
+]);
+function terminalLabel(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) ||
+      Object.keys(data).length !== 4 ||
+      !['family', 'confidence', 'origin', 'foreground'].every(key => Object.hasOwn(data, key)) ||
+      data.origin !== 'server' || typeof data.foreground !== 'boolean') return '';
+  const family = terminalFamilies.get(data.family);
+  if (!family || family[1] !== data.confidence) return '';
+  const evidence = { documented: '문서화된 표시', unconfirmed: '추정 · 미확인', absent: '식별 근거 없음' };
+  return family[0] + ' · ' + evidence[family[1]] + ' · 서버 전경 TTY 조건 ' + (data.foreground ? '충족' : '미충족');
+}
+let terminalText = '';
+let terminalVersion = 0;
+let terminalRequest = null;
+function clearTerminal() {
+  terminalVersion++;
+  terminalRequest?.abort();
+  terminalRequest = null;
+  terminalText = '';
+}
+async function refreshTerminal() {
+  clearTerminal();
+  if (!state.online || !pageVisible()) return;
+  const version = terminalVersion;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  terminalRequest = controller;
+  const deadline = Date.now() + 5000;
+  const timeout = setTimeout(() => controller?.abort(), 5000);
+  try {
+    const response = await fetch('/api/terminal', {
+      method: 'GET', headers: { accept: 'application/json' }, credentials: 'omit',
+      cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: controller?.signal,
+    });
+    if (!response.ok || response.redirected) return;
+    const label = terminalLabel(await response.json());
+    if (!label || version !== terminalVersion || state.view !== 'host' || !state.online ||
+        !pageVisible() || controller?.signal.aborted || Date.now() >= deadline) return;
+    terminalText = label;
+    render();
+  } catch {
+    // An optional observation cannot change connectivity or expose a server error.
+  } finally {
+    if (typeof clearTimeout === 'function') clearTimeout(timeout);
+    if (version === terminalVersion) terminalRequest = null;
+  }
+}
+function hostsView() {
+  const terminal = h('section', { class: 'sec', 'aria-label': '서버 터미널' },
+    h('span', { class: 'lbl' }, '서버 터미널'),
+    h('div', { role: 'status' }, state.online && terminalText || '확인 불가'),
+    h('small', { class: 'hint' }, '서버 기준 · 브라우저·세션 연결과 별개 · 작업자 배치 미확인'));
+  const active = state.sessions.filter((x) => x.state !== 'done');
+  const sessionList = h('section', { class: 'panel', 'aria-label': '마지막 보고 세션' }, h('div', { class: 'panel-h' }, h('strong', null, '마지막 보고 세션 · ' + active.length)),
+      active.length ? h('ul', { class: 'log' }, active.map((x) => h('li', null,
+        h('span', { class: 'row' }, h('button', { type: 'button', class: 'linkbtn', 'data-fid': 'hs:' + x.id, onclick: () => openSession(x.id) }, x.id), x.role, sessBadge(x)),
+        h('small', null, hostLabel(x.host)))))
+        : h('div', { class: 'empty' }, '보고된 미완료 세션이 없습니다.'));
+  if (!state.hosts.length) {
+    return h('div', { class: 'page', 'data-scroll': 'host' }, h('div', { class: 'page-in' },
+      terminal,
+      h('section', { class: 'panel', 'aria-label': '호스트' }, h('div', { class: 'panel-h' }, h('strong', null, '터미널 호스트')),
+        h('div', { class: 'empty' }, h('span', { class: 'bdg amber' }, icon('alert'), '호스트 정보 없음'),
+          h('p', null, '호스트 목록을 확인할 수 없습니다.'),
+          h('p', { class: 'hint' }, '세션의 실제 배치를 확인할 수 없습니다.'),
+          h('button', { type: 'button', class: 'btn', 'data-fid': 'host:refresh', disabled: !state.online, onclick: () => refreshSessions() }, icon('sync'), '다시 확인'))),
+      active.length ? sessionList : null));
+  }
+  const onHost = (id) => active.filter((x) => x.host && x.host === id);
+  const choose = (host) => { state.hostId = host.id; render(); };
+  return h('div', { class: 'page', 'data-scroll': 'host' }, h('div', { class: 'page-in' },
+    terminal,
+    h('fieldset', { class: 'sec' }, h('legend', { class: 'lbl' }, '기본 호스트 선택 · 생성·위임 요청에 적용'),
+      h('div', { class: 'hosts' }, state.hosts.map((host) => {
+        const on = host.id === state.hostId;
+        return h('label', { class: 'hostc' + (on ? ' on' : '') },
+          h('span', { class: 'nm' }, h('input', { type: 'radio', name: 'host', value: host.id, checked: on, 'data-fid': 'host:' + host.id, onchange: () => choose(host) }), host.name),
+          h('small', null, (on ? '선택됨 · ' : '') + '세션 ' + onHost(host.id).length + '개'),
+          h('small', null, host.state ? '보고 상태 ' + host.state : '상태 알 수 없음'),
+          host.capabilities.length ? h('small', null, '보고된 지원 기능 ' + host.capabilities.join(', ')) : null);
+      }))),
+    h('section', { class: 'sec', 'aria-label': '세션 도식' }, h('span', { class: 'lbl' }, hostLabel(state.hostId) + ' · 마지막 보고 세션 도식'),
+      schematic(onHost(state.hostId)),
+      h('div', { class: 'rules' }, h('span', null, icon('alert'), '작업자 유형 미확인'), h('span', null, icon('alert'), '작업공간 일치 여부 미확인'),
+        h('span', null, icon('alert'), '전경 표시 여부 미확인'),
+        h('span', null, icon('alert'), state.capabilities.sessions ? '생성·제어 권한은 요청 시 별도 확인' : '세션 제어 불가'))),
+    sessionList));
+}
+
+/* ───────── 키보드 ───────── */
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+  const el = event.target;
+  if (el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+  if (event.key === 'Escape') {
+    if (state.creating) { cancelCreate(); return; }
+    if (state.pane === 'detail' && isNarrow()) { state.pane = 'list'; render(currentRowFid()); }
+    return;
+  }
+  if (event.key === '/') {
+    const box = findFid('search');
+    if (box) { event.preventDefault(); box.focus(); }
+    return;
+  }
+  const index = event.key.length === 1 ? '12345'.indexOf(event.key) : -1;
+  if (index >= 0) { goView(VIEWS[index].id); render('nav:' + VIEWS[index].id); }
+});
+
+/* ───────── 서비스 워커: 로컬 보안 컨텍스트에서만 ───────── */
+function registerServiceWorker() {
+  const host = location.hostname;
+  const localSecure = window.isSecureContext === true && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' || location.protocol === 'https:');
+  if (!localSecure || !('serviceWorker' in navigator)) { state.swState = '미등록'; return; }
+  navigator.serviceWorker.register('/sw.js', { scope: '/' })
+    .then(() => { state.swState = '등록됨'; })
+    .catch((error) => { state.swState = '등록 실패 · ' + str(error && error.message); });
+}
+
+// A foreground event can recover a local service even when navigator stayed online.
+let pageAway = false;
+function pageVisible() {
+  return !pageAway && !document.hidden && (!document.visibilityState || document.visibilityState === 'visible');
+}
+function foreground() {
+  return pageVisible() &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false);
+}
+function confirmed(replay) {
+  return !replay.cycle?.invalid && foreground() && state.online && replay.version === refreshVersion && replay.storeId === state.storeId;
+}
+function eligibleChange(op) {
+  return (op.kind === 'task' || op.kind === 'note') && op.slot == null && !op.proposalId && !op.fatal && !op.inflight &&
+    [op.storeId, op.id, op.changeId].every(value => typeof value === 'string' && value.trim());
+}
+async function persistedChange(op, preparing = false, manual = false) {
+  if (!manual && (persist.mode === 'memory' || !eligibleChange(preparing ? { ...op, inflight: false } : op))) return false;
+  if (manual && volatileChanges.has(op)) return true;
+  const saved = await pGet('queue', queueKey(op));
+  return saved && (manual ? !saved.fatal : eligibleChange(saved)) && sameChange(saved, op);
+}
+
+let recovering = null;
+async function recoverQueue(cycle) {
+  try {
+    const version = refreshVersion;
+    const ops = new Map();
+    if ((cycle.initial || foreground()) && !flushing) {
+      for (const op of state.queue) {
+        if (await persistedChange(op)) ops.set(op, JSON.stringify(payloadOf(op)));
+      }
+    }
+    if (version !== refreshVersion) return;
+    const checkHost = cycle.initial || (cycle.online && pageVisible());
+    if (!checkHost && (!ops.size || !foreground() || flushing)) return;
+    const checkAndReplay = async () => {
+      if (cycle.invalid || version !== refreshVersion) return;
+      const fresh = await refreshState(cycle);
+      const replay = { ...fresh, ops, cycle };
+      if (fresh && ops.size && confirmed(replay)) await flush(replay);
+    };
+    // Wait for ownership through ACK and queue deletion. A waiter must check
+    // the host and durable payload again, even if it scanned before the ACK.
+    if (!ops.size || typeof navigator === 'undefined') return await checkAndReplay();
+    try {
+      const locks = navigator.locks;
+      if (!locks || typeof locks.request !== 'function') {
+        if (typeof window === 'undefined' || window.document !== document) return await checkAndReplay();
+        await refreshState(cycle);
+        if (!cycle.invalid && state.queue.length) toast('탭 간 잠금 불가 · 자동 전송 보류 · 한 탭에서 수동 동기화하세요');
+        return;
+      }
+      await locks.request(LS_PREFIX + 'queue', async lock => {
+        if (!lock || cycle.invalid || version !== refreshVersion) return;
+        // A peer may have drained the row while this page waited. Remove only
+        // an unchanged local copy after a successful read confirms absence.
+        for (const [op, payload] of ops) {
+          const saved = await pGet('queue', queueKey(op), true);
+          if (saved === null && eligibleChange(op) && payload === JSON.stringify(payloadOf(op))) {
+            state.queue = state.queue.filter(row => row !== op);
+            ops.delete(op);
+          }
+        }
+        await checkAndReplay();
+      });
+    } catch (error) {
+      // A denied lock never authorizes an unlocked send.
+      if (!cycle.invalid && version === refreshVersion) await refreshState(cycle);
+    }
+  } finally {
+    // Release even a skipped read before a later online event can join it.
+    recovering = null;
+    if (cycle.resume && foreground()) return recover(cycle.resume);
+  }
+}
+function recover(trigger) {
+  if (recovering) {
+    // Upgrade a foreground scan in progress without scheduling a second GET.
+    if (recovering.invalid) {
+      if (recovering.resume !== 'online') recovering.resume = trigger || 'visible';
+    } else if (trigger === 'online') recovering.online = true;
+    return recovering.promise;
+  }
+  const cycle = { initial: trigger === 'boot', online: trigger === 'online' };
+  recovering = cycle;
+  cycle.promise = recoverQueue(cycle);
+  return cycle.promise;
+}
+
+/* ───────── 시작 ───────── */
+async function boot() {
+  await openPersist();
+  const last = obj(await pGet('cache', 'lastStore'));
+  const cached = obj(await pGet('cache', 'state:' + (str(last.storeId) || 'default')));
+  if (cached.data && typeof last.storeId === 'string' && (cached.data.storeId || 'default') === last.storeId) {
+    const data = normState(cached.data, true);
+    if (uniqueHeads(data.records)) {
+      await checkContextHeads(data);
+      applyState(data, true);
+      state.lastSync = num(cached.at);
+    }
+  }
+  await loadLocal();
+  render();
+  if (typeof window !== 'undefined') {
+    let returnPending = false;
+    window.addEventListener('online', () => {
+      setOnline(true);
+      render();
+      if (pageVisible()) {
+        returnPending = false;
+        recover('online');
+      }
+    });
+    window.addEventListener('offline', () => { invalidateRead(); setOnline(false); render(); });
+    const recheck = () => { if (updateDraftContext) updateDraftContext(); };
+    const resume = (returned) => {
+      recheck();
+      if (foreground()) {
+        if (state.view === 'host') { void refreshTerminal(); render(); }
+        // Either pageshow or visibilitychange can be the last event on return.
+        const forceRead = returned && returnPending;
+        if (forceRead) returnPending = false;
+        recover(forceRead ? 'online' : undefined);
+      }
+    };
+    window.addEventListener('focus', () => resume(false));
+    const suspend = () => {
+      returnPending = true;
+      if (state.view === 'host') { clearTerminal(); render(); }
+      invalidateRead();
+    };
+    window.addEventListener('pagehide', () => { pageAway = true; suspend(); });
+    window.addEventListener('pageshow', () => { pageAway = false; resume(true); });
+    document.addEventListener('visibilitychange', () => {
+      if (pageVisible()) resume(true);
+      else suspend();
+    });
+    window.addEventListener('storage', event => {
+      if (persist.mode === 'ls' && (!event.key || event.key.startsWith(LS_PREFIX + 'cache.context:'))) recheck();
+    });
+  }
+  registerServiceWorker();
+  await recover('boot');
+  render();
+}
+boot().catch((error) => {
+  state.loadError = str(error && error.message) || '시작 실패';
+  render();
+});
+})();
+</script>
+</body>
+</html>

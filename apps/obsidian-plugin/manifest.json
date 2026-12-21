@@ -1,0 +1,10 @@
+{
+  "id": "aigentry-workbench",
+  "name": "Aigentry workbench",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Opens the local aigentry workbench in a vault tab over a fixed loopback URL. Read-only probe, sandboxed frame, no vault contents are read.",
+  "author": "dmsdc-ai",
+  "authorUrl": "https://github.com/dmsdc-ai/aigentry",
+  "isDesktopOnly": true
+}

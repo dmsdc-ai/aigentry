@@ -1,2 +1,4 @@
-path	why this set relies on it
-runtime/adapter/client.mjs	imported by runtime/compat/http/u21-admission.test.mjs. It is on the branch this set is pushed onto, and it is not this set's to publish.
+path	why this set relies on it	carried by the branch as pushed (48f935d)
+runtime/adapter/client.mjs	imported by runtime/compat/http/u21-admission.test.mjs. It is on the branch this set is pushed onto, and it is not this set's to publish.	yes
+runtime/adapter/mcp-stdio.mjs	runtime/compat/mcp/aigentry-mcp.test.mjs resolves this path with path.resolve and spawns it, which is none of the four import forms qa/closure-check.mjs reads, so the checker counts this edge nowhere. Consequence, stated: on the branch as pushed that file is absent, and because the spawn is unguarded that suite errors rather than reporting blocked. It will run once a join carries the file; nothing else in this set depends on it.	no
+modules/permissions/mesh-evidence.mjs	imported by qa/mesh/verify-live.mjs, statically, at line 81. It was declared unresolvable while the branch carried no modules/ path; the branch carries it as of 7880df2, so verify-live.mjs is runnable from the public tree now and the allow row for it is gone. It is not this set's to publish.	yes

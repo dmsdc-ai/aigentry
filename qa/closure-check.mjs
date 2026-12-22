@@ -2,7 +2,7 @@
 // Does this content set close over itself?
 //
 //   node qa/closure-check.mjs <set-root> [--branch <root>]
-//       [--branch-list <tsv>] [--allow <tsv>]
+//       [--branch-list <tsv>] [--allow <tsv>] [--ignore-file <path>]
 //
 // `--branch` is a working checkout; `--branch-list` is the list of paths the
 // branch actually carries. A checkout keeps files a push does not, so an edge
@@ -42,7 +42,8 @@ const SPECIFIERS = [
 function usage(message) {
   process.stderr.write(`closure-check: ${message}\n`
     + 'usage: node qa/closure-check.mjs <set-root> [--branch <root>]\n'
-    + '         [--branch-list <tsv of the paths the branch carries>] [--allow <tsv>]\n');
+    + '         [--branch-list <tsv of the paths the branch carries>] [--allow <tsv>]\n'
+    + '         [--ignore-file <the repository ignore file the push obeys>]\n');
   process.exit(2);
 }
 
@@ -151,6 +152,50 @@ function readBranchList(file) {
   return paths;
 }
 
+/**
+ * A listed path the repository's ignore file matches is a path the push drops
+ * unless someone adds it by hand. Found the hard way: the root ignore file
+ * excludes `dist/`, and four logger fixture files had to be forced in.
+ *
+ * A documented subset of the ignore syntax, enough for that failure mode and
+ * no more: blank lines and `#` comments; a trailing `/` matches a directory
+ * and everything under it; a leading `/` anchors to the root, otherwise a
+ * pattern matches at any depth; `*` and `?` glob within one segment; a leading
+ * `!` re-includes. Anything else in the file is reported as not understood, so
+ * a pattern is never silently treated as harmless.
+ */
+function readIgnore(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); }
+  catch { usage(`ignore file cannot be read: ${file}`); }
+  const rules = [];
+  const unsupported = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.includes('**') || line.includes('[')) { unsupported.push(line); continue; }
+    const negate = line.startsWith('!');
+    let body = negate ? line.slice(1) : line;
+    const dirOnly = body.endsWith('/');
+    if (dirOnly) body = body.slice(0, -1);
+    const anchored = body.startsWith('/');
+    if (anchored) body = body.slice(1);
+    const glob = body.split('/').map((seg) => seg
+      .replace(/[.+^${}()|\\]/g, '\\$&')
+      .replace(/\*/g, '[^/]*')
+      .replace(/\?/g, '[^/]')).join('/');
+    const head = anchored ? '^' : '^(?:.*/)?';
+    rules.push({ negate, re: new RegExp(`${head}${glob}${dirOnly ? '/' : '(?:/|$)'}`) });
+  }
+  return { rules, unsupported };
+}
+
+function ignored(rel, rules) {
+  let hit = false;
+  for (const rule of rules) if (rule.re.test(`${rel}/`) || rule.re.test(rel)) hit = !rule.negate;
+  return hit;
+}
+
 function main(argv) {
   const [root, ...rest] = argv;
   if (!root || !fs.existsSync(root)) usage('give the set root');
@@ -158,20 +203,26 @@ function main(argv) {
   let branch = null;
   let branchList = null;
   let allowFile = path.join(SET, 'qa', 'closure-allow.tsv');
+  let ignore = null;
   for (let i = 0; i < rest.length; i += 2) {
     if (rest[i] === '--branch') branch = path.resolve(rest[i + 1] ?? usage('--branch needs a path'));
     else if (rest[i] === '--branch-list') {
       branchList = readBranchList(path.resolve(rest[i + 1] ?? usage('--branch-list needs a path')));
     } else if (rest[i] === '--allow') allowFile = path.resolve(rest[i + 1] ?? usage('--allow needs a path'));
+    else if (rest[i] === '--ignore-file') {
+      ignore = readIgnore(path.resolve(rest[i + 1] ?? usage('--ignore-file needs a path')));
+    }
     else usage(`unknown argument ${rest[i]}`);
   }
   const allow = readAllow(allowFile);
   const used = new Set();
   const unresolved = [];
   const links = [];
+  const dropped = [];
 
   for (const { at, link } of walk(SET)) {
     const rel = path.relative(SET, at);
+    if (ignore && rel !== 'MANIFEST.md' && ignored(rel, ignore.rules)) dropped.push(rel);
     if (link) {
       const target = fs.readlinkSync(at);
       const inside = !path.isAbsolute(target)
@@ -200,11 +251,18 @@ function main(argv) {
   for (const where of stale) {
     process.stdout.write(`stale allow row  ${where}  (nothing imports it any more)\n`);
   }
+  for (const rel of dropped) {
+    process.stdout.write(`ignored by the repository  ${rel}  (the push drops it unless forced)\n`);
+  }
+  for (const line of ignore?.unsupported ?? []) {
+    process.stdout.write(`ignore pattern not understood  ${line}  (not applied)\n`);
+  }
   process.stdout.write(
     `\n${unresolved.length} unresolved, ${links.length} escaping link(s), `
-    + `${used.size} declared, ${stale.length} stale\n`,
+    + `${used.size} declared, ${stale.length} stale`
+    + (ignore ? `, ${dropped.length} ignored` : '') + '\n',
   );
-  return unresolved.length + links.length + stale.length === 0 ? 0 : 1;
+  return unresolved.length + links.length + stale.length + dropped.length === 0 ? 0 : 1;
 }
 
 process.exit(main(process.argv.slice(2)));

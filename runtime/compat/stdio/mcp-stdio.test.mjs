@@ -140,8 +140,21 @@ test("C8 child exits on close; no stray process left behind", async () => {
   assert.throws(() => process.kill(pid, 0), /ESRCH/);
 });
 
-test("C9 cached dependency versions differ from package.json declarations", () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+// C9 is the one case in this file that needs a *live* telepty root: it reads
+// the root's package file and its installed dependency versions. The packaged
+// fixture is a recorded replay and redistributes no telepty or dependency
+// bytes, so against it this case can only report blocked. Blocked is reported
+// as a skip with the reason named: node counts it under `# skipped`, never
+// under `# pass`, and the other eight cases in this file still run.
+test("C9 cached dependency versions differ from package.json declarations", (t) => {
+  const manifest = path.join(ROOT, "package.json");
+  if (!fs.existsSync(manifest)) {
+    t.diagnostic(`BLOCKED C9: ${ROOT} carries no package.json, so it is not a live `
+      + "telepty root; this case needs one and never passes without it");
+    t.skip("BLOCKED: needs a live telepty root (no package.json at the fixture root)");
+    return;
+  }
+  const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
   const read = (n) => JSON.parse(
     fs.readFileSync(path.join(ROOT, "node_modules", n, "package.json"), "utf8")).version;
   // Recorded mismatch of this staged copy only; not a statement about any release.

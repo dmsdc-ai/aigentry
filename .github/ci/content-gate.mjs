@@ -319,7 +319,13 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
   const named = new Set();
   for (const line of String(knownRed).split('\n')) {
     if (!line.trim() || line.startsWith('#') || line.startsWith('job\t')) continue;
-    const [job, leg, owner, expiry, reason] = line.split('\t').map((c) => (c || '').trim());
+    const [job, leg, owner, expiry, reason, stateCol] = line.split('\t').map((c) => (c || '').trim());
+    // MEASURED ON THE FIRST HOSTED LINUX RUN. That run was cancelled with one binary still
+    // running, so the leg has no end-to-end numbers. `red` is a claim about a leg somebody
+    // has understood; this one has not been measured to the end, and the two must not read
+    // alike. An entry written before the column existed means `red`; anything else is a typo
+    // and fails rather than falling back to a default.
+    const legState = stateCol || 'red';
     const conclusion = jobResult(job);
     // FOUND BY REPLAYING THE CT GATE. An entry is keyed by job, and CT has no `rust` job at
     // all: the entry matched a job that is not in this workflow and refused every CT run for
@@ -347,6 +353,15 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
       } else if (!declared.includes(leg)) {
         problems.push(`known-red.tsv says ${job} leg ${leg}, but ${leg} is not a declared leg of ${job} (declared: ${declared.join(', ')}): the entry covers a leg that does not exist`);
       }
+    }
+    if (legState !== 'red' && legState !== 'unmeasured') {
+      problems.push(`known-red.tsv gives ${job} leg ${leg} the state ${legState}, which is not one of red, unmeasured: an entry nobody can read is not a record`);
+      continue;
+    }
+    if (legState === 'unmeasured') {
+      const overdue = expiry && today > expiry ? ` This is past ${expiry}: a leg nobody has measured to the end is overdue, not accepted.` : '';
+      problems.push(`${job} leg ${leg} is NOT YET MEASURED TO THE END: ${reason} (owner: ${owner}, expiry: ${expiry || '(none)'}). Not green and not a known red — no complete numbers exist for this leg yet.${overdue} ${AGGREGATE_CAVEAT}`);
+      continue;
     }
     if (expiry && today > expiry) {
       problems.push(`${job} leg ${leg} is STILL RED and past its expiry ${expiry}: ${reason} (owner: ${owner}). A known red is overdue, not accepted. ${AGGREGATE_CAVEAT}`);

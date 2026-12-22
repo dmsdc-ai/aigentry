@@ -30,6 +30,8 @@
 .github/ci/rust-binaries.tsv
 .github/ci/rust-report.mjs
 .github/ci/rust-report.test.mjs
+.github/ci/workflow-order.test.mjs
+.github/ci/workflow-read.mjs
 .github/ct/summarize.mjs
 .github/ct/summarize.test.mjs
 .github/workflows/ci.yml

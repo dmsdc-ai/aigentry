@@ -545,11 +545,26 @@ describe('the node-v6 env gap is named by the row, not silent (revision 5c)', ()
     assert.deepEqual(row.jobs, ['node-v6', 'acceptance', 'flake']);
   });
 
+  // THE DEAD ASSERTION, FOUND BY THE INDEPENDENT REVIEW. The probe below used to be built as
+  // new RegExp(`^\\\\s+${name}:`) inside a TEMPLATE LITERAL, which is the regex
+  // ^\\s+NAME: — a literal backslash followed by one or more letters `s`. It matched nothing,
+  // ever, so the "the job already sets it" branch was unreachable and this case only asserted
+  // the note. It passed, and would have gone falsely red the day the variables were set. The
+  // probe is now one named function with cases of its own, below.
+  const setsEnv = (name) => new RegExp('^\\s+' + name + ':', 'm').test(WORKFLOW_ENV);
+
+  it('the probe itself works: a variable ci.yml DOES set reads as set', () => {
+    assert.equal(setsEnv('AIGENTRY_SAFE_SCRATCH'), true, 'the probe cannot see a variable that is set');
+  });
+
+  it('and a name nothing sets reads as not set', () => {
+    assert.equal(setsEnv('AIGENTRY_NOT_A_VARIABLE_ANYWHERE'), false);
+  });
+
   it('every variable the job does not set is named in the row, by name', () => {
     const row = readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
     for (const name of NEEDED) {
-      const set = new RegExp(`^\\\\s+${name}:`, 'm').test(WORKFLOW_ENV);
-      if (set) continue;
+      if (setsEnv(name)) continue;
       assert.match(row.note, new RegExp(name), `${name} is set nowhere and named nowhere`);
     }
   });
@@ -790,5 +805,65 @@ describe('the merged v6-acceptance row keeps both halves', () => {
     const v = gate({ expected: unmerged, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
     assert.equal(v.ok, false);
     assert.match(v.problems.join('\n'), /its row still says awaiting/);
+  });
+});
+
+// A LEG THAT HAS NOT BEEN MEASURED TO THE END. The first hosted Linux run of the rust job was
+// cancelled with one binary still running, so that leg has no complete numbers: it is not
+// green, and calling it a known red would claim an understanding of it that nobody has. The
+// register grows a `state` column — `red` (the default, and what an entry without the column
+// means) and `unmeasured` — and says which it is in words.
+describe('a leg with no complete measurement is named as unmeasured, not as a known red', () => {
+  const LEGS = [
+    'job\tdimension\tvalues',
+    'rust\tos\tubuntu-latest,macos-latest,windows-latest',
+  ].join('\n');
+  const REGISTER = [
+    'job\tleg\towner\texpiry\treason\tstate',
+    'rust\twindows-latest\tthe engine owner\t2027-01-31\tdoes not compile there yet\tred',
+    'rust\tubuntu-latest\tthis revision\t2027-01-31\tthe first run was cancelled mid-binary\tunmeasured',
+  ].join('\n');
+  const ask = (result) => gate({
+    expected: 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
+    flags: {}, states: {}, jobs: { rust: { result } },
+    today: '2026-12-22', knownRed: REGISTER, legs: LEGS,
+  });
+
+  it('says the leg is not yet measured to the end, and does not call it a known red', () => {
+    const text = ask('failure').problems.join('\n');
+    assert.match(text, /rust leg ubuntu-latest is NOT YET MEASURED TO THE END/);
+    assert.equal(/ubuntu-latest is red and KNOWN/.test(text), false);
+  });
+
+  it('keeps calling the other leg a known red in the same run', () => {
+    assert.match(ask('failure').problems.join('\n'), /rust leg windows-latest is red and KNOWN/);
+  });
+
+  it('still refuses the run: unmeasured is not green', () => {
+    assert.equal(ask('failure').ok, false);
+  });
+
+  it('and an entry without the column still reads as a known red', () => {
+    const old = [
+      'job\tleg\towner\texpiry\treason',
+      'rust\twindows-latest\tthe engine owner\t2027-01-31\tdoes not compile there yet',
+    ].join('\n');
+    const v = gate({ expected: 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
+      flags: {}, states: {}, jobs: { rust: { result: 'failure' } }, today: '2026-12-22', knownRed: old, legs: LEGS });
+    assert.match(v.problems.join('\n'), /is red and KNOWN/);
+  });
+
+  it('an unknown state is a failure, not a silent default', () => {
+    const typo = REGISTER.replace('\tunmeasured', '\tunmeasurd');
+    const v = gate({ expected: 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
+      flags: {}, states: {}, jobs: { rust: { result: 'failure' } }, today: '2026-12-22', knownRed: typo, legs: LEGS });
+    assert.match(v.problems.join('\n'), /unmeasurd/);
+  });
+
+  it('the committed register says exactly that about the Linux leg', () => {
+    const text = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8');
+    const row = text.split('\n').find((l) => l.startsWith('rust\tubuntu-latest\t'));
+    assert.ok(row, 'the Linux leg has no row at all');
+    assert.equal(row.split('\t')[5], 'unmeasured');
   });
 });

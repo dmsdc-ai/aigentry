@@ -10,5 +10,10 @@
 # reported as OVERDUE rather than as accepted.
 #
 # content-gate.test.mjs holds all four of those behaviours.
-job	leg	owner	expiry	reason
-rust	windows-latest	the engine owner	2027-01-31	the engine does not compile for win32 yet (assigned to the engine owner); the leg stays in the matrix and stays red
+# THE `state` COLUMN. `red` is a leg somebody has understood and owns. `unmeasured` is a leg
+# with no end-to-end numbers at all — not green, and not a known red either, because calling it
+# red would claim an understanding nobody has. An entry written before this column existed
+# reads as `red`; any other word is a typo and fails.
+job	leg	owner	expiry	reason	state
+rust	windows-latest	the engine owner	2027-01-31	the engine does not compile for win32 yet (assigned to the engine owner); the leg stays in the matrix and stays red	red
+rust	ubuntu-latest	this workflow revision	2027-01-31	the first hosted run of this leg was cancelled with one binary still running, so no leg-complete numbers exist yet; the next run measures it and this entry goes with it	unmeasured

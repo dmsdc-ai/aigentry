@@ -234,7 +234,33 @@ jobs:
         # itself prove nothing follows. Informational; it never decides the job.
         continue-on-error: true
         run: cargo clippy --all-targets --locked 2>&1 | tee -a build-output.log
+      - name: Build the release engine at the one path the Node route reads
+        # MEASURED ON THE FIRST HOSTED LINUX RUN, and the reason this step is HERE and not after
+        # the tests: tests/capture_store_op.rs case 12 failed with its own message, "build the
+        # release engine first: .../runtime/target/release/aigentry-runtime". The job built the
+        # engine four steps AFTER `cargo test`; the measured recipe every local gate run uses
+        # builds it before. .github/ci/workflow-order.test.mjs fails if the two are ever
+        # swapped again, in this job and in every other job that builds it.
+        run: |
+          set +e +o pipefail
+          cargo build --release --locked 2>&1 | tee -a build-output.log
+          status=${PIPESTATUS[0]}
+          exit "$status"
       - name: cargo test --no-fail-fast, to a log
+        id: cargo_test
+        # A BOUND, MEASURED ON THE SAME RUN. tests/credential_gate_op.rs case 8 walked the
+        # runner's shared temp directory and never returned: the job sat for 24 minutes under
+        # its 45-minute budget until a newer push cancelled it, so the gate step never ran, no
+        # binary after it ran, and the log ends mid-crate with no verdict. 20 minutes is well
+        # over the 29 seconds the healthy part of that run took and well under the job budget,
+        # so the step dies first and the steps below still run and still name the binary that
+        # was executing when it stopped.
+        #
+        # WHAT IS DELIBERATELY NOT DONE: giving this step its own empty TMPDIR. It would make
+        # that walk finish instantly and the job go green — it would hide exactly this defect,
+        # which is a test walking a directory it does not own. The test's owner is fixing the
+        # walk; the workflow's job is to stop paying 24 minutes for it, not to conceal it.
+        timeout-minutes: 20
         # The log is the MEASUREMENT; the next step is the GATE. They are split on purpose: a
         # red test run must still reach the gate, which is what writes the per-binary table and
         # names which crate failed. `shell: bash` runs steps with `-eo pipefail`, so both are
@@ -262,6 +288,13 @@ jobs:
         # without a row fails, any row without a file fails, and only a LOW sanity floor (300)
         # looks at a total at all. The parsing is .github/ci/rust-report.mjs, which has its own
         # cases against recorded cargo output for a unix and a Windows shape — not inline shell.
+        #
+        # THE CONDITION. A step that times out does not merely fail, it stops the job: without
+        # this, the one step that says WHICH binary was running would be skipped exactly when
+        # it is needed. `always()` alone would also run it after a clippy failure, where the
+        # test log is empty and the report would add noise to a verdict already given, so it is
+        # tied to the test step having actually run.
+        if: always() && steps.cargo_test.conclusion != 'skipped'
         env:
           OS_LABEL: ${{ matrix.os }}
         run: |
@@ -278,7 +311,9 @@ jobs:
         # differ — and windows-latest certainly differs, since a unix_only crate is not built
         # there at all. Those legs are gated on the ROWS by rust-report.mjs above, which is the
         # check that matters for them; this one is about the file being regenerable.
-        if: matrix.os == 'ubuntu-latest'
+        # Same reasoning as the step above for the always(): the comparison is evidence about
+        # the run that happened, and a cut-short run is exactly when a reader wants it.
+        if: always() && steps.cargo_test.conclusion != 'skipped' && matrix.os == 'ubuntu-latest'
         run: |
           node ../.github/ci/gen-rust-binaries.mjs . cargo-test.log > "$RUNNER_TEMP/regenerated.tsv"
           if ! cmp -s "$RUNNER_TEMP/regenerated.tsv" ../.github/ci/rust-binaries.tsv; then
@@ -299,13 +334,8 @@ jobs:
             runtime/cargo-test.log
             runtime/build-output.log
           if-no-files-found: error
-      - name: Build the release engine at the one path the Node route reads
-        run: |
-          set +e +o pipefail
-          cargo build --release --locked 2>&1 | tee -a build-output.log
-          status=${PIPESTATUS[0]}
-          exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        # The engine is built before the tests now, four steps up; this step only publishes it.
         with:
           name: engine-${{ matrix.os }}
           path: runtime/target/release/aigentry-runtime*

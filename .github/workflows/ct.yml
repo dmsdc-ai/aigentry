@@ -23,7 +23,7 @@ on:
       - '**'
   pull_request:
   # KEPT AND INERT FOR NOW. GitHub runs `schedule` and `workflow_dispatch` only from the
-  # DEFAULT branch's copy of a file, so while this file lives on feature/1384-v6-runtime
+  # DEFAULT branch's copy of a file, so while this file lives on the v6 runtime work branch
   # neither of these two triggers can fire — there is no nightly CT and no Run-workflow
   # button until the branch merges. They are written here so that merging is all it takes.
   schedule:
@@ -63,6 +63,9 @@ jobs:
       compat-fixtures: ${{ steps.flags.outputs.compat-fixtures }}
       compat-nested-fixtures: ${{ steps.flags.outputs.compat-nested-fixtures }}
       journeys: ${{ steps.flags.outputs.journeys }}
+      # MEASURED ON THE FIRST HOSTED RUN: without this flag the acceptance and flake bundles
+      # ran with modules/** absent and failed for content they cannot have.
+      v6-acceptance: ${{ steps.flags.outputs.v6-acceptance }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
         with: { persist-credentials: false }
@@ -74,11 +77,32 @@ jobs:
 
   acceptance:
     # the tester row 4 and the journey map (Part C). Long: 320+ cases spawning real engines.
+    #
+    # GATED ON THE TABLE, measured on the first hosted run. This bundle ran with modules/**
+    # absent and failed for content it cannot have ("Cannot find module
+    # .../modules/installer/artifacts.mjs"); ci.yml's node-v6 job, which needs the same
+    # content, was already gated on this flag. A bundle whose row reads `awaiting` is
+    # skipped and reported awaiting, never run.
+    needs: detect
+    if: needs.detect.outputs.v6-acceptance == 'true'
     timeout-minutes: 60
     env:
-      # Per job, not workflow-level (the workflow-level env finding). the tester: without it the acceptance
-      # suite recreates ~138 files under <package-root>/scratch.
+      # THE MEASURED RECIPE, the same one ci.yml's node-v6 job carries. With
+      # AIGENTRY_RUNTIME_BIN alone the measured run is 330 cases, 327 passed, 3 failed; with
+      # the whole set below and the engine built INSIDE the tree it is 393 / 393. The
+      # difference is not three cases: a file that fails at import contributes ONE case
+      # instead of its whole set, so a partial recipe shrinks the denominator rather than
+      # failing loudly. The hosted run proved the other half of it: with none of these set
+      # the suites answer "AIGENTRY_RUNTIME_BIN must be set".
+      #
+      # Per job, never workflow-level: at workflow level these would also reach bundles that
+      # must keep their own behaviour.
       AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
+      AIGENTRY_RUNTIME_BIN: ${{ github.workspace }}/runtime/target/release/aigentry-runtime
+      AIGENTRY_ADAPTER_DIR: ${{ github.workspace }}/runtime/adapter
+      AIGENTRY_BASE_TREE: ${{ github.workspace }}
+      J9_BASE_TREE: ${{ github.workspace }}
+      AIGENTRY_TEST_FIXTURES: '1'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -99,8 +123,21 @@ jobs:
             runtime/target
           key: cargo-ct-1.94.0-${{ hashFiles('runtime/Cargo.lock') }}
       - name: Build the engine into the DEFAULT target dir
+        # the tester: bound-session, context and "TGT ready" answer engine_unavailable when
+        # the binary is not at runtime/target/release/aigentry-runtime. The engine is built
+        # INSIDE the tree and BEFORE the suites, which is the half of the recipe that is not
+        # an environment variable.
         run: cargo build --release --locked
         working-directory: runtime
+      - name: The scratch root must EXIST, not just be named
+        # Every synthetic engine is mkdtemp-ed under it, and it must be OUTSIDE the tree or
+        # the suites recreate <package-root>/scratch.
+        run: mkdir -p "$AIGENTRY_SAFE_SCRATCH"
+      - name: Prove the engine is at the fixed path, and that the variable names that file
+        run: |
+          test -x runtime/target/release/aigentry-runtime
+          test "$AIGENTRY_RUNTIME_BIN" = "$PWD/runtime/target/release/aigentry-runtime"
+          echo "AIGENTRY_RUNTIME_SHA256=$(shasum -a 256 runtime/target/release/aigentry-runtime | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Acceptance + adapter, TAP to a log
         id: run
         run: |
@@ -339,11 +376,21 @@ jobs:
   flake:
     # the tester "One flake, cause proven" (precheck-store.test.mjs, ~15% on a 40-report probe) and
     # the tester ("confirmed with 24 runs, 0 failures"). One failure in N fails the job.
+    #
+    # GATED ON THE SAME ROW as acceptance: it repeats two of the acceptance suites, so it
+    # needs the same content. On the first hosted run it was ungated and 24 of 24 runs
+    # failed, for content that is not on the branch.
+    needs: detect
+    if: needs.detect.outputs.v6-acceptance == 'true'
     timeout-minutes: 60
     env:
-      # Per job, not workflow-level (the workflow-level env finding). the tester: without it the acceptance
-      # suite recreates ~138 files under <package-root>/scratch.
+      # The same measured recipe as the acceptance bundle: these suites are two of its files.
       AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
+      AIGENTRY_RUNTIME_BIN: ${{ github.workspace }}/runtime/target/release/aigentry-runtime
+      AIGENTRY_ADAPTER_DIR: ${{ github.workspace }}/runtime/adapter
+      AIGENTRY_BASE_TREE: ${{ github.workspace }}
+      J9_BASE_TREE: ${{ github.workspace }}
+      AIGENTRY_TEST_FIXTURES: '1'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -359,6 +406,12 @@ jobs:
       - name: Build the engine into the DEFAULT target dir
         run: cargo build --release --locked
         working-directory: runtime
+      - name: The scratch root must EXIST, not just be named
+        run: mkdir -p "$AIGENTRY_SAFE_SCRATCH"
+      - name: Prove the engine is at the fixed path, and that the variable names that file
+        run: |
+          test -x runtime/target/release/aigentry-runtime
+          test "$AIGENTRY_RUNTIME_BIN" = "$PWD/runtime/target/release/aigentry-runtime"
       - name: Repeat the timing-sensitive suites
         # REVIEW FIX (the review of revision 2 §1): revision 2 wrote
         #   n="${{ inputs.repeats || '24' }}"
@@ -426,16 +479,16 @@ jobs:
           '
           node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" .
       - name: The bundles that depend on no content row must have succeeded
+        # MEASURED ON THE FIRST HOSTED RUN. `acceptance` and `flake` were in this list, so
+        # they were required whatever the table said — they ran with modules/** absent,
+        # failed for content they cannot have, and this step failed on their results. Both
+        # have a content row now (v6-acceptance names all three jobs), so the content gate
+        # above speaks for them and ONLY `detect` is unconditional here. The decision is
+        # content-gate.mjs's `required` mode, which has its own cases, rather than an
+        # inline script: a cancelled or never-started bundle is reported as not run,
+        # separately from a red one, and still fails.
         env:
           CONCLUSIONS: ${{ toJSON(needs) }}
         run: |
           printf '%s' "$CONCLUSIONS" > "$RUNNER_TEMP/needs.json"
-          node -e '
-            const fs = require("node:fs");
-            const needs = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/needs.json", "utf8"));
-            const unconditional = ["detect", "acceptance", "flake"];
-            const bad = unconditional.filter((j) => !needs[j] || needs[j].result !== "success");
-            for (const j of bad) console.log(`::error::required bundle ${j} concluded ${needs[j] ? needs[j].result : "(absent)"}`);
-            console.log(unconditional.map((j) => `${j}=${needs[j] ? needs[j].result : "(absent)"}`).join(" "));
-            if (bad.length) process.exit(1);
-          '
+          node .github/ci/content-gate.mjs required "$RUNNER_TEMP/needs.json" detect

@@ -321,6 +321,13 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
     if (!line.trim() || line.startsWith('#') || line.startsWith('job\t')) continue;
     const [job, leg, owner, expiry, reason] = line.split('\t').map((c) => (c || '').trim());
     const conclusion = jobResult(job);
+    // FOUND BY REPLAYING THE CT GATE. An entry is keyed by job, and CT has no `rust` job at
+    // all: the entry matched a job that is not in this workflow and refused every CT run for
+    // a leg CT never had. The register speaks about the jobs of the run it is reading. A
+    // LANDED row whose job never ran is a different thing and still fails, above.
+    if (!Object.prototype.hasOwnProperty.call(jobs || {}, job)) {
+      continue;
+    }
     if (conclusion === SUCCESS) {
       problems.push(`known-red.tsv still names ${job} (${leg}) as red, but ${job} concluded success: remove the entry in the commit that fixed it`);
       continue;

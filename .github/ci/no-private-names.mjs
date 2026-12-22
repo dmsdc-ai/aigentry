@@ -56,15 +56,44 @@ export function findPrivateNames(text, file = '') {
   return hits;
 }
 
+/**
+ * The committed list of the files this workflow revision OWNS, one repository-relative path
+ * per line, `#` comments and blanks ignored. Measured on the first hosted run: walking the
+ * checkout instead reported 7454 names, 2307 of them inside .git/objects and the rest in
+ * trees other owners are responsible for. Their names are their gate, not this one.
+ */
+export function readOwnedFiles(text) {
+  return String(text)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+}
+
+// Two refusals this gate makes before it reads anything, both from the same hosted run:
+// git's own storage is not a committed file, and binary data is not text — any two bytes
+// of a pack file can look like a label.
+const GIT_DIR = /(^|[/\\])\.git([/\\]|$)/;
+const isText = (buf) => !buf.includes(0);
+
 export function main(argv, root = repoRoot()) {
   if (!argv.length) return { code: 2, out: '', err: 'usage: no-private-names.mjs <file>...\n' };
   const hits = [];
   // REVISION 5g. Every argument is resolved against the repository root and refused if it
   // lands outside it; the scanner reads only the resolved path, never the argument.
   for (const file of argv) {
+    if (GIT_DIR.test(file)) {
+      return { code: EXIT_OUTSIDE_REPO, out: '', err: `no-private-names: ${file} is inside .git, which is git's own storage and not a committed file: refusing to read it\n` };
+    }
     const r = resolveInRepo(file, root);
     if (!r.ok) return { code: EXIT_OUTSIDE_REPO, out: '', err: `no-private-names: ${r.reason}\n` };
-    hits.push(...findPrivateNames(readFileSync(r.path, 'utf8'), file));
+    if (GIT_DIR.test(r.path)) {
+      return { code: EXIT_OUTSIDE_REPO, out: '', err: `no-private-names: ${file} resolves inside .git: refusing to read it\n` };
+    }
+    const buf = readFileSync(r.path);
+    if (!isText(buf)) {
+      return { code: EXIT_OUTSIDE_REPO, out: '', err: `no-private-names: ${file} is not text (it holds a NUL byte): a shape found in binary data is not a name\n` };
+    }
+    hits.push(...findPrivateNames(buf.toString('utf8'), file));
   }
   const lines = hits.map((h) => `${h.file}:${h.line}: ${h.what} (${h.token})`);
   return {

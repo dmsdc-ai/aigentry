@@ -1,0 +1,38 @@
+# .github/ci/owned-files.txt — every file THIS workflow revision owns, one repository-relative
+# path per line. The private-name gate reads this list and nothing else.
+#
+# MEASURED ON THE FIRST HOSTED RUN. The gate used to walk the checkout and reported 7454
+# names: 2307 inside .git/objects, where pack bytes look like labels, and the rest in trees
+# other owners are responsible for — their plans, the engine sources, the brand assets,
+# another owner's suites. Those names are their gate, not this one. In a sandbox with no
+# .git and no other tree, walking looked identical to this list; on a real checkout it is not.
+#
+# A file added to this revision must be added here in the same commit, and the suite beside
+# this file fails when the list and the revision disagree.
+.github/ACTION-PINS.tsv
+.github/ci/content-gate.mjs
+.github/ci/content-gate.test.mjs
+.github/ci/expected-content.tsv
+.github/ci/expected-legs.tsv
+.github/ci/fixtures/cargo-unix.log
+.github/ci/fixtures/cargo-windows.log
+.github/ci/fixtures/rust-binaries-fixture.tsv
+.github/ci/gen-rust-binaries.mjs
+.github/ci/gen-rust-binaries.test.mjs
+.github/ci/known-red.tsv
+.github/ci/no-private-names.mjs
+.github/ci/no-private-names.test.mjs
+.github/ci/owned-files.txt
+.github/ci/product-entry.txt
+.github/ci/repo-path.mjs
+.github/ci/repo-path.test.mjs
+.github/ci/rust-binaries.tsv
+.github/ci/rust-report.mjs
+.github/ci/rust-report.test.mjs
+.github/ct/summarize.mjs
+.github/ct/summarize.test.mjs
+.github/workflows/ci.yml
+.github/workflows/ct.yml
+.gitignore
+scripts/release-guard.mjs
+test/release-guard.test.js

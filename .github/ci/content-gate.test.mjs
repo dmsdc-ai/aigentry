@@ -540,7 +540,9 @@ describe('the node-v6 env gap is named by the row, not silent (revision 5c)', ()
   it('reads the real row, and the row is the v6-acceptance one', () => {
     const row = readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
     assert.ok(row, 'there is no v6-acceptance row to carry the reason');
-    assert.deepEqual(row.jobs, ['node-v6']);
+    // The CI job plus, since the first hosted run, the two CT bundles that need the same
+    // content: all three are governed by this one row.
+    assert.deepEqual(row.jobs, ['node-v6', 'acceptance', 'flake']);
   });
 
   it('every variable the job does not set is named in the row, by name', () => {
@@ -621,5 +623,85 @@ describe('content-gate: the job conclusions come from the runner temp directory'
 
   it('still refuses a conclusions file somewhere else entirely', () => {
     assert.equal(withTemp(() => cli(['required', nodePath.join(nodePath.dirname(root), 'cg-elsewhere.json'), 'detect'], root)), 3);
+  });
+});
+
+// ---- MEASURED ON THE FIRST HOSTED RUN: ct.yml did not ask the table --------------------
+// `acceptance` and `flake` ran although modules/** is not on the branch, so they failed for
+// content they cannot have ("Cannot find module .../modules/installer/artifacts.mjs",
+// "AIGENTRY_RUNTIME_BIN must be set", 24 of 24 flake runs), and the CT gate then failed on
+// their results — because both were in the gate's UNCONDITIONAL list, required whatever the
+// table says. ci.yml never did this: its node-v6 job is gated on the same row's flag.
+//
+// The rule: a CT bundle whose content row reads `awaiting` is SKIPPED and reported awaiting,
+// never run. Only `detect` is required unconditionally in CT.
+describe('the CT bundles are governed by the same table as the CI jobs', () => {
+  const row = () => readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
+
+  it('the acceptance row names the CT bundles that need its content', () => {
+    assert.ok(row().jobs.includes('acceptance'), 'acceptance is not named by any row');
+    assert.ok(row().jobs.includes('flake'), 'flake is not named by any row');
+  });
+
+  it('only detect is required unconditionally in CT', () => {
+    const jobs = { detect: { result: 'success' }, acceptance: { result: 'skipped' }, flake: { result: 'skipped' } };
+    const v = requiredJobs({ jobs, unconditional: ['detect'] });
+    assert.equal(v.ok, true, v.problems.join('\n'));
+  });
+
+  it('the gate passes when a bundle is skipped and its row says awaiting', () => {
+    const tree = { lib: { files: 6 } };
+    const s = scan({ expected: COMMITTED, fs: look(tree) });
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(COMMITTED)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, true, v.problems.join('\n'));
+  });
+
+  it('and still refuses a skipped bundle once its row says landed', () => {
+    const landed = COMMITTED.replace(
+      /^(v6-acceptance\t(?:[^\t]*\t){5})awaiting\t[^\t]*\t/m,
+      '$1landed\t-\t'
+    );
+    assert.notEqual(landed, COMMITTED);
+    const tree = { lib: { files: 14 }, 'lib/runtime.js': { bytes: 1858 } };
+    const s = scan({ expected: landed, fs: look(tree) });
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(landed)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const v = gate({ expected: landed, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, false);
+  });
+});
+
+// Found by replaying the CT gate locally. The known-red register is keyed by JOB, and CT
+// has no `rust` job at all — so the entry for it matched a job that is not in this
+// workflow, and the CT gate refused every run for a red leg CT never had. An entry speaks
+// about a job of the run it is reading; a job absent from the conclusions is not a red one.
+// A LANDED row whose job never ran is still a failure: that is the gate's own rule above,
+// and the case below keeps it.
+describe('the known-red register speaks only about jobs this run has', () => {
+  const ENTRY = [
+    'job\tleg\towner\texpiry\treason',
+    'rust\twindows-latest\tthe engine owner\t2027-01-31\tthe engine does not compile for win32 yet',
+  ].join('\n');
+  const ctJobs = { detect: { result: 'success' }, acceptance: { result: 'skipped' }, flake: { result: 'skipped' } };
+  const ask = (jobs) => {
+    const s = scan({ expected: TSV, fs: look(tree()) });
+    return gate({ expected: TSV, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22', knownRed: ENTRY });
+  };
+
+  it('says nothing about rust in a run that has no rust job', () => {
+    const v = ask(ctJobs);
+    assert.equal(v.problems.join('\n').includes('rust'), false, v.problems.join('\n'));
+  });
+
+  it('and still names it in a run that does have it, red', () => {
+    const v = ask(Object.assign({ rust: { result: 'failure' } }, ctJobs));
+    assert.match(v.problems.join('\n'), /rust leg windows-latest is red and KNOWN/);
+  });
+
+  it('and still refuses an entry for a job that succeeded', () => {
+    const v = ask(Object.assign({ rust: { result: 'success' } }, ctJobs));
+    assert.match(v.problems.join('\n'), /remove the entry in the commit that fixed it/);
   });
 });

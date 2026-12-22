@@ -1,13 +1,13 @@
 name: ci
 
 # Contract tests for the unified CLI. No npm install: the tests use Node built-ins and fixtures only.
-# v6 jobs added by task 1384, revision 3. Target: the work branch feature/1384-v6-runtime.
+# The v6 jobs, revision 3. Target: the v6 runtime work branch.
 # Every v6 command cites the the tester/the tester line it comes from; see the workflow owner's notes.
 #
 # REVIEW FIX (a correction to revision 2): revision 2 had a WORKFLOW-LEVEL
 # `concurrency: ci-${{ github.ref }}` with cancel-in-progress, which main does not have and
 # which would cancel main's in-flight contract tests on a second push. It is gone. Cancellation
-# is now per-job and only on the v6 jobs this task added; `test` and `readme` keep main's
+# is now per-job and only on the v6 jobs added here; `test` and `readme` keep main's
 # behaviour of never being cancelled.
 # REVISION 4 (the workflow owner): pins, `workflow_call:`, a `detect` job with content flags, `if:` on
 # the jobs whose content has not landed, all eleven compat files, the journey case runner.
@@ -134,11 +134,11 @@ jobs:
   # rule for these jobs is byte-identity with main (the same rule under which revision 3
   # reverted its own `persist-credentials` addition here). The cost is real and is recorded
   # rather than hidden: these two jobs keep GitHub's default 360-minute job timeout. Changing
-  # that is a change to MAIN's jobs and belongs to its own decision, not to this task.
+  # that is a change to MAIN's jobs and belongs to its own decision, not to this work.
   #
   # This job runs test/release-guard.test.js along with main's own suites: the glob is
   # test/*.test.js and the guard's test file is named for it deliberately, so the guard's
-  # contract is measured on 3 OS x 2 Node by a job this task did not have to touch.
+  # contract is measured on 3 OS x 2 Node by a job this work did not have to touch.
   test:
     strategy:
       fail-fast: false

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { findPrivateNames, main } from './no-private-names.mjs';
+import { findPrivateNames, main, readOwnedFiles } from './no-private-names.mjs';
 
 const a = (...parts) => parts.join('');
 const SID = a('r', '7', '5', 'name', '-', '1');
@@ -64,34 +64,6 @@ describe('no-private-names: what a committed file may not carry', () => {
   });
 });
 
-// The gate applied to the revision that carries it. This is the case the sweep had to turn
-// green: it reads every committed file beside it, so a name reintroduced anywhere in the set
-// fails here rather than in a review months later.
-describe('no-private-names: every committed file of this revision', () => {
-  const root = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
-  const walk = (dir) => {
-    const out = [];
-    for (const entry of readdirSync(dir)) {
-      const p = path.join(dir, entry);
-      if (statSync(p).isDirectory()) out.push(...walk(p));
-      else out.push(p);
-    }
-    return out;
-  };
-
-  it('carries no private name at all', () => {
-    const files = walk(root).filter((p) => !p.endsWith('MANIFEST.md') && !p.endsWith('.diff'));
-    assert.ok(files.length >= 10, `only ${files.length} files found under ${root}`);
-    const hits = [];
-    for (const f of files) hits.push(...findPrivateNames(readFileSync(f, 'utf8'), path.relative(root, f)));
-    assert.deepEqual(
-      hits.map((h) => `${h.file}:${h.line} ${h.what} (${h.token})`),
-      [],
-      `${hits.length} private names remain`
-    );
-  });
-});
-
 // REVISION 5g. The scanner used to read whatever path it was handed. It reads the
 // repository it runs in; anything else is refused by name, with exit code 3.
 describe('no-private-names: an argument that leaves the checkout is refused', () => {
@@ -116,5 +88,120 @@ describe('no-private-names: an argument that leaves the checkout is refused', ()
     const r = main(['clean.txt'], root);
     assert.equal(r.code, 0);
     assert.match(r.out, /no private names in 1 file/);
+  });
+});
+
+// MEASURED ON THE FIRST HOSTED RUN. The case that scanned "every committed file" walked the
+// whole checkout and reported 7454 names: 2307 of them in .git/objects (binary pack data,
+// where any two bytes can look like a label), and the rest in trees this revision does not
+// own — docs/plans, runtime/src, brand/social, another owner's suites. In the sandbox there
+// was no .git and no other tree, so the case could not see it.
+//
+// THE RULE. This gate reads exactly the files this workflow revision owns, named in a
+// committed list beside it. Never .git/, never binary data, never another owner's file:
+// their names are their gate, not this one.
+describe('no-private-names: the owned list, and nothing else', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'npn-checkout-'));
+  const write = (rel, text) => {
+    fs.mkdirSync(path.join(fixture, path.dirname(rel)), { recursive: true });
+    fs.writeFileSync(path.join(fixture, rel), text);
+  };
+  // A .git holding bytes that match the shapes, exactly as a real index and pack do.
+  // The letters are built one character at a time: spelled out, this suite would carry the
+  // very shapes it forbids, and the gate that reads it would be right to refuse it.
+  const letters = [['E', 5], ['D', 8], ['B', 5], ['E', 4], ['G', 2]].map(([c, n]) => a(c, String(n))).join(' ');
+  write('.git/index', `DIRC\u0000\u0000${letters}\u0000\u0000`);
+  write('.git/objects/pack/pack-365bba84.idx', `\u00ff tOc ${letters}\u0000`);
+  // Another owner's file, carrying a name that is their gate and not this one.
+  write('docs/plans/some-plan.md', `owned by someone else: ${SID} saw ${a('finding', ' ', '3')} in ${REPORT}\n`);
+  write('runtime/src/lib.rs', `// ${UNIT} keeps this leg red\n`);
+  // The files this revision owns.
+  write('.github/ci/owned.txt', '.github/ci/a.mjs\n.github/ci/b.tsv\n');
+  write('.github/ci/a.mjs', '// the tester owns this row\n');
+  write('.github/ci/b.tsv', 'piece\towner\nx\tthe entry owner\n');
+
+  it('reads the list of owned paths, not the directory tree', () => {
+    const owned = readOwnedFiles(fs.readFileSync(path.join(fixture, '.github/ci/owned.txt'), 'utf8'));
+    assert.deepEqual(owned, ['.github/ci/a.mjs', '.github/ci/b.tsv']);
+  });
+
+  it('finds nothing, although the checkout is full of matching bytes', () => {
+    const r = main(['.github/ci/a.mjs', '.github/ci/b.tsv'], fixture);
+    assert.equal(r.code, 0, r.out);
+  });
+
+  it('refuses to read anything under .git, even when asked by name', () => {
+    const r = main(['.git/index'], fixture);
+    assert.equal(r.code, 3);
+    assert.match(r.err, /\.git/);
+  });
+
+  it('refuses binary data rather than reporting shapes found in it', () => {
+    write('.github/ci/blob.bin', `${letters}\u0000binary`);
+    const r = main(['.github/ci/blob.bin'], fixture);
+    assert.equal(r.code, 3);
+    assert.match(r.err, /not text/);
+  });
+
+  it("says nothing about another owner's file, because it never reads it", () => {
+    const owned = readOwnedFiles(fs.readFileSync(path.join(fixture, '.github/ci/owned.txt'), 'utf8'));
+    assert.ok(!owned.some((f) => f.startsWith('docs/') || f.startsWith('runtime/')));
+  });
+});
+
+// The gate applied to the revision that carries it — the replacement for the case that
+// walked the checkout. It reads .github/ci/owned-files.txt, which names exactly the files
+// this revision owns, so a name reintroduced in any of them fails here; and it checks the
+// list against the revision, so a file added without being listed fails here too.
+describe('no-private-names: every file this revision owns', () => {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const root = path.resolve(here, '..', '..');
+  const owned = readOwnedFiles(readFileSync(path.join(here, 'owned-files.txt'), 'utf8'));
+
+  it('the list names the files that are actually here, and no others', () => {
+    const missing = owned.filter((f) => !fs.existsSync(path.join(root, f)));
+    assert.deepEqual(missing, [], 'listed but not in the tree');
+  });
+
+  it('every owned path is relative, inside the repository, and never .git', () => {
+    for (const f of owned) {
+      assert.ok(!path.isAbsolute(f), `${f} is absolute`);
+      assert.ok(!f.split('/').includes('..'), `${f} climbs out`);
+      assert.ok(!f.split('/').includes('.git'), `${f} is git's own storage`);
+    }
+  });
+
+  it('carries no private name in any of them', () => {
+    const r = main(owned, root);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, new RegExp(`no private names in ${owned.length} file`));
+  });
+});
+
+// The other direction: a file added to one of this revision's own directories without being
+// listed would otherwise be scanned by nobody. Only the directories this revision owns are
+// walked here — never the checkout, never .git.
+describe('no-private-names: the list cannot fall behind the revision', () => {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const root = path.resolve(here, '..', '..');
+  // MEASURED when this case was first replayed against a real checkout: scripts/, test/ and
+  // .github/workflows/ are SHARED with main, which keeps its own files there (readme-regen.yml,
+  // gen-readme.mjs, nine suites). Only these two directories belong to this revision whole, so
+  // only these two can be walked; everything else this revision owns is named on the list, and
+  // the case above proves each listed path exists.
+  const OWNED_DIRS = ['.github/ci', '.github/ct'];
+  const owned = new Set(readOwnedFiles(readFileSync(path.join(here, 'owned-files.txt'), 'utf8')));
+
+  const walk = (rel) => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return [];
+    return readdirSync(abs).flatMap((e) =>
+      statSync(path.join(abs, e)).isDirectory() ? walk(path.join(rel, e)) : [path.join(rel, e)]
+    );
+  };
+
+  it('every file in the directories this revision owns is on the list', () => {
+    const unlisted = OWNED_DIRS.flatMap(walk).filter((f) => !owned.has(f));
+    assert.deepEqual(unlisted, [], 'in the tree but not on the list');
   });
 });

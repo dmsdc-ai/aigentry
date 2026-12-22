@@ -21,7 +21,7 @@ dist/
 build/
 .omc/
 
-# ===== v6 runtime landing (task 1384) — APPENDED, nothing above this line is changed =====
+# ===== v6 runtime landing — APPENDED, nothing above this line is changed ================
 # the review of revision 4: revision 3 staged its own file AS `.gitignore`, which would have REPLACED
 # main's 22 lines — `.DS_Store` would stop being ignored and a macOS leg would then fail
 # node-v6's clean-tree step. Everything above is main's file byte for byte; only this block is

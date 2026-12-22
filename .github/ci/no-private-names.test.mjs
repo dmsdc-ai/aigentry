@@ -205,3 +205,42 @@ describe('no-private-names: the list cannot fall behind the revision', () => {
     assert.deepEqual(unlisted, [], 'in the tree but not on the list');
   });
 });
+
+// REVIEW OF REVISION 5i, first residual. The two walked directories are caught both ways,
+// but `scripts/`, `test/` and `.github/workflows/` are SHARED with main: a file this
+// revision later adds there would be on nobody's list and scanned by nobody, and the only
+// thing saying so was a comment. So the shared directories are accounted for file by file:
+// every path in them is either ours (owned-files.txt) or main's (not-ours.txt), and a path
+// that is neither fails here — it is new, and whoever added it must say whose it is.
+describe('no-private-names: the shared directories are accounted for, file by file', () => {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const root = path.resolve(here, '..', '..');
+  const ours = new Set(readOwnedFiles(readFileSync(path.join(here, 'owned-files.txt'), 'utf8')));
+  const theirs = new Set(readOwnedFiles(readFileSync(path.join(here, 'not-ours.txt'), 'utf8')));
+  const SHARED = ['scripts', 'test', '.github/workflows'];
+
+  const walk = (rel) => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return [];
+    return readdirSync(abs).flatMap((e) =>
+      statSync(path.join(abs, e)).isDirectory() ? walk(path.join(rel, e)) : [path.join(rel, e)]
+    );
+  };
+
+  it('no file in a shared directory belongs to nobody', () => {
+    const orphans = SHARED.flatMap(walk).filter((f) => !ours.has(f) && !theirs.has(f));
+    assert.deepEqual(orphans, [], 'in a shared directory and on neither list');
+  });
+
+  it('the two lists never claim the same file', () => {
+    const both = [...ours].filter((f) => theirs.has(f));
+    assert.deepEqual(both, [], 'claimed by both lists');
+  });
+
+  it("main's list names only files in the shared directories, and none of ours", () => {
+    for (const f of theirs) {
+      assert.ok(SHARED.some((d) => f.startsWith(`${d}/`)), `${f} is not in a shared directory`);
+      assert.ok(!ours.has(f), `${f} is on both lists`);
+    }
+  });
+});

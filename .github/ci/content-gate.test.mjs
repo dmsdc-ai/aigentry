@@ -705,3 +705,90 @@ describe('the known-red register speaks only about jobs this run has', () => {
     assert.match(v.problems.join('\n'), /remove the entry in the commit that fixed it/);
   });
 });
+
+// REVIEW OF REVISION 5i, the NOTE. Skipping an entry whose job is not in the run was right
+// for CT — the register must not refuse a workflow for a leg it never had — but it made a
+// typo'd entry SILENTLY INERT: `rsut` would be skipped by every run of every workflow and
+// name nothing. So the register is also read against the declared leg sets, which name every
+// job that is pinned anywhere: an entry for a job no workflow declares is a FAILURE, while
+// an entry for a declared job that this particular run does not have is simply not applied.
+describe('a register entry for a job no workflow has is caught, not ignored', () => {
+  const LEGS = ['job\tdimension\tlegs', 'rust\tos\tubuntu-latest,macos-latest,windows-latest'].join('\n');
+  const ask = (knownRed, jobs, legs = LEGS) => {
+    const s = scan({ expected: TSV, fs: look(tree()) });
+    return gate({ expected: TSV, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22', knownRed, legs });
+  };
+  const entry = (job) => ['job\tleg\towner\texpiry\treason',
+    `${job}\twindows-latest\tthe engine owner\t2027-01-31\tthe engine does not compile for win32 yet`].join('\n');
+  const CT = { detect: { result: 'success' }, acceptance: { result: 'skipped' }, flake: { result: 'skipped' } };
+
+  it('refuses an entry whose job is declared nowhere, naming it', () => {
+    const v = ask(entry('rsut'), CT);
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /rsut/);
+    assert.match(v.problems.join('\n'), /no workflow declares/);
+  });
+
+  it('still says nothing about a DECLARED job this run does not have', () => {
+    const v = ask(entry('rust'), CT);
+    assert.equal(v.problems.join('\n').includes('rust'), false, v.problems.join('\n'));
+  });
+
+  it('and still names it in a run that does have it, red', () => {
+    const v = ask(entry('rust'), Object.assign({ rust: { result: 'failure' } }, CT));
+    assert.match(v.problems.join('\n'), /rust leg windows-latest is red and KNOWN/);
+  });
+
+  it('makes no accusation when no leg set is committed at all', () => {
+    const v = ask(entry('rsut'), CT, '');
+    assert.equal(v.problems.join('\n').includes('rsut'), false);
+  });
+});
+
+// THE AMENDMENT, MERGED BY HAND. Two changes wanted the same v6-acceptance line: revision 5i
+// set `jobs` to the three jobs that need the content, and the amendment moved the marker to
+// the loader the entry commit brings. Applied one after the other, each would drop the
+// other's half. One line now carries both meanings, and these cases hold each half.
+//
+// The measurement behind the marker: with the 33 module files overlaid, acceptance collects
+// 393 and 64 fail, because the branch's lib/commands.js has no `runtime` verb. So the
+// modules commit must NOT make this row present — it cannot make the jobs pass.
+describe('the merged v6-acceptance row keeps both halves', () => {
+  const row = () => readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
+  const MODULES_COMMIT = { lib: { files: 6 }, modules: { files: 29 }, shared: { files: 4 },
+    'modules/terminals/evidence.mjs': { bytes: 6711 } };
+
+  it('the marker is the loader only the entry commit brings', () => {
+    assert.equal(row().marker, 'lib/runtime.js');
+    assert.equal(row().dir, 'lib');
+  });
+
+  it('and the three jobs that need the content are all named', () => {
+    assert.deepEqual(row().jobs, ['node-v6', 'acceptance', 'flake']);
+  });
+
+  // THE CASE THE REVIEW ASKED FOR. If the modules commit lands while the marker is still a
+  // modules file, this row reads `present` against an `awaiting` row and the gate refuses
+  // the modules commit — the failure the merge exists to prevent.
+  it('the modules commit leaves this row absent, and the gate passes', () => {
+    const s = scan({ expected: COMMITTED, fs: look(MODULES_COMMIT) });
+    assert.equal(s.states['v6-acceptance'], 'absent');
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(COMMITTED)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, true, v.problems.join('\n'));
+  });
+
+  it('with the un-merged marker it would read present and the gate would refuse', () => {
+    const unmerged = COMMITTED.replace(/^(v6-acceptance\t)[^\t]*\t[^\t]*\t[^\t]*\t/m,
+      '$1modules/terminals/evidence.mjs\t500\tmodules\t');
+    assert.notEqual(unmerged, COMMITTED);
+    const s = scan({ expected: unmerged, fs: look(MODULES_COMMIT) });
+    assert.equal(s.states['v6-acceptance'], 'present');
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(unmerged)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const v = gate({ expected: unmerged, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /its row still says awaiting/);
+  });
+});

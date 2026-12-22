@@ -192,6 +192,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
         with: { persist-credentials: false }
+      - name: Start the evidence files, before anything that can fail
+        # MEASURED ON THE FIRST HOSTED RUN. The Windows leg died in the clippy step below
+        # (the test build does not compile yet), so the step that writes cargo-test.log never
+        # ran and the always() upload ended with "No files were found with the provided path:
+        # runtime/cargo-test.log" — a failed build uploaded nothing at all, and the compiler
+        # output lived only in the job log. Both files now exist from here on, so every leg
+        # uploads what it has, whatever kills it.
+        run: |
+          : > cargo-test.log
+          : > build-output.log
       - name: Pin the toolchain the tester measured (rustc/cargo 1.94.0, the tester's header)
         run: |
           rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy
@@ -206,14 +216,24 @@ jobs:
             runtime/target
           key: cargo-${{ matrix.os }}-1.94.0-${{ hashFiles('runtime/Cargo.lock') }}
       - name: cargo fmt --all --check
-        run: cargo fmt --all --check
+        # Every compile step appends to build-output.log and then FAILS ON ITS OWN STATUS:
+        # the evidence is a copy, never a substitute for the verdict.
+        run: |
+          set +e +o pipefail
+          cargo fmt --all --check 2>&1 | tee -a build-output.log
+          status=${PIPESTATUS[0]}
+          exit "$status"
       - name: clippy with the tester's flags
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: |
+          set +e +o pipefail
+          cargo clippy --all-targets --locked -- -D warnings 2>&1 | tee -a build-output.log
+          status=${PIPESTATUS[0]}
+          exit "$status"
       - name: clippy without -D, to show what follows the first diagnostic
         # the tester: with -D the run aborts at the lib-test target, so it cannot by
         # itself prove nothing follows. Informational; it never decides the job.
         continue-on-error: true
-        run: cargo clippy --all-targets --locked
+        run: cargo clippy --all-targets --locked 2>&1 | tee -a build-output.log
       - name: cargo test --no-fail-fast, to a log
         # The log is the MEASUREMENT; the next step is the GATE. They are split on purpose: a
         # red test run must still reach the gate, which is what writes the per-binary table and
@@ -270,11 +290,21 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         if: always()
         with:
-          name: rust-test-log-${{ matrix.os }}
-          path: runtime/cargo-test.log
+          name: rust-evidence-${{ matrix.os }}
+          # BOTH files, and both exist from the first step: the test log (empty when the job
+          # died before the tests) and the compiler output (the whole reason a leg that
+          # cannot compile is red). A leg that fails now says why in an artefact, not only
+          # in a job log that scrolls.
+          path: |
+            runtime/cargo-test.log
+            runtime/build-output.log
           if-no-files-found: error
       - name: Build the release engine at the one path the Node route reads
-        run: cargo build --release --locked
+        run: |
+          set +e +o pipefail
+          cargo build --release --locked 2>&1 | tee -a build-output.log
+          status=${PIPESTATUS[0]}
+          exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         with:
           name: engine-${{ matrix.os }}

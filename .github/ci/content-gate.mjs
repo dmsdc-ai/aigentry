@@ -326,6 +326,13 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
     // a leg CT never had. The register speaks about the jobs of the run it is reading. A
     // LANDED row whose job never ran is a different thing and still fails, above.
     if (!Object.prototype.hasOwnProperty.call(jobs || {}, job)) {
+      // REVIEW OF REVISION 5i. Skipping here was right for CT, but it made a typo'd entry
+      // silently inert. The declared leg sets name every job that is pinned anywhere, so an
+      // entry for a job NO workflow declares is a failure; one for a declared job this
+      // particular run does not have is simply not applied.
+      if (legSets && !legSets[job]) {
+        problems.push(`known-red.tsv names ${job}, but no workflow declares a job of that name (declared: ${Object.keys(legSets).join(', ') || 'none'}): an entry nothing can ever match names nothing`);
+      }
       continue;
     }
     if (conclusion === SUCCESS) {

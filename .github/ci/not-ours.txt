@@ -1,0 +1,24 @@
+# .github/ci/not-ours.txt — the files in the SHARED directories that belong to main, not to
+# this workflow revision. One repository-relative path per line.
+#
+# WHY A SECOND LIST. `scripts/`, `test/` and `.github/workflows/` hold both main's files and
+# ours. The private-name gate reads only owned-files.txt, so a file added to one of those
+# directories later would be on nobody's list and scanned by nobody — the review of revision
+# 5i found that the comment said so and no case failed. Now every path in a shared directory
+# must be on exactly one of the two lists, and a path on neither fails the suite beside this
+# file: it is new, and whoever added it says whose it is in the same commit.
+#
+# These names are main's own files, recorded as they stand on the branch. Their CONTENT is
+# main's gate, never read here; only the names are needed, to account for them.
+.github/workflows/readme-regen.yml
+scripts/gen-readme.mjs
+test/doctor.test.js
+test/helpers/fixture.js
+test/helpers/trap-preload.js
+test/http-probe.test.js
+test/orchestrator.test.js
+test/readonly.test.js
+test/resolve.test.js
+test/routing.test.js
+test/safety.test.js
+test/telepty-lifecycle.test.js

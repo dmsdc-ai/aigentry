@@ -87,7 +87,10 @@ jobs:
     if: needs.detect.outputs.v6-acceptance == 'true'
     timeout-minutes: 60
     env:
-      # THE MEASURED RECIPE, the same one ci.yml's node-v6 job carries. With
+      # THE MEASURED RECIPE. Named precisely, after the review of revision 5i: ci.yml's
+      # node-v6 job sets AIGENTRY_SAFE_SCRATCH and nothing else, so this bundle carries MORE
+      # than it does, and node-v6 gets the rest in the commit that lands the complete recipe
+      # — the v6-acceptance row says so in its own words and must not flip before it. With
       # AIGENTRY_RUNTIME_BIN alone the measured run is 330 cases, 327 passed, 3 failed; with
       # the whole set below and the engine built INSIDE the tree it is 393 / 393. The
       # difference is not three cases: a file that fails at import contributes ONE case

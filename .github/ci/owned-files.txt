@@ -22,6 +22,7 @@
 .github/ci/known-red.tsv
 .github/ci/no-private-names.mjs
 .github/ci/no-private-names.test.mjs
+.github/ci/not-ours.txt
 .github/ci/owned-files.txt
 .github/ci/product-entry.txt
 .github/ci/repo-path.mjs

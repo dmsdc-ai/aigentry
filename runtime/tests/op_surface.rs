@@ -159,18 +159,30 @@ fn lib_source() -> String {
     std::fs::read_to_string(path).expect("lib.rs is readable")
 }
 
+/// The text of `route`'s body, from the source of `lib.rs`.
+///
+/// Line endings are normalised before anything is looked for. A checkout may
+/// store the file with CRLF — that is the default on Windows — and the end of
+/// the function is then `\r\n}\r\n`. Reading the source is about what the
+/// source says, not about how the checkout stored it.
+fn route_body(src: &str) -> String {
+    let src = src.replace("\r\n", "\n");
+    src.split_once("pub fn route(")
+        .expect("route exists")
+        .1
+        .split_once("\n}\n")
+        .expect("route ends")
+        .0
+        .to_string()
+}
+
 /// The string literals the `route` match arms dispatch on, read from the source
 /// rather than from behaviour: a *new* op is invisible to any probe that only
 /// asks about the ops it already knows.
 fn ops_in_route() -> Vec<String> {
     let src = lib_source();
-    let body = src
-        .split_once("pub fn route(")
-        .expect("route exists")
-        .1
-        .split_once("\n}\n")
-        .expect("route ends")
-        .0;
+    let body = route_body(&src);
+    let body = body.as_str();
     let mut ops = Vec::new();
     for line in body.lines() {
         let line = line.trim();
@@ -202,14 +214,8 @@ fn ops_in_route() -> Vec<String> {
 /// not counted: it names no op.
 fn arms_in_route() -> usize {
     let src = lib_source();
-    let body = src
-        .split_once("pub fn route(")
-        .expect("route exists")
-        .1
-        .split_once("\n}\n")
-        .expect("route ends")
-        .0;
-    body.lines()
+    route_body(&src)
+        .lines()
         .map(str::trim)
         .filter(|line| !line.starts_with("//"))
         .filter(|line| !line.contains("op_not_available_on_platform"))
@@ -1073,4 +1079,26 @@ fn the_unix_only_names_answer_the_platform_word_and_not_unknown_op() {
              `unknown_op` would read as a typo"
         );
     }
+}
+
+/// The source is read as text, so the reader must not depend on which line
+/// ending the checkout happens to carry. A checkout that stores CRLF — the
+/// default on Windows — holds `\r\n}\r\n` where this reader looked for
+/// `\n}\n`, and the route would read as if it had no end at all.
+///
+/// This case states the rule on either platform: the same source, told apart
+/// only by its line endings, yields the same arms.
+#[test]
+fn the_route_reads_the_same_under_either_line_ending() {
+    let unix = lib_source();
+    let crlf = unix.replace('\n', "\r\n");
+    assert!(crlf.contains("\r\n"), "the fixture really is CRLF");
+
+    let (body_unix, body_crlf) = (route_body(&unix), route_body(&crlf));
+    let from_unix: Vec<&str> = body_unix.lines().map(str::trim).collect();
+    let from_crlf: Vec<&str> = body_crlf.lines().map(str::trim).collect();
+    assert_eq!(
+        from_unix, from_crlf,
+        "the route body read differently once the line endings changed"
+    );
 }

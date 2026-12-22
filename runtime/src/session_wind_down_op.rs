@@ -141,7 +141,7 @@ impl Verb {
 /// so one attempt's completed stop of session A answered `already_completed`
 /// for session B — a session nobody had stopped. Amendment 9's binding already
 /// separated the two requests; nothing keyed by it was ever read. The slot is
-/// sixteen hex characters of a length-prefixed digest over the same four
+/// a length-prefixed digest over the same four
 /// identity fields the receipt holds, so it is always a valid identifier
 /// whatever the caller's session id contains.
 fn target_slot(identity: &Identity) -> String {

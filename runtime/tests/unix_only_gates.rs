@@ -116,9 +116,13 @@ fn regions(source: &str) -> Vec<Region> {
             if let Some(region) = pending.take() {
                 stack.push((depth, region));
             }
-        } else if text.ends_with(';') {
-            // A one-line item (`#[cfg(unix)] use x;`): already classified
-            // above, and the gate ends with it.
+        } else if text.ends_with(';') || text.contains('{') {
+            // A one-line item: `#[cfg(unix)] use x;`, or one that opens and
+            // closes on the same line (`impl Lock for Journal {}`), which
+            // leaves `opens == 0`. Either way it is already classified above
+            // and the gate ends with it; leaving it pending would hand the
+            // excuse to the next item and read an ungated reach as gated
+            // (a false negative, the direction that matters).
             pending = None;
         }
         // Otherwise the item has not opened yet — a signature wrapped over
@@ -248,6 +252,8 @@ fn the_test_only_debt_is_named_and_only_shrinks() {
     // `cargo build` on Windows but not for `cargo test`, so the hosted leg
     // gets a library it cannot exercise. Listed by name so the distance left
     // is always the real one — an entry that stops being true must go.
+    // Re-measured on this tree rather than inherited from the port's base:
+    // the set is empty here too.
     // Empty, and it stays empty: a new reach is gated at the item, not added
     // here. The assertion below runs both ways whatever the length, so an
     // entry added back has to be true, and one that stops being true has to
@@ -406,5 +412,32 @@ fn every_test_file_that_names_a_unix_only_module_is_gated_as_one() {
         ungated.is_empty(),
         "these test files name a Unix-only module and carry no `#![cfg(unix)]` \
          header, so the whole test leg fails to build off Unix: {ungated:#?}"
+    );
+}
+
+/// **A gate ends with the item it was written on.** A one-line gated
+/// item that balances its braces (`#[cfg(unix)] impl X for Y {}`) neither
+/// opens a region nor ends with `;`, so a gate left pending leaks onto the
+/// next item and an ungated reach is read as gated — a false negative, the
+/// direction that matters.
+#[test]
+fn a_one_line_gated_item_does_not_leak_its_gate_onto_the_next_line() {
+    let source = concat!(
+        "#[cfg(unix)]\n",
+        "impl Lock for Journal {}\n",
+        "fn ungated() -> writer::Handle {\n",
+        "    todo!()\n",
+        "}\n",
+    );
+    let regions = regions(source);
+    assert_eq!(
+        regions[1],
+        Region::PlatformGated,
+        "the gated item itself is gated"
+    );
+    assert_eq!(
+        regions[2],
+        Region::Always,
+        "the line after it is not: the gate ended with its item, but it leaked"
     );
 }

@@ -82,6 +82,14 @@ function canonical(value, depth = 0) {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) refuse('body_rejected', 'non-finite number');
+    // store39 / U10. The store refuses an integer outside the exact integer
+    // range (`store.mjs`, "integers must be exactly representable"), because
+    // beyond it the digits stored are not provably the digits sent. The
+    // pre-write rule has to refuse the same documents as the write rule, by
+    // name, rather than let the write raise an unnamed error later.
+    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      refuse('body_rejected', 'integer outside the exact range');
+    }
     return value;
   }
   if (Array.isArray(value)) {

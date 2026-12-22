@@ -173,7 +173,7 @@ fn c09_op_each_verdict_is_rendered_under_the_kernels_own_name() {
     // A verified, durable result: already complete, nothing re-run.
     let answer = ok(payload(json!([
         {"kind": "received", "request_id": "req-1"},
-        {"kind": "verified_result", "result_ref": "res-1", "durable": true}
+        {"kind": "verified_result", "result_ref": "res-1", "durable": true, "attempt": "att-1"}
     ])));
     assert_eq!(answer["verdict"], "already_complete");
     assert_no_execution(&answer);
@@ -274,7 +274,7 @@ fn c09_op_malformed_facts_are_named_and_no_caller_string_is_echoed() {
         "attempt": "secret-attempt",
         "evidence": [
             {"kind": "received", "request_id": "secret-request"},
-            {"kind": "verified_result", "result_ref": "secret-result", "durable": true}
+            {"kind": "verified_result", "result_ref": "secret-result", "durable": true, "attempt": "secret-attempt"}
         ]
     }));
     let rendered = answer.to_string();
@@ -290,8 +290,83 @@ fn c09_op_malformed_facts_are_named_and_no_caller_string_is_echoed() {
         "attempt": "att-1",
         "evidence": [
             {"kind": "received", "request_id": "req-1"},
-            {"kind": "verified_result", "result_ref": "secret-result", "durable": true}
+            {"kind": "verified_result", "result_ref": "secret-result", "durable": true, "attempt": "att-1"}
         ]
     }));
     assert_eq!(answer["result_tag"], again["result_tag"]);
+}
+
+/// A durable result settles the attempt the collector tied it to, and no
+/// other. The tie is read from the ground; it is never parsed out of the
+/// reference, and never assumed to be the attempt being reconciled.
+#[test]
+fn c09_op_a_durable_result_settles_only_the_attempt_it_was_tied_to() {
+    let tied = ok(payload(json!([
+        {"kind": "received", "request_id": "req-1"},
+        {"kind": "verified_result", "result_ref": "res-1", "durable": true,
+         "attempt": "att-1"}
+    ])));
+    assert_eq!(tied["verdict"], "already_complete", "{tied}");
+    assert_ne!(tied["result_tag"], Value::Null);
+    assert_no_execution(&tied);
+
+    // Another attempt's result is not this attempt's settled history.
+    let other = ok(payload(json!([
+        {"kind": "received", "request_id": "req-1"},
+        {"kind": "verified_result", "result_ref": "res-1", "durable": true,
+         "attempt": "att-9"}
+    ])));
+    assert_eq!(other["verdict"], "evidence_insufficient", "{other}");
+    assert_eq!(other["reason"], "untied_durable_result", "{other}");
+    assert_no_execution(&other);
+}
+
+/// A collector that cannot say which attempt a result belongs to is allowed
+/// to not know. An absent or blank `attempt` is untied — not a refusal, and
+/// not quietly read as the attempt being reconciled.
+#[test]
+fn c09_op_a_ground_that_states_no_attempt_is_untied_and_not_refused() {
+    for ground in [
+        json!({"kind": "verified_result", "result_ref": "res-1", "durable": true}),
+        json!({"kind": "verified_result", "result_ref": "res-1", "durable": true,
+               "attempt": ""}),
+    ] {
+        let answer = ok(payload(json!([
+            {"kind": "received", "request_id": "req-1"},
+            ground
+        ])));
+        assert_eq!(answer["verdict"], "evidence_insufficient", "{answer}");
+        assert_eq!(answer["reason"], "untied_durable_result", "{answer}");
+        assert_no_execution(&answer);
+    }
+}
+
+/// Two different references claiming one attempt's result is a conflict the
+/// answer names, and the references are tagged: a reference may carry a
+/// path, and a verdict reports no path.
+#[test]
+fn c09_op_two_results_claiming_one_attempt_are_a_named_conflict_with_tags() {
+    let answer = ok(payload(json!([
+        {"kind": "received", "request_id": "req-1"},
+        {"kind": "verified_result", "result_ref": "/tmp/secret/res-1", "durable": true,
+         "attempt": "att-1"},
+        {"kind": "verified_result", "result_ref": "/tmp/secret/res-2", "durable": true,
+         "attempt": "att-1"}
+    ])));
+    assert_eq!(
+        answer["verdict"], "conflicting_result_identities",
+        "{answer}"
+    );
+    let tags = answer["result_tags"].as_array().expect("tagged");
+    assert_eq!(tags.len(), 2, "{answer}");
+    let rendered = answer.to_string();
+    for tag in tags {
+        assert!(tag.is_string(), "{answer}");
+        assert!(!tag.as_str().unwrap().contains("res-"), "{answer}");
+    }
+    assert!(
+        !rendered.contains("/tmp/secret"),
+        "a reference was echoed: {rendered}"
+    );
+    assert_no_execution(&answer);
 }

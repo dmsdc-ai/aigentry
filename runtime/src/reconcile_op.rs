@@ -100,6 +100,13 @@ fn ground(row: &Map<String, Value>) -> Result<Evidence, &'static str> {
             request_id: text(row.get("request_id"), "resume-decide/invalid-request-id")?,
         }),
         Some("verified_result") => Ok(Evidence::VerifiedResult {
+            // An absent or blank `attempt` is untied, not a refusal and not a
+            // guess: the collector is allowed to not know.
+            attempt: row
+                .get("attempt")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(AttemptId::new),
             result_ref: text(row.get("result_ref"), "resume-decide/invalid-result-ref")?,
             durable: flag(row.get("durable"))?,
         }),
@@ -171,6 +178,7 @@ fn insufficient_name(reason: &Insufficient) -> &'static str {
         Insufficient::DeliveredWithoutReceipt => "delivered_without_receipt",
         Insufficient::TimeoutOnly => "timeout_only",
         Insufficient::ReceivedWithoutOutcome => "received_without_outcome",
+        Insufficient::UntiedDurableResult => "untied_durable_result",
     }
 }
 
@@ -188,6 +196,16 @@ fn verdict_json(verdict: &Verdict, out: &mut Map<String, Value>) -> &'static str
         Verdict::AlreadyComplete { result_ref } => {
             out.insert("result_tag".to_string(), tag("result", result_ref));
             "already_complete"
+        }
+        // Two durable results claiming one request. The references are
+        // tagged, never echoed: a result reference can carry a path, and a
+        // verdict reports no path.
+        Verdict::ConflictingResultIdentities { result_refs } => {
+            out.insert(
+                "result_tags".to_string(),
+                Value::Array(result_refs.iter().map(|r| tag("result", r)).collect()),
+            );
+            "conflicting_result_identities"
         }
         Verdict::Reattach => "reattach",
         Verdict::ResumeGranted {

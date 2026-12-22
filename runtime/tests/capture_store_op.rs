@@ -10,6 +10,39 @@ use serde_json::{json, Value};
 /// decision before any release.
 const OP: &str = "capture-inventory";
 
+/// A dummy absolute path, in the shape the platform this runs on calls
+/// absolute. The engine applies its target's own rule to the caller's text
+/// and touches no filesystem (`src/capture_store.rs:175`), so a fixture that
+/// is absolute on unix only is refused on Windows as
+/// `capture_inventory/root_not_absolute` — before any fact the case is about
+/// has been read. A leading separator is not absolute on Windows: a path
+/// there needs a drive.
+fn abs(tail: &str) -> String {
+    if cfg!(windows) {
+        format!("C:\\dummy\\{}", tail.replace('/', "\\"))
+    } else {
+        format!("/dummy/{tail}")
+    }
+}
+
+/// The roots these cases share, each absolute on whichever platform is
+/// running. Nothing here is created, opened or resolved.
+fn root() -> String {
+    abs("absolute/store")
+}
+
+fn package_root() -> String {
+    abs("absolute/pkg")
+}
+
+fn candidate_a() -> String {
+    abs("install/a")
+}
+
+fn candidate_b() -> String {
+    abs("install/b")
+}
+
 fn ok(payload: Value) -> Value {
     dispatch(OP, &payload).expect("answered")
 }
@@ -53,7 +86,7 @@ fn valid_store() -> Value {
 
 /// One trusted installation: it has the lookup this op's caller would use.
 fn one_trusted_candidate() -> Value {
-    json!([{"path": "/dummy/install/a", "version": "0.0.0-dummy", "has_run_inventory": true}])
+    json!([{"path": candidate_a(), "version": "0.0.0-dummy", "has_run_inventory": true}])
 }
 
 fn request(root: &str) -> Value {
@@ -67,7 +100,7 @@ fn request(root: &str) -> Value {
 /// answer is a success with its own layout number.
 #[test]
 fn u1_case3_a_valid_store_with_one_trusted_candidate_is_complete_and_exits_zero() {
-    let answer = ok(request("/dummy/absolute/store"));
+    let answer = ok(request(&root()));
     assert_eq!(answer["schema_version"], 1);
     assert_eq!(answer["state"], "complete");
     assert_eq!(answer["exit"], 0);
@@ -81,12 +114,16 @@ fn u1_case3_a_valid_store_with_one_trusted_candidate_is_complete_and_exits_zero(
 /// to change. Compared as serialized bytes, not field by field.
 #[test]
 fn u1_case4_the_same_store_answers_byte_identically_from_two_cwds() {
-    let root = "/dummy/absolute/store";
+    let root = root();
     let before = std::env::current_dir().expect("a cwd");
-    std::env::set_current_dir("/").expect("cwd 1");
-    let first = serde_json::to_vec(&ok(request(root))).expect("serialized");
+    // The two directories are only required to be different and to exist.
+    // The filesystem root is spelled by walking up from the cwd rather than
+    // written as `/`, which names a different thing on each platform.
+    let top = before.ancestors().last().expect("a root").to_path_buf();
+    std::env::set_current_dir(&top).expect("cwd 1");
+    let first = serde_json::to_vec(&ok(request(&root))).expect("serialized");
     std::env::set_current_dir(std::env::temp_dir()).expect("cwd 2");
-    let second = serde_json::to_vec(&ok(request(root))).expect("serialized");
+    let second = serde_json::to_vec(&ok(request(&root))).expect("serialized");
     std::env::set_current_dir(before).expect("cwd restored");
     assert_eq!(first, second);
 }
@@ -127,11 +164,11 @@ fn u1_case5_an_empty_directory_is_an_invalid_store_at_exit_three() {
 #[test]
 fn u1_case6_a_candidate_without_the_lookup_is_module_unavailable_not_invalid_store() {
     let answer = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": valid_store(),
             "candidates": [
-                {"path": "/dummy/install/a", "version": "0.0.0-dummy",
+                {"path": candidate_a(), "version": "0.0.0-dummy",
                  "has_run_inventory": false}
             ]
         }
@@ -145,7 +182,7 @@ fn u1_case6_a_candidate_without_the_lookup_is_module_unavailable_not_invalid_sto
 #[test]
 fn u1_case6_an_empty_candidate_list_is_also_module_unavailable() {
     let answer = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {"store": valid_store(), "candidates": []}
     }));
     assert_eq!(answer, "capture_inventory/module_unavailable");
@@ -157,13 +194,13 @@ fn u1_case6_an_empty_candidate_list_is_also_module_unavailable() {
 #[test]
 fn u1_case7_two_versions_are_diagnosed_and_never_picked_between() {
     let answer = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": valid_store(),
             "candidates": [
-                {"path": "/dummy/install/a", "version": "0.0.0-dummy",
+                {"path": candidate_a(), "version": "0.0.0-dummy",
                  "has_run_inventory": true},
-                {"path": "/dummy/install/b", "version": "0.0.1-dummy",
+                {"path": candidate_b(), "version": "0.0.1-dummy",
                  "has_run_inventory": true}
             ]
         }
@@ -180,13 +217,13 @@ fn u1_case7_two_versions_are_diagnosed_and_never_picked_between() {
 #[test]
 fn u1_case7_two_candidates_at_one_version_are_not_ambiguous() {
     let answer = ok(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": valid_store(),
             "candidates": [
-                {"path": "/dummy/install/a", "version": "0.0.0-dummy",
+                {"path": candidate_a(), "version": "0.0.0-dummy",
                  "has_run_inventory": true},
-                {"path": "/dummy/install/b", "version": "0.0.0-dummy",
+                {"path": candidate_b(), "version": "0.0.0-dummy",
                  "has_run_inventory": false}
             ]
         }
@@ -199,7 +236,7 @@ fn u1_case7_two_candidates_at_one_version_are_not_ambiguous() {
 #[test]
 fn u1_case8_an_unlooked_store_is_an_invalid_invocation_and_never_empty() {
     let answer = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {"store": null, "candidates": one_trusted_candidate()}
     }));
     assert_eq!(answer, "capture_inventory/invalid_invocation");
@@ -212,15 +249,15 @@ fn u1_case8_an_unlooked_store_is_an_invalid_invocation_and_never_empty() {
 #[test]
 fn u1_decision2_unlooked_unreadable_and_invalid_store_are_three_answers() {
     let unlooked = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {"store": null, "candidates": one_trusted_candidate()}
     }));
     let unreadable = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {"store": {"present": false}, "candidates": one_trusted_candidate()}
     }));
     let not_a_store = ok(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": {"present": true, "schema_version": null, "entries_seen": null,
                       "entries_declared": null},
@@ -239,12 +276,12 @@ fn u1_decision2_unlooked_unreadable_and_invalid_store_are_three_answers() {
 #[test]
 fn u1_case9_a_non_integer_limit_and_a_negative_limit_are_different_refusals() {
     let not_integer = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "limit": true,
         "observed": {"store": valid_store(), "candidates": one_trusted_candidate()}
     }));
     let negative = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "limit": -1,
         "observed": {"store": valid_store(), "candidates": one_trusted_candidate()}
     }));
@@ -258,7 +295,7 @@ fn u1_case9_a_non_integer_limit_and_a_negative_limit_are_different_refusals() {
 #[test]
 fn u1_case9_a_negative_count_is_an_invalid_invocation_and_never_a_zero() {
     let answer = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": {"present": true, "schema_version": 1, "entries_seen": -2,
                       "entries_declared": 3},
@@ -274,7 +311,7 @@ fn u1_case9_a_negative_count_is_an_invalid_invocation_and_never_a_zero() {
 #[test]
 fn u1_case10_a_reported_throw_is_inventory_failed_and_not_the_other_two() {
     let answer = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": valid_store(),
             "candidates": one_trusted_candidate(),
@@ -291,7 +328,7 @@ fn u1_case10_a_reported_throw_is_inventory_failed_and_not_the_other_two() {
 #[test]
 fn u1_case10_an_unrun_lookup_is_not_read_as_a_lookup_that_did_not_throw() {
     let ran_clean = ok(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": valid_store(), "candidates": one_trusted_candidate(),
             "inventory_error": false
@@ -299,7 +336,7 @@ fn u1_case10_an_unrun_lookup_is_not_read_as_a_lookup_that_did_not_throw() {
     }));
     assert_eq!(ran_clean["state"], "complete");
     let never_run = err(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": valid_store(), "candidates": one_trusted_candidate(),
             "inventory_error": null
@@ -317,7 +354,7 @@ fn partly_read_store() -> Value {
 #[test]
 fn u1_case11_fewer_entries_than_declared_is_partial_at_exit_three() {
     let answer = ok(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {"store": partly_read_store(), "candidates": one_trusted_candidate()}
     }));
     assert_eq!(answer["state"], "partial");
@@ -333,7 +370,7 @@ fn u1_case11_fewer_entries_than_declared_is_partial_at_exit_three() {
 #[test]
 fn u1_case11_a_partial_is_never_merged_with_a_prior_partial() {
     let payload = json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {"store": partly_read_store(), "candidates": one_trusted_candidate()}
     });
     let first = ok(payload.clone());
@@ -348,7 +385,7 @@ fn u1_case11_a_partial_is_never_merged_with_a_prior_partial() {
 #[test]
 fn u1_case11_an_unread_declared_count_is_partial_and_a_contradiction_is_invalid() {
     let unread = ok(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": {"present": true, "schema_version": 1, "entries_seen": 2},
             "candidates": one_trusted_candidate()
@@ -357,7 +394,7 @@ fn u1_case11_an_unread_declared_count_is_partial_and_a_contradiction_is_invalid(
     assert_eq!(unread["state"], "partial");
     assert_eq!(unread["blockers"], json!(["entries_declared_not_observed"]));
     let contradiction = ok(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": {"present": true, "schema_version": 1, "entries_seen": 9,
                       "entries_declared": 5},
@@ -373,7 +410,7 @@ fn engine_binary() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target")
         .join("release")
-        .join("aigentry-runtime")
+        .join(format!("aigentry-runtime{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// Case 12 — restart. The identical request, sent to two *separate* engine
@@ -390,7 +427,7 @@ fn u1_case12_the_identical_request_after_a_restart_answers_identically() {
     let frame = json!({
         "version": 1, "id": "u1-restart-dummy", "op": OP,
         "payload": {
-            "root": "/dummy/absolute/store",
+            "root": root(),
             "observed": {"store": partly_read_store(), "candidates": one_trusted_candidate()}
         }
     });
@@ -427,7 +464,7 @@ fn engine_answer(engine: &std::path::Path, line: &str) -> Vec<u8> {
 /// what E2E02 step 4 travels along, so it is asserted, not assumed.
 #[test]
 fn u1_the_route_reaches_the_kernel_and_answers_its_own_names() {
-    let answer = aigentry_runtime::route(OP, &request("/dummy/absolute/store")).expect("routed");
+    let answer = aigentry_runtime::route(OP, &request(&root())).expect("routed");
     assert_eq!(answer["schema_version"], 1);
     assert_eq!(answer["state"], "complete");
     assert_eq!(answer["exit"], 0);
@@ -436,7 +473,7 @@ fn u1_the_route_reaches_the_kernel_and_answers_its_own_names() {
 /// An op this module does not own runs nothing at all.
 #[test]
 fn u1_an_op_this_module_does_not_own_is_refused_without_running_anything() {
-    let answer = dispatch("status-checks", &request("/dummy/absolute/store")).expect_err("refused");
+    let answer = dispatch("status-checks", &request(&root())).expect_err("refused");
     assert_eq!(answer, "capture_inventory/unsupported-op");
 }
 
@@ -451,7 +488,7 @@ fn u1_a_payload_that_is_not_an_object_is_refused_by_its_own_name() {
 /// one: everything declared was seen, yet the answer does not carry it all.
 #[test]
 fn u1_a_limit_truncates_the_answer_and_never_leaves_it_complete() {
-    let mut payload = request("/dummy/absolute/store");
+    let mut payload = request(&root());
     payload["limit"] = json!(2);
     let answer = ok(payload);
     assert_eq!(answer["entries"], 2, "capped at the caller's bound");
@@ -465,7 +502,7 @@ fn u1_a_limit_truncates_the_answer_and_never_leaves_it_complete() {
 #[test]
 fn u1_a_store_nobody_counted_is_unusable_and_not_an_empty_one() {
     let answer = ok(json!({
-        "root": "/dummy/absolute/store",
+        "root": root(),
         "observed": {
             "store": {"present": true, "schema_version": 1, "entries_declared": 5},
             "candidates": one_trusted_candidate()
@@ -481,12 +518,45 @@ fn u1_a_store_nobody_counted_is_unusable_and_not_an_empty_one() {
 /// and an absent one is not a malformed one.
 #[test]
 fn u1_a_relative_package_root_is_refused_and_an_absent_one_is_fine() {
-    let mut payload = request("/dummy/absolute/store");
+    let mut payload = request(&root());
     payload["package_root"] = json!("relative/pkg");
     assert_eq!(
         dispatch(OP, &payload).expect_err("refused"),
         "capture_inventory/root_not_absolute"
     );
-    payload["package_root"] = json!("/dummy/absolute/pkg");
+    payload["package_root"] = json!(package_root());
     assert_eq!(ok(payload)["state"], "complete");
+}
+
+/// Every root these cases send must be one this engine calls absolute, by the
+/// same rule the engine itself applies. A fixture that is not is refused as
+/// `root_not_absolute` before the facts the case is about are ever read, and
+/// the case then proves nothing while still reporting a failure of its own
+/// name.
+#[test]
+fn u1_the_fixture_roots_are_absolute_by_the_engines_own_rule() {
+    for fixture in [root(), package_root(), candidate_a(), candidate_b()] {
+        assert!(
+            std::path::Path::new(&fixture).is_absolute(),
+            "{fixture} is not absolute here, so every case using it would be \
+             refused as capture_inventory/root_not_absolute"
+        );
+    }
+}
+
+/// The mirror of the rule above, and the reason the fixtures are generated
+/// rather than written out: a path in the *other* platform's shape is refused
+/// by name. On unix this sends the Windows shape; on Windows, the unix one.
+#[test]
+fn u1_a_root_in_the_other_platforms_shape_is_refused_by_name() {
+    let foreign = if cfg!(windows) {
+        "/dummy/absolute/store"
+    } else {
+        "C:\\dummy\\absolute\\store"
+    };
+    let answer = err(json!({
+        "root": foreign,
+        "observed": {"store": valid_store(), "candidates": one_trusted_candidate()}
+    }));
+    assert_eq!(answer, "capture_inventory/root_not_absolute");
 }

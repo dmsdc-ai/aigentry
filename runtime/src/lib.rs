@@ -15,6 +15,11 @@ pub mod capability;
 pub mod capability_op;
 pub mod capture_store;
 pub mod capture_store_op;
+// The durable claim table. Ungated on purpose: the Unix primitives are
+// behind `#[cfg(unix)]` inside the file and the trait answers
+// `TableFault::UnsupportedOnPlatform` elsewhere. Placed between two ungated
+// declarations so no gate moves.
+pub mod claim_store;
 pub mod cli_route;
 pub mod consent_plan;
 pub mod consent_plan_op;
@@ -388,6 +393,12 @@ pub mod policy;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod writer;
+
+// Action staleness: pure decision code, no clock, no file, no mode and no
+// fsync, so both are ungated. They sit *before* the doc comment below so the
+// `#[cfg(unix)]` on the journal stays on the journal.
+pub mod action_state;
+pub mod action_state_op;
 
 /// The at-most-once gate in front of an external action (C09, G05-06).
 ///

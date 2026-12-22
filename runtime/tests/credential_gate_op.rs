@@ -6,11 +6,14 @@
 //! `runtime/fixtures/credentials-dummy/`, which exist so that case 6 can prove
 //! an output does *not* contain them.
 //!
-//! Platform: every case here is portable. Nothing is spawned, no socket is
-//! opened, no path is constructed from a host home, and **no case is unix-only**
-//! — the only filesystem access is reading the fixture directory under
-//! `CARGO_MANIFEST_DIR` and reading two source files, all through `std::fs` in
-//! the test itself. The hosted Linux and Windows runners need no gate.
+//! Platform: cases 1-10 are portable. No socket is opened and no path is
+//! constructed from a host home; the filesystem access is reading the fixture
+//! directory under `CARGO_MANIFEST_DIR`, reading two source files, and listing
+//! the shared temp directory by name. Case 11 is the one exception and is
+//! `#[cfg(unix)]`: it lays down a named pipe (through `mkfifo`) and a symlink
+//! loop, which only unix has, to hold the temp-directory walk to a bound. On
+//! Windows that case does not run; everything it guards is still exercised
+//! there by case 8 itself.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -46,8 +49,48 @@ fn markers() -> Vec<String> {
     out
 }
 
+/// A recursive listing of the **names** under one directory, opening nothing.
+///
+/// For a directory that is not ours — the shared temp directory on a hosted
+/// runner — reading the bytes is not available: an entry there can be a named
+/// pipe, whose read never returns, or a symlink to a directory, which a walk
+/// that follows links can descend for ever. The entry's own type is taken from
+/// the directory entry, which does not follow the link, and nothing is opened.
+/// A directory that cannot be listed is recorded by name and not entered.
+fn names_under(root: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .strip_prefix(root)
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            // `file_type` here is the entry's own: a symlink is a symlink, never
+            // the directory it points at.
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                out.insert(name + "/");
+                stack.push(path);
+            } else {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
 /// A recursive listing of one directory: every relative path with the exact
 /// bytes of every file. Two of these comparing equal is "nothing was written".
+///
+/// Only for a root that is ours, laid down by this test: it opens every entry
+/// that is not a directory and it follows symlinks. `names_under` is the one
+/// to use for anything shared.
 fn contents(root: &Path) -> BTreeSet<(String, Vec<u8>)> {
     let mut out = BTreeSet::new();
     let mut stack = vec![root.to_path_buf()];
@@ -321,7 +364,9 @@ fn case8_nothing_is_written_by_any_case() {
     // byte comparison is made on the fixture root and TMPDIR is checked for
     // anything this op could have left: no entry naming it, and no entry
     // carrying a marker value. A concurrent test's own file is not this op's.
-    let temp_before: BTreeSet<String> = contents(&temp).into_iter().map(|(name, _)| name).collect();
+    // Names only, and nothing there is opened: a directory that is not ours can
+    // hold a named pipe, whose read never returns.
+    let temp_before: BTreeSet<String> = names_under(&temp);
     for surface in ["cli", "http", "mcp", "sdk"] {
         let _ = dispatch(&stated(surface));
         let _ = dispatch(&json!({"surface": surface}));
@@ -332,9 +377,8 @@ fn case8_nothing_is_written_by_any_case() {
         fixture_before,
         "the fixture root is unchanged"
     );
-    let appeared: Vec<String> = contents(&temp)
+    let appeared: Vec<String> = names_under(&temp)
         .into_iter()
-        .map(|(name, _)| name)
         .filter(|name| !temp_before.contains(name))
         .collect();
     for name in &appeared {
@@ -447,5 +491,57 @@ fn case10_every_fixture_value_is_a_dummy_and_no_case_builds_a_real_token() {
     assert!(
         fixture.matches("dummy-").count() >= 6,
         "the markers are the only values"
+    );
+}
+
+/// A root that is not ours, laid out the way a shared temp directory on a
+/// hosted runner can be: a named pipe, and a symlink pointing back at its own
+/// parent. Unix-only, because only there can those two exist.
+#[cfg(unix)]
+fn hostile_root(tag: &str) -> PathBuf {
+    let root =
+        std::env::temp_dir().join(format!("credential-gate-walk-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a root to walk");
+    std::fs::write(root.join("ordinary.txt"), b"dummy").expect("an ordinary file");
+    let status = std::process::Command::new("mkfifo")
+        .arg(root.join("a-named-pipe"))
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "the named pipe was created");
+    std::os::unix::fs::symlink(&root, root.join("a-loop")).expect("a symlink to its own parent");
+    root
+}
+
+/// Case 11. The walk case 8 makes over a directory that is not ours returns,
+/// whatever is in it, and still names everything it found. A read of a named
+/// pipe nobody writes to never returns, and a walk that follows links descends
+/// a symlink to its own parent for ever; the bound here turns either one into a
+/// failure instead of a hung job.
+#[cfg(unix)]
+#[test]
+fn case11_a_walk_of_a_directory_that_is_not_ours_returns() {
+    let root = hostile_root("case11");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let walked = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(names_under(&walked));
+    });
+    let answered = rx.recv_timeout(std::time::Duration::from_secs(5));
+    // Unlinking the pipe needs no open: opening it to write would itself wait
+    // for a reader, which is the same trap in the other direction.
+    let _ = std::fs::remove_dir_all(&root);
+    let names = answered.expect("the walk did not return within the bound");
+    // Returning is not enough: what case 8 compares must still be there, and
+    // the two entries that would have hung a byte-reading walk are named.
+    for expected in ["ordinary.txt", "a-named-pipe", "a-loop"] {
+        assert!(
+            names.contains(expected),
+            "the walk names every entry it found, including {expected}"
+        );
+    }
+    assert!(
+        !names.contains("a-loop/"),
+        "and a symlink is named as itself, never descended as the directory it points at"
     );
 }

@@ -7,8 +7,27 @@ use aigentry_runtime::roots_op::dispatch;
 use aigentry_runtime::route;
 use serde_json::{json, Value};
 
-const ROOT: &str = "/dummy/root";
-const BIN: &str = "/dummy/root/bin/aigentry";
+// The labels are made up, but their *shape* is not: an absolute path on Windows
+// carries a drive prefix, so a `/dummy/...` literal would be judged relative there and
+// every case below would stop at `root_not_absolute` instead of reaching the rule it
+// states. Only the spelling changes per platform; the unix text is unchanged.
+#[cfg(not(windows))]
+mod shape {
+    pub const ROOT: &str = "/dummy/root";
+    pub const BIN: &str = "/dummy/root/bin/aigentry";
+    pub const OTHER: &str = "/dummy/other";
+    pub const DOTS: &str = "/dummy/../dummy/root";
+    pub const PRIVATE: &str = "/Users/somebody/private-root";
+}
+#[cfg(windows)]
+mod shape {
+    pub const ROOT: &str = r"C:\dummy\root";
+    pub const BIN: &str = r"C:\dummy\root\bin\aigentry";
+    pub const OTHER: &str = r"C:\dummy\other";
+    pub const DOTS: &str = r"C:\dummy\..\dummy\root";
+    pub const PRIVATE: &str = r"C:\Users\somebody\private-root";
+}
+use shape::{BIN, DOTS, OTHER, PRIVATE, ROOT};
 
 fn dir_row(path: &str) -> Value {
     json!({"path": path, "is_dir": true, "is_file": false, "dev": 11, "ino": 22})
@@ -62,7 +81,7 @@ fn a04_op_the_inode_and_the_canonical_path_are_pinned() {
     null["observations"][0]["canonical"] = json!(null);
     assert_eq!(ok(null)["section"], "A04");
     let mut elsewhere = sound();
-    elsewhere["observations"][0]["canonical"] = json!("/dummy/other");
+    elsewhere["observations"][0]["canonical"] = json!(OTHER);
     let answer = ok(elsewhere);
     assert_eq!(
         answer["root_path_tag"],
@@ -154,7 +173,7 @@ fn a04_op_nothing_is_taken_from_env_home_or_cwd() {
 
     // And `.`/`..` are not walked, here or anywhere.
     let mut dots = sound();
-    dots["root"] = json!({"path": "/dummy/../dummy/root", "provenance": "flag"});
+    dots["root"] = json!({"path": DOTS, "provenance": "flag"});
     assert_eq!(ok(dots)["error"], "root_not_canonical");
 }
 
@@ -187,7 +206,7 @@ fn a04_op_an_unobserved_path_is_never_a_usable_one() {
 #[test]
 fn a04_op_malformed_facts_are_named_refusals_and_nothing_is_coerced() {
     let mut payload = sound();
-    payload["root"] = json!("/dummy/root");
+    payload["root"] = json!(ROOT);
     assert_eq!(err(payload), "root-resolve/invalid-root");
 
     let mut payload = sound();
@@ -232,7 +251,7 @@ fn a04_op_malformed_facts_are_named_refusals_and_nothing_is_coerced() {
     payload["observations"] = json!({});
     assert_eq!(err(payload), "root-resolve/invalid-observations");
     let mut payload = sound();
-    payload["observations"] = json!(["/dummy/root"]);
+    payload["observations"] = json!([ROOT]);
     assert_eq!(err(payload), "root-resolve/invalid-observation-row");
     let mut payload = sound();
     payload["observations"] = json!([dir_row(ROOT), dir_row(ROOT)]);
@@ -248,7 +267,7 @@ fn a04_op_malformed_facts_are_named_refusals_and_nothing_is_coerced() {
 #[test]
 fn a04_op_no_caller_path_is_echoed_back() {
     let mut payload = sound();
-    payload["root"] = json!({"path": "/Users/somebody/private-root", "provenance": "flag"});
+    payload["root"] = json!({"path": PRIVATE, "provenance": "flag"});
     payload["observations"] = json!([file_row(BIN)]);
     let answer = ok(payload);
     assert_eq!(answer["error"], "root_unusable");

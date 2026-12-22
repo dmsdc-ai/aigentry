@@ -1014,6 +1014,21 @@ impl Holding {
     pub fn test_id(&self) -> &str {
         &self.test_id
     }
+
+    /// The grant this adoption was published on. Readable for the same
+    /// reason [`ExpiryWarrant::grant`] is: an implementor outside this
+    /// module has to compare it against what it records now to answer
+    /// `false` for a superseded receipt. Reading it mints nothing — a number
+    /// alone opens nothing, and the receipt it belongs to still cannot be
+    /// built outside this module.
+    ///
+    /// Added for `u16claim5`'s durable table at the ledger owner's request
+    /// (`in/u16claim5/requests/REQUEST-ledger-owner.md`); one added item in
+    /// another owner's file, disclosed in the join report.
+    #[must_use]
+    pub fn grant(&self) -> u64 {
+        self.grant
+    }
 }
 
 impl Ledger {

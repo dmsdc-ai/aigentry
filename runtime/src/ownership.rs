@@ -112,6 +112,117 @@ pub struct Normalizer {
     case_sensitive_roots: Vec<String>,
 }
 
+/// Whether two segments differ only by case, under the fold this module uses.
+///
+/// The fold is locale-independent Unicode, not ASCII. An ASCII-only
+/// comparison cannot see `Ä` and `ä`, and reporting what it cannot see as
+/// "two different resources" puts two writers onto one file on a
+/// case-folding filesystem. A fold wider than the filesystem's over-reports,
+/// and an over-report has a name — [`Overlap::OnlyUnderFold`], lifted by an
+/// observed case-sensitive root. An under-report is silent.
+///
+/// It folds case only: a letter written as a base plus a combining mark is
+/// refused earlier, by `split_claim`, because that is a different question.
+fn folds_equal(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
+}
+
+/// The marks that can make a **second spelling of one name**: those that are
+/// the combining half of some canonical composition. A base letter followed
+/// by one of these spells the same letter as a single composed scalar, and no
+/// case fold can tell the two apart — so such a path is refused rather than
+/// answered.
+///
+/// The property, not a short list of scripts: an accent list drawn from one
+/// script answers a silent `No` for every other, which is the direction that
+/// puts two writers onto one file. Nor is it every mark — a mark that
+/// composes with nothing cannot produce a second spelling, and refusing those
+/// would make whole scripts unclaimable to answer a question they never
+/// raise.
+///
+/// Derived from the canonical decomposition table of Unicode 16.0.0: every
+/// code point that appears as the second element of a two-element canonical
+/// decomposition and is itself a mark. A later Unicode version can add to it;
+/// the cases below name the shape, so a stale table shows up as a refusal
+/// that stopped happening, not as a silent answer.
+fn is_combining_mark(c: char) -> bool {
+    const COMPOSING_MARKS: &[(u32, u32)] = &[
+        (0x0300, 0x0304),
+        (0x0306, 0x030C),
+        (0x030F, 0x030F),
+        (0x0311, 0x0311),
+        (0x0313, 0x0314),
+        (0x031B, 0x031B),
+        (0x0323, 0x0328),
+        (0x032D, 0x032E),
+        (0x0330, 0x0331),
+        (0x0338, 0x0338),
+        (0x0342, 0x0342),
+        (0x0345, 0x0345),
+        (0x05B4, 0x05B4),
+        (0x05B7, 0x05B9),
+        (0x05BC, 0x05BC),
+        (0x05BF, 0x05BF),
+        (0x05C1, 0x05C2),
+        (0x0653, 0x0655),
+        (0x093C, 0x093C),
+        (0x09BC, 0x09BC),
+        (0x09BE, 0x09BE),
+        (0x09D7, 0x09D7),
+        (0x0A3C, 0x0A3C),
+        (0x0B3C, 0x0B3C),
+        (0x0B3E, 0x0B3E),
+        (0x0B56, 0x0B57),
+        (0x0BBE, 0x0BBE),
+        (0x0BD7, 0x0BD7),
+        (0x0C56, 0x0C56),
+        (0x0CC2, 0x0CC2),
+        (0x0CD5, 0x0CD6),
+        (0x0D3E, 0x0D3E),
+        (0x0D57, 0x0D57),
+        (0x0DCA, 0x0DCA),
+        (0x0DCF, 0x0DCF),
+        (0x0DDF, 0x0DDF),
+        (0x0F72, 0x0F72),
+        (0x0F74, 0x0F74),
+        (0x0F80, 0x0F80),
+        (0x0FB5, 0x0FB5),
+        (0x0FB7, 0x0FB7),
+        (0x102E, 0x102E),
+        (0x1B35, 0x1B35),
+        (0x3099, 0x309A),
+        (0x110BA, 0x110BA),
+        (0x11127, 0x11127),
+        (0x1133E, 0x1133E),
+        (0x11357, 0x11357),
+        (0x113B8, 0x113B8),
+        (0x113BB, 0x113BB),
+        (0x113C2, 0x113C2),
+        (0x113C9, 0x113C9),
+        (0x114B0, 0x114B0),
+        (0x114BA, 0x114BA),
+        (0x114BD, 0x114BD),
+        (0x115AF, 0x115AF),
+        (0x11930, 0x11930),
+        (0x1611E, 0x16120),
+        (0x16129, 0x16129),
+        (0x1D165, 0x1D165),
+        (0x1D16E, 0x1D172),
+    ];
+    let c = c as u32;
+    COMPOSING_MARKS
+        .binary_search_by(|&(lo, hi)| {
+            if c < lo {
+                std::cmp::Ordering::Greater
+            } else if c > hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
 impl Normalizer {
     pub fn new() -> Self {
         Normalizer::default()
@@ -151,7 +262,7 @@ impl Normalizer {
                 && key.0[..root.len()]
                     .iter()
                     .zip(root.iter())
-                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    .all(|(a, b)| folds_equal(a, b))
         })
     }
 
@@ -174,7 +285,7 @@ impl Normalizer {
         let folded = a.0[..n]
             .iter()
             .zip(b.0[..n].iter())
-            .all(|(x, y)| x.eq_ignore_ascii_case(y));
+            .all(|(x, y)| folds_equal(x, y));
         if folded {
             Overlap::OnlyUnderFold
         } else {
@@ -203,6 +314,14 @@ impl Normalizer {
     fn split_claim(&self, raw: &str) -> Result<Vec<String>, AliasFault> {
         let segs = self.split(raw);
         if segs.iter().any(|s| s == "..") {
+            return Err(AliasFault::NotNormalised);
+        }
+        // A combining mark means the same letter is written as a base plus a
+        // mark, and a filesystem storing the composed form hands back the
+        // same file for either spelling. The case fold below does not decide
+        // that question — it folds case, not normalisation — so the claim is
+        // refused by name rather than answered as a second resource.
+        if segs.iter().any(|s| s.chars().any(is_combining_mark)) {
             return Err(AliasFault::NotNormalised);
         }
         Ok(segs)
@@ -245,7 +364,7 @@ impl Normalizer {
                         .zip(alias.iter())
                         .all(|(have, want)| {
                             if folded {
-                                have.eq_ignore_ascii_case(want)
+                                folds_equal(have, want)
                             } else {
                                 have == want
                             }

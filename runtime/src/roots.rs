@@ -22,7 +22,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -276,18 +276,17 @@ pub struct Plan {
 /// no empty or repeated separators). Checked before touching the filesystem so a
 /// traversal-shaped path is rejected rather than resolved.
 fn is_lexically_canonical(p: &Path) -> bool {
-    let mut comps = p.components();
-    if !matches!(
-        comps.next(),
-        Some(Component::RootDir) | Some(Component::Prefix(_))
-    ) {
+    let mut comps = p.components().peekable();
+    // A Windows absolute path is `Prefix` then `RootDir` then normal components
+    // (`C:\a` → Prefix(`C:`), RootDir, Normal(`a`)); a prefix on its own (`C:a`) is
+    // relative to that drive's working directory, so the root separator is required.
+    if matches!(comps.peek(), Some(Component::Prefix(_))) {
+        comps.next();
+    }
+    if !matches!(comps.next(), Some(Component::RootDir)) {
         return false;
     }
-    if !p
-        .components()
-        .skip(1)
-        .all(|c| matches!(c, Component::Normal(_)))
-    {
+    if !comps.all(|c| matches!(c, Component::Normal(_))) {
         return false;
     }
     // `Path::components` silently drops `.`, `//` and a trailing `/`, so the raw text is
@@ -304,6 +303,40 @@ fn is_lexically_canonical(p: &Path) -> bool {
     }
     body.split(sep)
         .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// Whether two volume prefixes name the same volume. Identical spellings do. Beyond
+/// that, exactly one translation is granted: resolving a path on Windows returns the
+/// verbatim (`\\?\C:\…`) spelling of a drive, which is documented to be the same drive
+/// as its plain (`C:`) spelling, and drive letters are case-insensitive. No other pair
+/// is assumed equal — a device namespace path, a network share against its verbatim
+/// spelling, or any shape added later is a prefix this code has not been taught, and an
+/// unknown shape is refused by name rather than guessed at by trimming text.
+fn same_volume(asked: Prefix<'_>, resolved: Prefix<'_>) -> bool {
+    match (asked, resolved) {
+        (Prefix::Disk(a), Prefix::VerbatimDisk(b)) => a.eq_ignore_ascii_case(&b),
+        (a, b) => a == b,
+    }
+}
+
+/// Whether the path the filesystem resolved to is the one that was asked for. A root
+/// that resolves elsewhere (a symlinked root) is a different object than the one asked
+/// for and must be refused, so this is an identity test, not a tidy-up. The two may
+/// still differ in how the volume is spelled (see `same_volume`); everything after the
+/// volume must match component for component, so a different directory stays refused
+/// however it is written.
+fn same_resolved_path(asked: &Path, resolved: &Path) -> bool {
+    if asked == resolved {
+        return true;
+    }
+    let mut a = asked.components();
+    let mut r = resolved.components();
+    match (a.next(), r.next()) {
+        (Some(Component::Prefix(x)), Some(Component::Prefix(y)))
+            if same_volume(x.kind(), y.kind()) => {}
+        _ => return false,
+    }
+    a.eq(r)
 }
 
 /// Validate an explicit root and capture its identity. Read-only: no directory is ever
@@ -344,7 +377,7 @@ fn validate_root(root: &Path, fs: &dyn FsProbe) -> Result<Identity, ResolveError
         })?;
     // A path that resolves elsewhere (symlinked root) is a different object than the one
     // asked for: reject rather than silently following it.
-    if canonical != root {
+    if !same_resolved_path(root, &canonical) {
         return Err(ResolveError::RootNotCanonical { name });
     }
     Ok(Identity {
@@ -459,6 +492,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::fs;
     use std::path::PathBuf;
 
@@ -583,6 +617,111 @@ mod tests {
         );
         assert!(!absent.exists(), "the query created the root");
         assert_eq!(d.entries(), before, "the directory count changed");
+    }
+
+    /// The canonical shape is "absolute, then normal components only". On Windows the
+    /// absolute spelling carries a drive or verbatim prefix ahead of the root separator
+    /// (`C:\\a` is Prefix, RootDir, Normal); judging that prefix as a non-normal
+    /// component rejected every real Windows root before it was ever stat-ed.
+    #[test]
+    fn the_canonical_shape_is_judged_the_same_way_on_both_platforms() {
+        assert!(is_lexically_canonical(Path::new("/a/b")));
+        assert!(!is_lexically_canonical(Path::new("/a/../b")));
+        assert!(!is_lexically_canonical(Path::new("a/b")));
+        #[cfg(windows)]
+        {
+            assert!(is_lexically_canonical(Path::new(r"C:\a\b")));
+            assert!(is_lexically_canonical(Path::new(r"\\?\C:\a\b")));
+            assert!(!is_lexically_canonical(Path::new(r"C:a\b")));
+            assert!(!is_lexically_canonical(Path::new(r"C:\a\..\b")));
+        }
+    }
+
+    /// A path whose text is not valid Unicode cannot be inspected as text, so the
+    /// component rule is the only thing judging it: a traversal hidden in such a path
+    /// is still a traversal and is still refused.
+    /// Only the spelling of an unrepresentable name differs per platform: a lone byte
+    /// that is not Unicode on unix, an unpaired surrogate on Windows.
+    #[test]
+    fn a_traversal_is_refused_even_when_the_path_is_not_text() {
+        #[cfg(unix)]
+        let (plain, dots) = {
+            use std::os::unix::ffi::OsStrExt;
+            (
+                OsStr::from_bytes(b"/a/\xff/b").to_os_string(),
+                OsStr::from_bytes(b"/a/\xff/../b").to_os_string(),
+            )
+        };
+        #[cfg(windows)]
+        let (plain, dots) = {
+            use std::os::windows::ffi::OsStringExt;
+            let w = |tail: &[u16]| {
+                let mut v: Vec<u16> = r"C:\a\".encode_utf16().collect();
+                v.push(0xD800);
+                v.extend_from_slice(tail);
+                std::ffi::OsString::from_wide(&v)
+            };
+            let utf16 = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+            (w(&utf16(r"\b")), w(&utf16(r"\..\b")))
+        };
+        assert!(Path::new(&plain).to_str().is_none());
+        assert!(is_lexically_canonical(Path::new(&plain)));
+        assert!(!is_lexically_canonical(Path::new(&dots)));
+    }
+
+    /// Resolving a path can change how its volume is spelled without changing which
+    /// volume it is: the long form of a drive names that same drive. Every other pair
+    /// of spellings is a different shape — a device path, a network share, another
+    /// drive — and stays refused, because only the one documented translation is known
+    /// to preserve the object.
+    #[test]
+    fn one_volume_spelled_long_is_the_same_volume() {
+        assert!(same_volume(Prefix::Disk(b'C'), Prefix::VerbatimDisk(b'C')));
+        assert!(same_volume(Prefix::Disk(b'c'), Prefix::VerbatimDisk(b'C')));
+        assert!(same_volume(
+            Prefix::VerbatimDisk(b'C'),
+            Prefix::VerbatimDisk(b'C')
+        ));
+        assert!(!same_volume(Prefix::Disk(b'C'), Prefix::VerbatimDisk(b'D')));
+        assert!(!same_volume(Prefix::Disk(b'C'), Prefix::Disk(b'D')));
+        assert!(!same_volume(
+            Prefix::DeviceNS(OsStr::new("PhysicalDrive0")),
+            Prefix::VerbatimDisk(b'C')
+        ));
+        assert!(!same_volume(
+            Prefix::UNC(OsStr::new("server"), OsStr::new("share")),
+            Prefix::VerbatimUNC(OsStr::new("server"), OsStr::new("share"))
+        ));
+    }
+
+    /// The resolved path is compared with the asked-for one to catch a root that is
+    /// really somewhere else. The comparison is over components, so the long spelling
+    /// of the same drive passes, but the names after the volume must match exactly:
+    /// a different directory is still a different directory however it is spelled.
+    #[test]
+    fn a_long_spelling_is_accepted_but_a_different_place_is_not() {
+        assert!(same_resolved_path(Path::new("/a/b"), Path::new("/a/b")));
+        assert!(!same_resolved_path(Path::new("/a/b"), Path::new("/a/c")));
+        assert!(!same_resolved_path(Path::new("/a"), Path::new("/a/b")));
+        #[cfg(windows)]
+        {
+            assert!(same_resolved_path(
+                Path::new(r"C:\a\b"),
+                Path::new(r"\\?\C:\a\b")
+            ));
+            assert!(!same_resolved_path(
+                Path::new(r"C:\a\b"),
+                Path::new(r"\\?\C:\a\c")
+            ));
+            assert!(!same_resolved_path(
+                Path::new(r"C:\a\b"),
+                Path::new(r"\\?\D:\a\b")
+            ));
+            assert!(!same_resolved_path(
+                Path::new(r"\\server\share\a"),
+                Path::new(r"\\?\UNC\server\share\a")
+            ));
+        }
     }
 
     #[test]

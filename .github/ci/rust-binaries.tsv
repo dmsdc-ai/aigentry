@@ -21,24 +21,27 @@
 # would agree today but is not required to (a count may legitimately differ per OS), and
 # windows-latest certainly differs — a unix_only crate is not built there at all. The other
 # legs are gated on the ROWS by rust-report.mjs, not on the file's bytes.
-# targets: 67 (11 unix-only), 1667 #[test] attributes in the tree
-# measured total: 1658 passed, 0 failed over 67 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
-# floor: 1492 (0.9 of the measured total; rust-report.mjs reads this line)
+# targets: 72 (13 unix-only), 1774 #[test] attributes in the tree
+# measured total: 1763 passed, 0 failed over 72 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
+# floor: 1586 (0.9 of the measured total; rust-report.mjs reads this line)
 target	kind	unix_only	min_passed	win_min_passed	note
-unittests src/lib.rs	lib	no	565	1	565 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
+unittests src/lib.rs	lib	no	579	1	579 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 unittests src/main.rs	bin	no	0	0	0 #[test]
+tests/action_state.rs	test	no	24	24	24 #[test]
 tests/attempt_routes.rs	test	no	17	17	17 #[test]
 tests/backup_restore.rs	test	no	13	13	13 #[test]
 tests/candidate_verdict.rs	test	no	12	12	12 #[test]
 tests/candidate_verdict_op.rs	test	no	6	6	6 #[test]
 tests/candidate_verdict_pin.rs	test	no	11	11	11 #[test]
 tests/capability_op.rs	test	no	10	10	10 #[test]
-tests/capture_store_op.rs	test	no	25	25	25 #[test]
+tests/capture_store_op.rs	test	no	27	27	27 #[test]
+tests/claim_store.rs	test	yes	14	0	15 #[test]; crate-level #![cfg(unix)]: absent on Windows
+tests/claim_store_faults.rs	test	no	13	1	13 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 tests/cli_route.rs	test	no	34	34	34 #[test]
 tests/consent_plan.rs	test	no	8	8	8 #[test]
 tests/consent_plan_op.rs	test	no	7	7	7 #[test]
 tests/convert_progress.rs	test	yes	12	0	12 #[test]; crate-level #![cfg(unix)]: absent on Windows
-tests/credential_gate_op.rs	test	no	10	10	10 #[test]
+tests/credential_gate_op.rs	test	no	11	1	11 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 tests/departure_op.rs	test	yes	9	0	9 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/downgrade_plan.rs	test	no	25	25	25 #[test]
 tests/failure_op.rs	test	no	10	10	10 #[test]
@@ -60,10 +63,11 @@ tests/isolation_env.rs	test	no	52	52	52 #[test]
 tests/isolation_op.rs	test	no	8	8	8 #[test]
 tests/journal_recovery.rs	test	yes	76	0	76 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/observation_record.rs	test	yes	14	0	14 #[test]; crate-level #![cfg(unix)]: absent on Windows
-tests/op_surface.rs	test	no	14	1	15 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
+tests/op_surface.rs	test	no	15	1	16 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 tests/ownership_op.rs	test	no	16	16	16 #[test]
 tests/participant_confirmation.rs	test	yes	8	0	14 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/participant_selection_op.rs	test	yes	8	0	8 #[test]; crate-level #![cfg(unix)]: absent on Windows
+tests/path_identity.rs	test	no	16	16	16 #[test]
 tests/permit_lifetime.rs	test	no	7	7	7 #[test]
 tests/precheck.rs	test	no	8	8	8 #[test]
 tests/project_context_op.rs	test	no	15	15	15 #[test]
@@ -71,15 +75,16 @@ tests/project_plan.rs	test	no	26	26	26 #[test]
 tests/project_plan_op.rs	test	no	9	9	9 #[test]
 tests/proof_report_op.rs	test	no	16	16	16 #[test]
 tests/query_op.rs	test	no	15	15	15 #[test]
-tests/reconcile_op.rs	test	no	6	6	6 #[test]
+tests/reconcile_op.rs	test	no	9	9	9 #[test]
 tests/records.rs	test	no	16	16	16 #[test]
 tests/restart_acceptance.rs	test	yes	16	0	16 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/resume_plan.rs	test	no	17	17	17 #[test]
 tests/resume_plan_op.rs	test	no	10	10	10 #[test]
 tests/role_delivery.rs	test	no	24	24	24 #[test]
-tests/roots_op.rs	test	no	8	8	8 #[test]
+tests/roots_op.rs	test	no	8	1	8 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 tests/route_reach.rs	test	no	1	1	1 #[test]
 tests/routes.rs	test	no	15	15	15 #[test]
+tests/session_deliver_op.rs	test	yes	16	0	17 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/session_link.rs	test	no	46	46	46 #[test]
 tests/session_plan_op.rs	test	yes	15	0	15 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/session_wind_down_op.rs	test	yes	38	0	38 #[test]; crate-level #![cfg(unix)]: absent on Windows
@@ -89,6 +94,6 @@ tests/status_checks.rs	test	no	24	24	24 #[test]
 tests/status_checks_op.rs	test	no	8	8	8 #[test]
 tests/strict_proof.rs	test	no	19	19	19 #[test]
 tests/sync_state.rs	test	no	15	15	15 #[test]
-tests/unix_only_gates.rs	test	no	4	4	6 #[test]
+tests/unix_only_gates.rs	test	no	5	5	7 #[test]
 tests/usage_aggregate_op.rs	test	no	15	15	15 #[test]
 tests/wire.rs	test	no	18	18	18 #[test]

@@ -113,7 +113,17 @@ pub enum Evidence {
     /// A result reference whose contents were verified against the stored
     /// response. `durable` is false when the result was seen but its storage
     /// was never confirmed — C01 forbids reporting success before that.
-    VerifiedResult { result_ref: String, durable: bool },
+    /// `attempt` is the attempt the collector tied this result to, and
+    /// `None` is *untied*: the collector could not say. Untied is never read
+    /// as the attempt being reconciled and never as "probably the latest".
+    /// The attempt is never parsed out of `result_ref` — a reference is
+    /// opaque, and a tie resting on a naming convention is no tie. The bytes
+    /// are kept verbatim, as the identity types above require.
+    VerifiedResult {
+        attempt: Option<AttemptId>,
+        result_ref: String,
+        durable: bool,
+    },
     /// A durably persisted checkpoint and the stage it attests.
     DurableCheckpoint {
         checkpoint: CheckpointId,
@@ -148,6 +158,19 @@ enum CheckpointScope<'a> {
         stage: Stage,
         ids: Vec<&'a CheckpointId>,
     },
+}
+
+/// What the durable results say about one attempt. Mirrors
+/// [`CheckpointScope`]: derived from the whole set, never from its order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResultScope<'a> {
+    /// No durable result of this attempt was collected.
+    Absent,
+    /// Exactly one result reference, for this attempt.
+    Single(&'a str),
+    /// Several *different* references claim to be this attempt's result.
+    /// Sorted, so the refusal is the same however they arrived.
+    Conflict(Vec<&'a str>),
 }
 
 impl CheckpointScope<'_> {
@@ -198,15 +221,47 @@ impl EvidenceSet {
         self.grounds.is_empty()
     }
 
-    /// A verified result that is also confirmed stored. An unverified or
-    /// non-durable result is not one.
-    fn durable_result(&self) -> Option<&str> {
-        self.grounds.iter().find_map(|g| match g {
-            Evidence::VerifiedResult {
+    /// What the durable results say *about this attempt*, taken together.
+    ///
+    /// A durable result is this attempt's settled history only when the
+    /// collector tied it to this attempt. One belonging to another attempt,
+    /// or to none, is a fact about somebody else and is reported as
+    /// [`Insufficient::UntiedDurableResult`], never as this attempt's
+    /// completion. Every ground is read, so the answer does not depend on
+    /// collection order.
+    fn result_scope(&self, attempt: &AttemptId) -> ResultScope<'_> {
+        let mut mine: Vec<&str> = Vec::new();
+        for ground in &self.grounds {
+            if let Evidence::VerifiedResult {
+                attempt: tied,
                 result_ref,
                 durable: true,
-            } => Some(result_ref.as_str()),
-            _ => None,
+            } = ground
+            {
+                if tied.as_ref() == Some(attempt) {
+                    mine.push(result_ref.as_str());
+                }
+            }
+        }
+        mine.sort_unstable();
+        mine.dedup();
+        match mine.len() {
+            0 => ResultScope::Absent,
+            1 => ResultScope::Single(mine[0]),
+            _ => ResultScope::Conflict(mine),
+        }
+    }
+
+    /// A durable result was collected that this attempt cannot claim: it
+    /// names another attempt, or the collector could not say which.
+    fn untied_durable_result(&self, attempt: &AttemptId) -> bool {
+        self.grounds.iter().any(|g| match g {
+            Evidence::VerifiedResult {
+                attempt: tied,
+                durable: true,
+                ..
+            } => tied.as_ref() != Some(attempt),
+            _ => false,
         })
     }
 
@@ -359,6 +414,13 @@ pub enum Insufficient {
     TimeoutOnly,
     /// Receipt exists, but neither an outcome nor a checkpoint followed.
     ReceivedWithoutOutcome,
+    /// A durable verified result was collected, but it is not this attempt's:
+    /// it names another attempt, or it names none at all. Distinct from
+    /// [`Insufficient::NoEvidence`] — something *is* known, and it is not
+    /// nothing — and distinct from a completion, which it is not. Reported
+    /// rather than tie-broken: the set does not say this attempt ran, and
+    /// supplying an owner for a result is not this kernel's to do.
+    UntiedDurableResult,
 }
 
 /// Why a resume is refused even though progress exists.
@@ -406,6 +468,11 @@ pub enum Verdict {
         stage: Stage,
         ids: Vec<CheckpointId>,
     },
+    /// Two or more *different* result references are each attested as this
+    /// attempt's durable result. Refused rather than tie-broken, for the same
+    /// reason [`Verdict::ConflictingCheckpointIdentities`] is: the evidence
+    /// does not say which one is the outcome. `result_refs` is sorted.
+    ConflictingResultIdentities { result_refs: Vec<String> },
     /// C09-X: the evidence does not determine anything.
     EvidenceInsufficient { reason: Insufficient },
 }
@@ -455,10 +522,25 @@ fn decide(attempt: &AttemptId, ev: &EvidenceSet) -> Verdict {
     // 1. C09-N. A verified *and* durably stored result is settled history;
     //    C01 forbids amending a terminal record, so a later cancellation does
     //    not undo it. No new execution follows.
-    if let Some(result_ref) = ev.durable_result() {
-        return Verdict::AlreadyComplete {
-            result_ref: result_ref.to_string(),
-        };
+    //    It answers for *this* attempt only: a result tied to another attempt
+    //    is not this one's history, and reading it as such would declare an
+    //    attempt complete that ran nothing. The rung keeps its place — real
+    //    settled history still outranks every lever below, including an
+    //    operator's — it simply now answers only when the result is ours.
+    match ev.result_scope(attempt) {
+        // Two different references both claiming to be this attempt's result:
+        // refused as one fact, never tie-broken to whichever arrived first.
+        ResultScope::Conflict(refs) => {
+            return Verdict::ConflictingResultIdentities {
+                result_refs: refs.into_iter().map(str::to_string).collect(),
+            };
+        }
+        ResultScope::Single(result_ref) => {
+            return Verdict::AlreadyComplete {
+                result_ref: result_ref.to_string(),
+            };
+        }
+        ResultScope::Absent => {}
     }
 
     let checkpoint = ev.checkpoint_scope();
@@ -519,7 +601,12 @@ fn decide(attempt: &AttemptId, ev: &EvidenceSet) -> Verdict {
 
     // 7. C09-X. Nothing above held: name what is missing and stop. A timeout
     //    is reported as a timeout, not as a licence to write again.
-    let reason = if ev.timeout_only() {
+    let reason = if ev.untied_durable_result(attempt) {
+        // Something *is* known and it is not nothing: a durable result exists
+        // that this attempt cannot claim. Named, not converted into silence
+        // and not into a completion.
+        Insufficient::UntiedDurableResult
+    } else if ev.timeout_only() {
         Insufficient::TimeoutOnly
     } else if ev.delivered_without_receipt() {
         Insufficient::DeliveredWithoutReceipt
@@ -685,6 +772,239 @@ mod tests {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // A durable result belongs to one attempt. Whose, decides what it settles.
+    // -----------------------------------------------------------------------
+
+    fn other_attempt() -> AttemptId {
+        AttemptId::new("attempt-\u{3b2}-02")
+    }
+
+    /// A durable verified result, tied to `to`.
+    fn result_of(to: Option<AttemptId>, result_ref: &str) -> Evidence {
+        Evidence::VerifiedResult {
+            attempt: to,
+            result_ref: result_ref.to_string(),
+            durable: true,
+        }
+    }
+
+    /// 1. A durable result naming *this* attempt settles it, and settles it
+    ///    without authorising any new execution.
+    #[test]
+    fn a_durable_result_of_this_attempt_is_already_complete() {
+        let j = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(received())
+                .with(result_of(Some(attempt()), "res-7")),
+        );
+        assert_eq!(
+            j.verdict,
+            Verdict::AlreadyComplete {
+                result_ref: "res-7".to_string()
+            }
+        );
+        assert!(!j.may_create_next_attempt);
+        assert_eq!(j.extra_workers, 0);
+    }
+
+    /// 2. A durable result naming *another* attempt, and nothing of this one,
+    ///    does not make this attempt complete: it ran nothing. The fact is
+    ///    reported as itself — neither a completion nor an empty set.
+    #[test]
+    fn a_durable_result_of_another_attempt_settles_nothing_here() {
+        let j = judge(
+            &attempt(),
+            &EvidenceSet::new().with(result_of(Some(other_attempt()), "res-7")),
+        );
+        assert_eq!(
+            j.verdict,
+            Verdict::EvidenceInsufficient {
+                reason: Insufficient::UntiedDurableResult
+            }
+        );
+        assert!(!j.may_create_next_attempt);
+    }
+
+    /// 3. With that same untied result, an authorisation naming *this*
+    ///    attempt is reachable and grants the retry. A lever nothing can reach
+    ///    is not a lever.
+    #[test]
+    fn an_authorisation_for_this_attempt_outlives_another_attempts_result() {
+        let j = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(result_of(Some(other_attempt()), "res-7"))
+                .with(Evidence::ExplicitRetryAuthorized { attempt: attempt() }),
+        );
+        assert_eq!(j.verdict, Verdict::RetryAuthorized);
+        assert!(j.may_create_next_attempt);
+    }
+
+    /// 4. Another attempt's result does not hide this attempt's own progress:
+    ///    a durable checkpoint of this attempt, with the prior writer stopped
+    ///    and its output preserved, still grants the resume.
+    #[test]
+    fn another_attempts_result_does_not_hide_this_attempts_checkpoint() {
+        let j = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(result_of(Some(other_attempt()), "res-7"))
+                .with(checkpoint_at(Stage::StagedResultVerified))
+                .with(Evidence::PriorWriterStopped {
+                    output_preserved: true,
+                }),
+        );
+        assert_eq!(
+            j.verdict,
+            Verdict::ResumeGranted {
+                checkpoint: CheckpointId::new("ckpt-3"),
+                from_stage: Stage::StagedResultVerified,
+            }
+        );
+    }
+
+    /// 5. Tying a result to this attempt is not trusting it. A result that was
+    ///    never confirmed stored is still not a completion, however well it is
+    ///    tied.
+    #[test]
+    fn a_tie_is_not_a_confirmation_of_storage() {
+        let j = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(received())
+                .with(Evidence::VerifiedResult {
+                    attempt: Some(attempt()),
+                    result_ref: "res-7".to_string(),
+                    durable: false,
+                }),
+        );
+        assert_eq!(
+            j.verdict,
+            Verdict::EvidenceInsufficient {
+                reason: Insufficient::ReceivedWithoutOutcome
+            }
+        );
+        assert!(!j.may_create_next_attempt);
+    }
+
+    /// 6. With one result for this attempt and one for another, the verdict
+    ///    is this attempt's, and the reference reported is this attempt's.
+    #[test]
+    fn the_reference_reported_is_this_attempts_own() {
+        let j = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(result_of(Some(other_attempt()), "res-OTHER"))
+                .with(result_of(Some(attempt()), "res-7")),
+        );
+        assert_eq!(
+            j.verdict,
+            Verdict::AlreadyComplete {
+                result_ref: "res-7".to_string()
+            }
+        );
+    }
+
+    /// 7. Two different references both claiming to be this attempt's result
+    ///    are a conflict, reported as one fact and sorted — never the first
+    ///    one collected, which would make the verdict depend on arrival order.
+    #[test]
+    fn two_results_for_this_attempt_conflict_rather_than_tie_break() {
+        let forwards = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(result_of(Some(attempt()), "res-9"))
+                .with(result_of(Some(attempt()), "res-7")),
+        );
+        assert_eq!(
+            forwards.verdict,
+            Verdict::ConflictingResultIdentities {
+                result_refs: vec!["res-7".to_string(), "res-9".to_string()],
+            }
+        );
+        let backwards = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(result_of(Some(attempt()), "res-7"))
+                .with(result_of(Some(attempt()), "res-9")),
+        );
+        assert_eq!(forwards.verdict, backwards.verdict);
+        assert!(!forwards.may_create_next_attempt);
+    }
+    /// 8. Hostile: an attempt id is compared by its bytes. One differing only
+    ///    in trailing whitespace, or only in Unicode normalisation form, is a
+    ///    different attempt — the identity types keep the bytes verbatim, and
+    ///    folding them here would silently settle the wrong attempt.
+    #[test]
+    fn an_attempt_id_is_compared_by_its_bytes_not_by_its_appearance() {
+        let composed = AttemptId::new("attempt-\u{e9}-01");
+        let decomposed = AttemptId::new("attempt-e\u{301}-01");
+        let trailing = AttemptId::new("attempt-\u{e9}-01 ");
+        assert_ne!(composed, decomposed);
+        assert_ne!(composed, trailing);
+        for near_miss in [&decomposed, &trailing] {
+            let j = judge(
+                &composed,
+                &EvidenceSet::new().with(result_of(Some(near_miss.clone()), "res-7")),
+            );
+            assert_eq!(
+                j.verdict,
+                Verdict::EvidenceInsufficient {
+                    reason: Insufficient::UntiedDurableResult
+                },
+                "{near_miss:?} is not {composed:?}"
+            );
+        }
+    }
+
+    /// 9. Hostile: making the operator lever reachable must not make it
+    ///    promiscuous. An authorisation naming another attempt is not ours,
+    ///    and an untied result does not become ours beside it.
+    #[test]
+    fn an_authorisation_naming_another_attempt_grants_nothing_here() {
+        let j = judge(
+            &attempt(),
+            &EvidenceSet::new()
+                .with(result_of(Some(other_attempt()), "res-7"))
+                .with(Evidence::ExplicitRetryAuthorized {
+                    attempt: other_attempt(),
+                }),
+        );
+        assert_eq!(
+            j.verdict,
+            Verdict::EvidenceInsufficient {
+                reason: Insufficient::UntiedDurableResult
+            }
+        );
+        assert!(!j.may_create_next_attempt);
+    }
+
+    /// 10. Knowing nothing and holding somebody else's result are different
+    ///     states, and the answer says which.
+    #[test]
+    fn nothing_collected_is_not_the_same_as_somebody_elses_result() {
+        let nothing = judge(&attempt(), &EvidenceSet::new());
+        assert_eq!(
+            nothing.verdict,
+            Verdict::EvidenceInsufficient {
+                reason: Insufficient::NoEvidence
+            }
+        );
+        let untied = judge(
+            &attempt(),
+            &EvidenceSet::new().with(result_of(None, "res-7")),
+        );
+        assert_eq!(
+            untied.verdict,
+            Verdict::EvidenceInsufficient {
+                reason: Insufficient::UntiedDurableResult
+            }
+        );
+        assert_ne!(nothing.verdict, untied.verdict);
+    }
+
     /// C09-N: a stored response plus verified completion evidence restores the
     /// completed state with no new execution.
     #[test]
@@ -694,6 +1014,7 @@ mod tests {
                 .with(delivered())
                 .with(received())
                 .with(Evidence::VerifiedResult {
+                    attempt: Some(attempt()),
                     result_ref: "res-7".to_string(),
                     durable: true,
                 });
@@ -715,6 +1036,7 @@ mod tests {
         let ev = EvidenceSet::new()
             .with(received())
             .with(Evidence::VerifiedResult {
+                attempt: Some(attempt()),
                 result_ref: "res-7".to_string(),
                 durable: false,
             });
@@ -901,6 +1223,7 @@ mod tests {
         let ev = EvidenceSet::new()
             .with(received())
             .with(Evidence::VerifiedResult {
+                attempt: Some(attempt()),
                 result_ref: "res-7".to_string(),
                 durable: true,
             })

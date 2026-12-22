@@ -1,5 +1,5 @@
 /**
- * REC characterization for the offline backup/restore contract (task 1384).
+ * REC characterization for the offline backup/restore contract.
  *
  * Every case is file-only and fully synthetic: a fresh owner-only directory
  * in the system temp dir, literal dummy changes, no service, network,

@@ -56,7 +56,7 @@
  *   1  not accepted: progress report emitted on stdout, acceptance gates unmet.
  *   2  usage or input error: message on stderr, no report.
  *
- * ROLE BOUNDARY: author session. Syntax-checked only; the tester role runs the suites.
+ * Syntax-checked here only; the suites are run separately.
  */
 
 import { createHash } from 'node:crypto';

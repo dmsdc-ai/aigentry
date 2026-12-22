@@ -1,6 +1,6 @@
 // legacy.test.mjs — characterization of the EXISTING HUB pure-JS registry/CLI.
 //
-// Scope (task 1384 / r75h3-1): pin the observable behaviour of the staged HUB commit as it is
+// Scope: pin the observable behaviour of the staged HUB commit as it is
 // today, before any Rust opt-in adapter exists. Nothing here is a wish: every assertion is the
 // value the current code actually produces. No production file is edited.
 //

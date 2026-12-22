@@ -1,4 +1,4 @@
-// r75mcp-1 / task 1384 — stdio JSON-RPC harness for the staged telepty MCP server.
+// stdio JSON-RPC harness for the staged telepty MCP server.
 // Offline only: no ports, no credentials, no process.env forwarding, no tool call
 // that could reach a daemon. Child is always killed by the caller.
 import { spawn } from "node:child_process";

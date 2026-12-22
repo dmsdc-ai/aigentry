@@ -1,0 +1,3 @@
+path	state	why
+modules/tasks/store.mjs	present	the store cut puts it in the tree; a journey blocked on it afterwards is a breakage, not a scope statement
+runtime/harness/two-process/peer.mjs	absent	the two-process harness is not part of this content set and no commit places it yet; the 24 recovery cases that need it are blocked, and honestly so, until it ships with them

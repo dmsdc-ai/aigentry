@@ -14,6 +14,16 @@ import { readExpectations, scan, gate, checkLegs, requiredJobs, cli } from './co
 // would be the one thing the case must not trust.
 const COMMITTED = readFileSync(new URL('./expected-content.tsv', import.meta.url), 'utf8');
 
+// THIS COPY OF THE TABLE TRAVELS WITH THE TESTER'S COMMIT: compat-fixtures, journeys and
+// compat-nested-fixtures all read `landed`, and the nested row's marker and floor changed
+// with it. Cases below that are about the commits BEFORE it derive that copy here — only
+// those three rows differ — rather than carrying a second fixture that could drift.
+const BEFORE_THE_TESTER = COMMITTED
+  .replace(/^(compat-nested-fixtures\t)[^\t]*\t([^\t]*\t[^\t]*\t)[^\t]*\t/m, '$1runtime/compat/run.mjs\t$23\t')
+  .replace(/^(compat-nested-fixtures\t(?:[^\t]*\t){5})landed\t-\t/m, '$1awaiting\t2027-01-31\t')
+  .replace(/^(compat-fixtures\t(?:[^\t]*\t){5})landed\t-\t/m, '$1awaiting\t2027-01-15\t')
+  .replace(/^(journeys\t(?:[^\t]*\t){5})landed\t-\t/m, '$1awaiting\t2027-01-15\t');
+
 const TSV = [
   '# comment',
   'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
@@ -376,11 +386,13 @@ describe('every committed row is absent or landed on the branch (revision 5c)', 
     assert.deepEqual(bad, [], `partial on arrival: ${bad.map(([p]) => p).join(', ')}`);
   });
 
+  // This case is about a tree staged BEFORE the tester's content, so it reads the
+  // predecessor copy of the table: against this commit's copy those rows say landed.
   it('and the gate therefore passes on the workflow commit, with every job skipped', () => {
     const jobs = { detect: { result: 'success' } };
-    for (const r of readExpectations(COMMITTED)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
-    const s = scan({ expected: COMMITTED, fs: look(BRANCH) });
-    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    for (const r of readExpectations(BEFORE_THE_TESTER)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const s = scan({ expected: BEFORE_THE_TESTER, fs: look(BRANCH) });
+    const v = gate({ expected: BEFORE_THE_TESTER, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
     assert.equal(v.ok, true, v.problems.join('\n'));
   });
 
@@ -664,12 +676,14 @@ describe('the CT bundles are governed by the same table as the CI jobs', () => {
     assert.equal(v.ok, true, v.problems.join('\n'));
   });
 
+  // This case is about a tree staged BEFORE the tester's content, so it reads the
+  // predecessor copy of the table: against this commit's copy those rows say landed.
   it('the gate passes when a bundle is skipped and its row says awaiting', () => {
     const tree = { lib: { files: 6 } };
-    const s = scan({ expected: COMMITTED, fs: look(tree) });
+    const s = scan({ expected: BEFORE_THE_TESTER, fs: look(tree) });
     const jobs = { detect: { result: 'success' } };
-    for (const r of readExpectations(COMMITTED)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
-    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    for (const r of readExpectations(BEFORE_THE_TESTER)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const v = gate({ expected: BEFORE_THE_TESTER, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
     assert.equal(v.ok, true, v.problems.join('\n'));
   });
 
@@ -785,12 +799,14 @@ describe('the merged v6-acceptance row keeps both halves', () => {
   // THE CASE THE REVIEW ASKED FOR. If the modules commit lands while the marker is still a
   // modules file, this row reads `present` against an `awaiting` row and the gate refuses
   // the modules commit — the failure the merge exists to prevent.
+  // This case is about a tree staged BEFORE the tester's content, so it reads the
+  // predecessor copy of the table: against this commit's copy those rows say landed.
   it('the modules commit leaves this row absent, and the gate passes', () => {
-    const s = scan({ expected: COMMITTED, fs: look(MODULES_COMMIT) });
+    const s = scan({ expected: BEFORE_THE_TESTER, fs: look(MODULES_COMMIT) });
     assert.equal(s.states['v6-acceptance'], 'absent');
     const jobs = { detect: { result: 'success' } };
-    for (const r of readExpectations(COMMITTED)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
-    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    for (const r of readExpectations(BEFORE_THE_TESTER)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const v = gate({ expected: BEFORE_THE_TESTER, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
     assert.equal(v.ok, true, v.problems.join('\n'));
   });
 
@@ -865,5 +881,124 @@ describe('a leg with no complete measurement is named as unmeasured, not as a kn
     const row = text.split('\n').find((l) => l.startsWith('rust\tubuntu-latest\t'));
     assert.ok(row, 'the Linux leg has no row at all');
     assert.equal(row.split('\t')[5], 'unmeasured');
+  });
+});
+
+// ---- THE TESTER'S COMMIT: the three rows that must change with it ---------------------
+//
+// MEASURED on the staged set (112 files, seal 110/110 plus its own table). The publication
+// review found the commit fails its own required check on arrival, and these cases hold
+// each half of that, so the change cannot be dropped and cannot drift from the set:
+//
+//   compat-nested-fixtures  marker runtime/compat/run.mjs is PRESENT (8446 bytes) while its
+//                           dir runtime/compat/fixtures/work/apps/server holds TWO files
+//                           (http.mjs 8065, store-api.mjs 60945) against min_files 3 —
+//                           `partial`, and a partial piece fails whatever the row says.
+//   compat-fixtures         PROVENANCE.md present (7475) and 49 files >= 20: `present`
+//                           against a row that still says `awaiting`.
+//   journeys                run.mjs present (9388) and 24 files >= 17: the same.
+const TESTER_SET = {
+  'runtime/compat/fixtures/PROVENANCE.md': { bytes: 7475 },
+  'runtime/compat/fixtures': { files: 49 },
+  'runtime/compat/run.mjs': { bytes: 8446 },
+  'runtime/compat/fixtures/work/apps/server': { files: 2 },
+  'runtime/compat/fixtures/work/apps/server/http.mjs': { bytes: 8065 },
+  'runtime/journeys/run.mjs': { bytes: 9388 },
+  'runtime/journeys': { files: 24 },
+  lib: { files: 6 },
+};
+const THREE = ['compat-fixtures', 'compat-nested-fixtures', 'journeys'];
+
+describe("the tester's set, against the rows as they stood before this commit", () => {
+  const BEFORE = BEFORE_THE_TESTER;
+
+  it('is a different table from the one this commit lands', () => {
+    assert.notEqual(BEFORE, COMMITTED);
+  });
+
+  it('reads PARTIAL for the nested fixtures: the marker is there, the threshold is not', () => {
+    const s = scan({ expected: BEFORE, fs: look(TESTER_SET) });
+    assert.equal(s.states['compat-nested-fixtures'], 'partial');
+    assert.match(s.reasons['compat-nested-fixtures'], /2 file/);
+  });
+
+  it('reads PRESENT for compat-fixtures while that row still says awaiting', () => {
+    const s = scan({ expected: BEFORE, fs: look(TESTER_SET) });
+    assert.equal(s.states['compat-fixtures'], 'present');
+    assert.equal(readExpectations(BEFORE).find((r) => r.piece === 'compat-fixtures').state, 'awaiting');
+  });
+
+  it('reads PRESENT for journeys while that row still says awaiting', () => {
+    const s = scan({ expected: BEFORE, fs: look(TESTER_SET) });
+    assert.equal(s.states.journeys, 'present');
+    assert.equal(readExpectations(BEFORE).find((r) => r.piece === 'journeys').state, 'awaiting');
+  });
+
+  it('and the gate refuses the commit on arrival, naming all three rows', () => {
+    const s = scan({ expected: BEFORE, fs: look(TESTER_SET) });
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(BEFORE)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const v = gate({ expected: BEFORE, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, false);
+    const text = v.problems.join('\n');
+    assert.match(text, /compat-nested-fixtures is PARTIALLY present/);
+    assert.match(text, /compat-fixtures is present in the checkout but its row still says awaiting/);
+    assert.match(text, /journeys is present in the checkout but its row still says awaiting/);
+  });
+});
+
+describe("the tester's set, against the rows this commit lands", () => {
+  const row = (p) => readExpectations(COMMITTED).find((r) => r.piece === p);
+
+  it('every one of the three reads present', () => {
+    const s = scan({ expected: COMMITTED, fs: look(TESTER_SET) });
+    for (const p of THREE) assert.equal(s.states[p], 'present', `${p}: ${s.reasons[p]}`);
+  });
+
+  it('and all three rows say landed, so their jobs are required from here on', () => {
+    for (const p of THREE) assert.equal(row(p).state, 'landed', p);
+  });
+
+  it('the gate passes when each of their jobs succeeded', () => {
+    const s = scan({ expected: COMMITTED, fs: look(TESTER_SET) });
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(COMMITTED)) {
+      for (const j of r.jobs) jobs[j] = { result: s.states[r.piece] === 'present' ? 'success' : 'skipped' };
+    }
+    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, true, v.problems.join('\n'));
+  });
+
+  it('and still refuses if one of those jobs is skipped now that its row is landed', () => {
+    const s = scan({ expected: COMMITTED, fs: look(TESTER_SET) });
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(COMMITTED)) {
+      for (const j of r.jobs) jobs[j] = { result: s.states[r.piece] === 'present' ? 'success' : 'skipped' };
+    }
+    jobs.journeys = { result: 'skipped' };
+    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /journeys/);
+  });
+
+  // The nested row changed in two ways, and neither is a threshold bent to fit the set.
+  it("the nested marker is now INSIDE its own dir, so the two cannot arrive apart", () => {
+    assert.ok(row('compat-nested-fixtures').marker.startsWith(`${row('compat-nested-fixtures').dir}/`));
+  });
+
+  it('its floor is the number of files the suites actually reference, which is two', () => {
+    assert.equal(row('compat-nested-fixtures').minFiles, 2);
+  });
+
+  it('and a dir holding only one of those two is still partial, not present', () => {
+    const short = Object.assign({}, TESTER_SET, { 'runtime/compat/fixtures/work/apps/server': { files: 1 } });
+    const s = scan({ expected: COMMITTED, fs: look(short) });
+    assert.equal(s.states['compat-nested-fixtures'], 'partial');
+  });
+
+  it('no row is partial on the set as staged', () => {
+    const s = scan({ expected: COMMITTED, fs: look(TESTER_SET) });
+    const bad = Object.entries(s.states).filter(([, v]) => v === 'partial');
+    assert.deepEqual(bad, []);
   });
 });

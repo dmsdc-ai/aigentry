@@ -1,4 +1,4 @@
-# B07 — Workbench HTTP handler characterization (task 1384)
+# B07 — Workbench HTTP handler characterization
 
 Independent CH of the **real** `createHandler` from `../in/http-source`, executed
 **entirely in memory**. **44 tests, 44 pass, 0 fail** (38 product characterization +

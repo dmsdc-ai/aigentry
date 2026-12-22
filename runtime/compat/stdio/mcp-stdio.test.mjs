@@ -1,4 +1,4 @@
-// r75mcp-1 / task 1384 — characterization of the staged telepty 0.11.4 MCP stdio server.
+// Characterization of the staged telepty 0.11.4 MCP stdio server.
 // Contract source: S3 (PTY mcp-server/index.mjs 126,158,200,223) + B04-CH/-X/-B.
 // NEVER dispatches a real operation: only initialize, initialized, tools/list and
 // calls that fail argument/name validation before any fetch.
@@ -18,7 +18,7 @@ async function withClient(fn) {
 
 async function handshake(c) {
   const init = await c.request(1, "initialize", {
-    protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "r75mcp-1", version: "0" },
+    protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "compat-suite", version: "0" },
   });
   c.notify("notifications/initialized");
   return init;

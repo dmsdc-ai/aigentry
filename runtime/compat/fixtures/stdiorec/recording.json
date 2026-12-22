@@ -1,0 +1,237 @@
+{
+  "header": {
+    "what": "a replay of telepty 0.11.4 recorded on 2026-12-22, not a live server",
+    "recordedFrom": "ptymcp/mcp-server/index.mjs — relative to the fixtures root, never an absolute path. Those exact bytes, run from a staged telepty 0.11.4 root that also had the SDK installed; the ptymcp tree itself is withheld (see ../NOTICE.md).",
+    "recordedAt": "2026-12-21",
+    "serverVersion": "0.11.4",
+    "protocolVersion": "2024-11-05",
+    "daemonReach": {
+      "pointedAt": "http://127.0.0.1:1",
+      "listening": false,
+      "whatTheChildDid": "Error listing sessions: fetch failed",
+      "probeTool": "telepty_list_sessions"
+    },
+    "blocked": [
+      {
+        "case": "C9 cached dependency versions differ from package.json declarations",
+        "why": "it reads <root>/package.json and <root>/node_modules/*/package.json; no telepty or dependency bytes are redistributed"
+      }
+    ],
+    "stderrDuringRecording": ""
+  },
+  "exchanges": [
+    {
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {
+          "name": "compat-suite",
+          "version": "0"
+        }
+      },
+      "answer": {
+        "result": {
+          "protocolVersion": "2024-11-05",
+          "capabilities": {
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "serverInfo": {
+            "name": "telepty",
+            "version": "0.11.4"
+          }
+        },
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "method": "notifications/initialized",
+      "params": {},
+      "answer": null
+    },
+    {
+      "method": "tools/list",
+      "params": {},
+      "answer": {
+        "result": {
+          "tools": [
+            {
+              "name": "telepty_list_sessions",
+              "description": "List all active telepty sessions with their status, type, and last activity.",
+              "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {}
+              },
+              "execution": {
+                "taskSupport": "forbidden"
+              }
+            },
+            {
+              "name": "telepty_session_status",
+              "description": "Get detailed status of a specific telepty session.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "session_id": {
+                    "type": "string",
+                    "description": "Session ID to query"
+                  }
+                },
+                "required": [
+                  "session_id"
+                ],
+                "additionalProperties": false,
+                "$schema": "http://json-schema.org/draft-07/schema#"
+              },
+              "execution": {
+                "taskSupport": "forbidden"
+              }
+            },
+            {
+              "name": "telepty_diagnose_session",
+              "description": "Read-only layered diagnostics for an exact session on the configured daemon; daemon/MCP availability does not establish agent responsiveness or completion.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "target": {
+                    "type": "string",
+                    "maxLength": 513,
+                    "description": "Exact session_id@configured-host"
+                  },
+                  "machine_id": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "description": "Expected daemon machine identity"
+                  },
+                  "session_epoch": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "description": "Expected session epoch, if already known"
+                  },
+                  "inject_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Exact tracked inject ID"
+                  },
+                  "tcp_probe": {
+                    "type": "boolean",
+                    "description": "Add a bounded DNS/TCP connection probe; no agent input"
+                  },
+                  "process_state": {
+                    "type": "boolean",
+                    "description": "Read bounded Linux process scheduler state"
+                  }
+                },
+                "required": [
+                  "target",
+                  "machine_id"
+                ],
+                "additionalProperties": false,
+                "$schema": "http://json-schema.org/draft-07/schema#"
+              },
+              "execution": {
+                "taskSupport": "forbidden"
+              }
+            },
+            {
+              "name": "telepty_inject_session",
+              "description": "Inject text into a telepty session. Use this to send messages or prompts to other AI sessions.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "session_id": {
+                    "type": "string",
+                    "description": "Target session ID"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "Text to inject"
+                  },
+                  "from": {
+                    "type": "string",
+                    "description": "Sender session ID (return address)"
+                  },
+                  "no_enter": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "If true, do not send Enter after text"
+                  }
+                },
+                "required": [
+                  "session_id",
+                  "text"
+                ],
+                "additionalProperties": false,
+                "$schema": "http://json-schema.org/draft-07/schema#"
+              },
+              "execution": {
+                "taskSupport": "forbidden"
+              }
+            }
+          ]
+        },
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "method": "tools/call",
+      "params": {
+        "name": "telepty_session_status",
+        "arguments": {}
+      },
+      "answer": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool telepty_session_status: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"undefined\",\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Required\"\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "method": "tools/call",
+      "params": {
+        "name": "no_such_tool",
+        "arguments": {}
+      },
+      "answer": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Tool no_such_tool not found"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "method": "tools/call",
+      "params": {
+        "name": "telepty_inject_session",
+        "arguments": {}
+      },
+      "answer": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool telepty_inject_session: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"undefined\",\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Required\"\n  },\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"undefined\",\n    \"path\": [\n      \"text\"\n    ],\n    \"message\": \"Required\"\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0"
+      }
+    }
+  ]
+}

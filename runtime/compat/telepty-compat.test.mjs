@@ -1,4 +1,4 @@
-// telepty-compat.test.mjs — task 1384 / r75pt-1 (tester)
+// telepty-compat.test.mjs — compatibility pins for the telepty surface
 //
 // Two suites in ONE file, separated by top-level suite name so they can be run
 // (and logged) independently with `--test-name-pattern`:
@@ -60,7 +60,9 @@ function resolveFixtureDir() {
     if (looksLikeFixture(dir)) return dir;
   }
   throw new Error(
-    'PTY fixture not found. Set AIGENTRY_PTY_FIXTURE to a directory containing ' +
+    'not runnable from the public tree: fixture withheld — fixtures/pty. ' +
+      'This suite is not skipped and never counts as a pass. Set ' +
+      'AIGENTRY_PTY_FIXTURE to a directory containing ' +
       FIXTURE_MARKERS.join(' and ') + '. Probed: ' + candidates.join(', ')
   );
 }
@@ -259,6 +261,41 @@ describe('CH · D07 bin aliases and install coordinates (PTY 0.11.4)', () => {
     assert.match(notice, /aigentry-telepty@0\.9\.9/);
     assert.match(notice, /owner now: legacy/);
     assert.match(notice, /telepty --version/);
+  });
+
+  // CH-D07-8 — placed from `req13/u22entry-controller-request.md` verbatim.
+  // The entrypoint table may not edit the compat suites, so the case is
+  // applied here unchanged. It characterizes an agreement between two preserved
+  // artifacts and must stay green.
+  it('CH-D07-8 the U22 entrypoint table matches the measured bin ownership (B08)', () => {
+    const contracts = path.join(HERE, '..', '..', 'shared', 'contracts');
+    const tableFile = path.join(contracts, 'entrypoints.json');
+    assert.ok(fs.existsSync(tableFile), 'shared/contracts/entrypoints.json is missing');
+    const rows = JSON.parse(fs.readFileSync(tableFile, 'utf8')).entrypoints;
+    const byBin = new Map(rows.map((r) => [r.bin, r]));
+
+    // every alias of the characterized manifest has exactly one row, pointing at
+    // the same implementation the manifest declares
+    for (const [bin, target] of Object.entries(MANIFEST.bin)) {
+      assert.equal(rows.filter((r) => r.bin === bin).length, 1, `${bin}: not exactly one row`);
+      assert.equal(byBin.get(bin).implemented_by, target, `${bin}: implementation drifted`);
+      assert.equal(byBin.get(bin).pkg, MANIFEST.name, `${bin}: package drifted`);
+    }
+
+    // the installer aliases are exactly the install.js ones, and none of them
+    // offers a status query (03-sources.md:54)
+    const installers = rows.filter((r) => r.pkg === MANIFEST.name && r.is_installer).map((r) => r.bin).sort();
+    assert.deepEqual(installers, ['aigentry-telepty', 'telepty-install']);
+    for (const bin of installers) {
+      assert.equal(byBin.get(bin).status_command == null, true, `${bin} has a status mapping`);
+    }
+
+    // the reader agrees with the file and refuses the installer as a query
+    const entrypoints = require(path.join(contracts, 'entrypoints.cjs'));
+    assert.equal(entrypoints.isInstaller('aigentry-telepty'), true);
+    assert.equal(entrypoints.isInstaller('telepty'), false);
+    assert.equal(entrypoints.statusCommand('telepty-install'), 'absent');
+    assert.equal(entrypoints.resolve('telepty').implemented_by, 'cli.js');
   });
 });
 

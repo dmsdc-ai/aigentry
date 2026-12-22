@@ -1,5 +1,5 @@
 /**
- * PORT — portability guard for the compat/ regression package (task 1384).
+ * PORT — portability guard for the compat/ regression package.
  *
  * The suite must be runnable from any checkout against an explicitly staged,
  * read-only fixture tree. These cases measure that property directly on the
@@ -82,6 +82,10 @@ test('PORT-04 no suite hard-codes an absolute machine path', () => {
 
 const FIXTURE_ROOTS = ['AIGENTRY_SURFACE_FIXTURE', 'AIGENTRY_WORK_FIXTURE',
   'AIGENTRY_PTY_FIXTURE', 'AIGENTRY_HUB_FIXTURE'];
+// `pty/` is withheld from the public tree (fixtures/NOTICE.md), so its variable
+// is the one root that may legitimately be unset. PORT-06 still refuses a
+// *guessed* root for every other fixture, and says out loud when pty is absent.
+const WITHHELD_ROOT = 'AIGENTRY_PTY_FIXTURE';
 
 test('PORT-05 the staged fixture roots and the package carry no run residue', () => {
   const residue = /^(recovery-|store-ch-|\.stage-)|^snapshot\.json$/;
@@ -96,7 +100,12 @@ test('PORT-05 the staged fixture roots and the package carry no run residue', ()
   assert.deepEqual(found, []);
 });
 
-test('PORT-06 every fixture root is declared by environment, not guessed', () => {
-  const missing = FIXTURE_ROOTS.filter(v => !process.env[v] || !fs.existsSync(process.env[v]));
-  assert.deepEqual(missing, [], 'all four fixture roots must be set and exist');
+test('PORT-06 every fixture root is declared by environment, not guessed', (t) => {
+  const declared = (v) => Boolean(process.env[v]) && fs.existsSync(process.env[v]);
+  const missing = FIXTURE_ROOTS.filter(v => v !== WITHHELD_ROOT && !declared(v));
+  assert.deepEqual(missing, [], 'every fixture root but the withheld one must be set and exist');
+  if (!declared(WITHHELD_ROOT)) {
+    t.diagnostic('not runnable from the public tree: fixture withheld — fixtures/pty '
+      + `(${WITHHELD_ROOT} unset); the suites that read it did not run and did not pass`);
+  }
 });

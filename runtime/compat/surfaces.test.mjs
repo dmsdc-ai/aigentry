@@ -1,4 +1,4 @@
-// Characterization tests for the staged v6 surfaces (task #1384).
+// Characterization tests for the staged v6 surfaces.
 // Runs offline with `node --test`. Sources are read-only; AIGENTRY_SURFACE_FIXTURE
 // must point at the staged input root (contains logger/, ptymcp/, work/).
 // No ports are opened, no real HOME is read, no service is started.
@@ -203,8 +203,16 @@ test('B07 a reserved r<slot>. changeId is refused before the store is touched', 
 // node_modules and no ../src. Importing it cannot work, so the tool contract is
 // characterized statically from the server.tool(...) registrations in the source.
 
+// `ptymcp/` is withheld from the public tree (fixtures/NOTICE.md): no LICENSE
+// text at its root and publishing it is the user's open decision. The four B04
+// cases below read those bytes, so from the public tree they are NOT RUNNABLE.
+// They are named with that reason and never counted as a pass; stage the tree
+// yourself and they run unchanged.
 const mcpPath = join(FIX, 'ptymcp/mcp-server/index.mjs');
-const mcpSource = fs.readFileSync(mcpPath, 'utf8');
+const B04 = fs.existsSync(mcpPath)
+  ? {}
+  : { skip: 'not runnable from the public tree: fixture withheld — fixtures/ptymcp' };
+const mcpSource = B04.skip ? '' : fs.readFileSync(mcpPath, 'utf8');
 
 /** Tool name -> argument-schema text, read from each server.tool( registration. */
 function registeredTools(text) {
@@ -229,14 +237,14 @@ const fieldsOf = (schema) => [...schema.matchAll(/(\w+):\s*z\.([^\n]*)/g)]
 const required = (schema) => fieldsOf(schema).filter((f) => f.required).map((f) => f.name).sort();
 const optional = (schema) => fieldsOf(schema).filter((f) => !f.required).map((f) => f.name).sort();
 
-test('B04-CH staged MCP server registers exactly the S3 tool names', () => {
+test('B04-CH staged MCP server registers exactly the S3 tool names', B04, () => {
   assert.deepEqual([...registeredTools(mcpSource).keys()].sort(), [
     'telepty_diagnose_session', 'telepty_inject_session',
     'telepty_list_sessions', 'telepty_session_status',
   ]);
 });
 
-test('B04-X required and optional fields match the S3 table per tool', () => {
+test('B04-X required and optional fields match the S3 table per tool', B04, () => {
   const t = registeredTools(mcpSource);
   assert.deepEqual(required(t.get('telepty_list_sessions')), []);
   assert.deepEqual(required(t.get('telepty_session_status')), ['session_id']);
@@ -247,10 +255,10 @@ test('B04-X required and optional fields match the S3 table per tool', () => {
     ['inject_id', 'process_state', 'session_epoch', 'tcp_probe']);
 });
 
-test('B04 stdout stays protocol-only: no bare console.log in the server source', () => {
+test('B04 stdout stays protocol-only: no bare console.log in the server source', B04, () => {
   assert.equal(/^\s*console\.log\(/m.test(mcpSource), false);
 });
 
-test('B04 runtime limit: the staged fixture cannot be loaded (no SDK, no ../src)', async () => {
+test('B04 runtime limit: the staged fixture cannot be loaded (no SDK, no ../src)', B04, async () => {
   await assert.rejects(() => import(pathToFileURL(mcpPath).href), (e) => e.code === 'ERR_MODULE_NOT_FOUND');
 });

@@ -1,4 +1,4 @@
-// telepty-plan.mjs — task 1384 / r75name-1
+// telepty-plan.mjs — the telepty plan surface, as the compat package sees it
 //
 // Offline transition planner: given a Telepty package manifest, describe what
 // Aigentry would show for it. Pure and read-only — it never executes a command,

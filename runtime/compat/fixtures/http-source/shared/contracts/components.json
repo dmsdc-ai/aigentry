@@ -1,0 +1,111 @@
+{
+  "schema": "aigentry.components/v1",
+  "manifestVersion": "1.0.0",
+  "generated": {
+    "task": "1369",
+    "track": "r4-1369-catalog219",
+    "basis": "Unpublished @dmsdc-ai/aigentry 0.1.2-dev.0 package.json",
+    "note": "Four dependencies retain their 0.1.1 ranges. The archived aterm range is historical. No range in this file may be raised without an explicit dependency bump decision outside this task."
+  },
+  "package": {
+    "name": "@dmsdc-ai/aigentry",
+    "version": "0.1.2-dev.0",
+    "engines": { "node": ">=18" }
+  },
+  "policy": {
+    "readOnly": true,
+    "network": false,
+    "spawn": false,
+    "lifecycle": false,
+    "mutatesDependencies": false,
+    "claims": "A resolved package.json version is a declaration of what is on disk. It is never evidence that an install, update or restart succeeded, and never evidence that the component works.",
+    "blockOn": ["missing", "incompatible"],
+    "inconclusiveOn": ["unknown", "unobserved"]
+  },
+  "components": [
+    {
+      "name": "aterm",
+      "pkg": "@dmsdc-ai/aterm",
+      "bin": "aterm",
+      "role": "Archived terminal launcher (detection only)",
+      "kind": "optional",
+      "required": false,
+      "declared": null,
+      "gate": { "accepts": "^0.2.14", "blocking": false },
+      "platforms": ["darwin-arm64"],
+      "note": "Archived and optional. Existing copies are compared with the historical range for diagnostics only. Detection does not verify operation."
+    },
+    {
+      "name": "telepty",
+      "pkg": "@dmsdc-ai/aigentry-telepty",
+      "bin": "telepty",
+      "role": "Session transport + IPC daemon",
+      "kind": "bundled",
+      "required": true,
+      "declared": "^0.6.6",
+      "gate": { "accepts": "^0.6.6", "blocking": true },
+      "independent": {
+        "label": "independent telepty (separately installed copy, e.g. on PATH or a sibling workspace)",
+        "accepts": "^0.6.6",
+        "blocking": true,
+        "note": "An independently installed telepty is reported side by side with the bundled one. Both are gated against the same declared range. This preflight never installs, updates, starts or restarts telepty, and makes no source change to Telepty."
+      },
+      "note": null
+    },
+    {
+      "name": "devkit",
+      "pkg": "@dmsdc-ai/aigentry-devkit",
+      "bin": "aigentry-devkit",
+      "role": "Installer + scaffold",
+      "kind": "bundled",
+      "required": true,
+      "declared": "^0.0.22",
+      "gate": { "accepts": "^0.0.22", "blocking": true },
+      "note": "devkit with no arguments runs setup; this preflight never calls it"
+    },
+    {
+      "name": "brain",
+      "pkg": "@dmsdc-ai/aigentry-brain",
+      "bin": null,
+      "role": "Memory persistence (MCP)",
+      "kind": "bundled",
+      "required": true,
+      "declared": "^0.2.8",
+      "gate": { "accepts": "^0.2.8", "blocking": true },
+      "note": "brain commands may check for and install their own updates; this preflight does not run them"
+    },
+    {
+      "name": "deliberation",
+      "pkg": "@dmsdc-ai/aigentry-deliberation",
+      "bin": null,
+      "role": "Multi-AI debate (MCP)",
+      "kind": "bundled",
+      "required": true,
+      "declared": "^0.0.47",
+      "gate": { "accepts": "^0.0.47", "blocking": true },
+      "note": "the server itself is started by the AI client over stdio"
+    },
+    {
+      "name": "orchestrator",
+      "pkg": "@dmsdc-ai/aigentry-orchestrator",
+      "bin": "aigentry-orchestrator",
+      "role": "Control tower (optional, installed separately)",
+      "kind": "optional",
+      "required": false,
+      "declared": null,
+      "gate": { "accepts": "*", "blocking": false },
+      "note": "not a dependency of this package; absence is reported as unavailable, never as a failure"
+    },
+    {
+      "name": "logger",
+      "pkg": "@dmsdc-ai/aigentry-logger",
+      "bin": "aigentry-logger",
+      "role": "Telemetry logger (optional, installed separately)",
+      "kind": "optional",
+      "required": false,
+      "declared": null,
+      "gate": { "accepts": "*", "blocking": false },
+      "note": "used when aigentry-logger is present; not a dependency of this package"
+    }
+  ]
+}

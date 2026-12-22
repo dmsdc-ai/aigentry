@@ -1,4 +1,4 @@
-// telepty-plan-cli.test.mjs — task 1384 / r75name-1 (coder, own unit checks)
+// telepty-plan-cli.test.mjs — the plan CLI surface, pinned
 //
 // Contract for the read-only preview CLI of ./telepty-plan.mjs:
 //   node telepty-plan.mjs /absolute/path/to/package.json
@@ -19,6 +19,15 @@ const FIXTURE_MANIFEST = path.resolve(
   process.env.AIGENTRY_PTY_FIXTURE || path.join(HERE, '..', 'in', 'pty'),
   'package.json'
 );
+// `fixtures/pty/` is withheld from the public tree (fixtures/NOTICE.md). Say so
+// once, loudly, instead of letting three cases fail on a missing file: this
+// suite is not runnable here, and it is never counted as a pass.
+if (!fs.existsSync(FIXTURE_MANIFEST)) {
+  throw new Error(
+    'not runnable from the public tree: fixture withheld — fixtures/pty. '
+    + 'Set AIGENTRY_PTY_FIXTURE to a telepty 0.11.4 root. Probed: ' + FIXTURE_MANIFEST,
+  );
+}
 
 function run(args) {
   try {

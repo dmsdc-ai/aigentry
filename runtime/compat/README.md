@@ -1,4 +1,4 @@
-# compat/ — portable regression suite (task 1384)
+# compat/ — portable regression suite
 
 Characterization tests for the preserved JS contracts the v6 Rust work must
 keep. Offline, file-only, no service spawn, no network, no git, no real data —
@@ -14,9 +14,10 @@ nothing is probed from `$HOME`. One staged input root holds them all:
 ├── hub/                      AIGENTRY_HUB_FIXTURE   (lib/registry.js, lib/resolve.js, …)
 ├── work/                     AIGENTRY_WORK_FIXTURE  (modules/tasks/store.mjs,
 │                                                     modules/recovery/backup.mjs)
-├── pty/                      AIGENTRY_PTY_FIXTURE   (package.json,
+├── pty/      (WITHHELD)      AIGENTRY_PTY_FIXTURE   (package.json,
 │                                                     src/routes/coordination.js)
-├── logger/  ptymcp/          read by the surface cases via the surface root
+├── logger/                   read by the surface cases via the surface root
+├── ptymcp/   (WITHHELD)      the MCP server capture
 └── *.md                      v6 feature specs read by the surface cases
 ```
 
@@ -51,6 +52,13 @@ node --test --test-reporter=tap compat/*.test.mjs
 `run.sh` only sets those four variables and calls `node --test`. It copies
 nothing, downloads nothing, starts no service and does not touch git.
 
+`pty/` and `ptymcp/` are **withheld** from the public tree (`fixtures/NOTICE.md`):
+neither root carries a LICENSE text and publishing them is the user's open
+decision. The two suites that read `pty/` are reported by `run.mjs` as *not
+runnable from the public tree: fixture withheld*, named and excluded — never
+skipped in silence and never counted as a pass. Point `AIGENTRY_PTY_FIXTURE` at
+a telepty 0.11.4 root of your own and both run again.
+
 ## Files
 
 | file | covers |
@@ -59,8 +67,8 @@ nothing, downloads nothing, starts no service and does not touch git.
 | `recovery.test.mjs` | backup + restore contract (REC) |
 | `store-characterization.test.mjs` | on-disk task store format (CH) |
 | `surfaces.test.mjs` | v6 feature-spec surface inventory |
-| `telepty-compat.test.mjs` | telepty coordination routes + bin ownership |
-| `telepty-plan-cli.test.mjs` | `telepty-plan.mjs` CLI behaviour |
+| `telepty-compat.test.mjs` | telepty coordination routes + bin ownership — **not runnable from the public tree: fixture withheld** (`fixtures/pty`) |
+| `telepty-plan-cli.test.mjs` | `telepty-plan.mjs` CLI behaviour — **not runnable from the public tree: fixture withheld** (`fixtures/pty`) |
 | `telepty-plan.mjs` | helper under test by the CLI suite |
 | `portability.test.mjs` | the guards below |
 | `run.sh` | the isolated runner |

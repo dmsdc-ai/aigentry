@@ -1,0 +1,78 @@
+case	file	result	reason
+E2E01 step 2 — the first query answers and installs nothing	e2e01_first_install.test.mjs	pass	
+E2E01 step 3 — preflight reports and changes nothing	e2e01_first_install.test.mjs	pass	
+E2E01 step 3b — install without --apply changes nothing before approval	e2e01_first_install.test.mjs	pass	
+E2E01 step 5 — an inconclusive check is its own exit code, never ok	e2e01_first_install.test.mjs	pass	
+E2E02 step 3 — a refusal and a missing module are different answers	e2e02_project_plan.test.mjs	pass	
+E2E02 step 1 — asking the engine anything creates nothing in P	e2e02_project_plan.test.mjs	pass	
+E2E02 step 2 — a repeated decision leaves an edited file byte-identical	e2e02_project_plan.test.mjs	pass	
+E2E03 step 2 — a start signal alone is not success	e2e03_provider_request.test.mjs	pass	
+E2E03 step 1 — a result is tied to the attempt that asked for it	e2e03_provider_request.test.mjs	pass	
+E2E03 step 3 — a dropped connection is undetermined, never a success	e2e03_provider_request.test.mjs	pass	
+E2E04 step 2a — every modelled status answers with its own successors	e2e04_parallel_results.test.mjs	pass	
+E2E04 step 2b — a status the transport does not model is refused	e2e04_parallel_results.test.mjs	pass	
+E2E04 step 2c — asking never writes and never advances anything	e2e04_parallel_results.test.mjs	pass	
+E2E05 step 1 — a disconnect before the start publishes nothing	e2e05_disconnect_recovery.test.mjs	pass	
+E2E05 step 2 — after the receipt, a repeat is duplicate, never a second write	e2e05_disconnect_recovery.test.mjs	pass	
+E2E05 step 3 — an unjudgeable outcome adds zero executions	e2e05_disconnect_recovery.test.mjs	pass	
+E2E05 step 4 — the same change id with different content is refused, never merged	e2e05_disconnect_recovery.test.mjs	pass	
+E2E05 step 6 — an unusable request starts nothing before it is refused	e2e05_disconnect_recovery.test.mjs	pass	
+E2E06 step 1 — recall answers within the allowed scope only	e2e06_context_recall.test.mjs	pass	
+E2E06 step 2 — a missing field and an empty array are different	e2e06_context_recall.test.mjs	pass	
+E2E06 step 3 — a stale generation is refused, not silently served	e2e06_context_recall.test.mjs	pass	
+E2E06 step 4 — a revoked or out-of-generation item is excluded with a reason	e2e06_context_recall.test.mjs	pass	
+E2E06 step 5 — an item with no estimate is refused, never counted as zero	e2e06_context_recall.test.mjs	pass	
+E2E06 step 6 — a restarted caller asking again gets the same answer	e2e06_context_recall.test.mjs	pass	
+E2E07 — the candidate kernel is reached under one name only	e2e07_deliberation.test.mjs	pass	
+E2E07 (gap) — the kernel is compiled but unrouted	e2e07_deliberation.test.mjs	not reachable	as above; nothing records a deliberation result at all
+E2E08 step 1 (gap) — the generation of a session is not part of any answer	e2e08_session_targeting.test.mjs	not reachable	no surface reports a session generation: session-link answers a stated and an unstated generation identically
+E2E08 step 2 — two similarly named sessions are two different answers	e2e08_session_targeting.test.mjs	pass	
+E2E08 step 3 — a label the contract does not permit is never echoed back	e2e08_session_targeting.test.mjs	pass	
+E2E08 step 4 — legal and illegal handoff transitions are different answers	e2e08_session_targeting.test.mjs	pass	
+E2E09 step 1 — channel, exit and "runs" are decided together, not guessed	e2e09_old_callers.test.mjs	pass	
+E2E09 step 2 — attachment is not one of the allowed differences	e2e09_old_callers.test.mjs	pass	
+E2E09 (gap) — the engine router and the product CLI are different vocabularies	e2e09_old_callers.test.mjs	not reachable	the two surfaces have disjoint verb sets (backup is a product verb and UnknownCommand to the kernel); nothing reconciles them
+E2E09 step 3 — the product exit-code contract holds for an old caller	e2e09_old_callers.test.mjs	pass	
+E2E09 step 4 — the allowed-difference evidence is the recorded fixtures	e2e09_old_callers.test.mjs	pass	
+E2E10 step 1 — the core work needs no optional app at all	e2e10_optional_apps.test.mjs	pass	
+E2E10 step 2 — a declared app that is absent is named, never skipped	e2e10_optional_apps.test.mjs	pass	
+E2E10 step 3 — an app that was never declared is not counted as a pass	e2e10_optional_apps.test.mjs	pass	
+E2E10 step 4 — no request leaves the machine and no write lands elsewhere	e2e10_optional_apps.test.mjs	pass	
+E2E11 step 1 — the read-only check changes nothing it reports on	e2e11_reinstall.test.mjs	pass	
+E2E11 step 2 — an undecided check is inconclusive, never a pass	e2e11_reinstall.test.mjs	pass	
+E2E11 step 3 — untracked material in the work area is never in scope	e2e11_reinstall.test.mjs	pass	
+E2E11 — an install and a setup can be planned, under one name each	e2e11_reinstall.test.mjs	pass	
+E2E12 step 1 — two kinds of further write and a conflict all survive	e2e12_conversion.test.mjs	pass	
+E2E12 step 2 — an unproven way back only blocks what is really there	e2e12_conversion.test.mjs	pass	
+E2E12 step 3 — content the reader cannot read blocks the conversion	e2e12_conversion.test.mjs	pass	
+E2E12 step 4 — a plan never switches the active store by itself	e2e12_conversion.test.mjs	pass	
+E2E12 step 6 — a half-built fact sheet is refused, not read as an absence	e2e12_conversion.test.mjs	pass	
+E2E13 (gap) — the package holds no GUI surface at all	e2e13_gui_cli.test.mjs	not reachable	no GUI binary or window surface; apps/server/main.mjs is not in the package
+E2E13 (gap) — the CLI half alone cannot be compared with anything	e2e13_gui_cli.test.mjs	pass	
+E2E14 step 1 — an unconfirmed identity is unknown, not a pass	e2e14_authorization.test.mjs	pass	
+E2E14 step 2 — a different identity is refused, never executed	e2e14_authorization.test.mjs	pass	
+E2E14 step 3 — a protected or unready session refuses the write actions	e2e14_authorization.test.mjs	pass	
+E2E14 step 4 — a cancelled approval leaves the current state active	e2e14_authorization.test.mjs	pass	
+E2E15 step 1 — a local artifact root is read without reaching anywhere	e2e15_offline.test.mjs	pass	
+E2E15 step 2 — what cannot be decided is named, not assumed	e2e15_offline.test.mjs	pass	
+E2E15 step 3 — lookup works with no network and no optional app	e2e15_offline.test.mjs	pass	
+E2E15 step 4 — a finished check leaves no child behind	e2e15_offline.test.mjs	pass	
+REC01 — an incomplete backup leaves the source unchanged and is not selectable	rec01_04_recovery.test.mjs	pass	
+REC01 repeat — a second run makes one new complete copy and leaves the first alone	rec01_04_recovery.test.mjs	pass	
+REC02 — a conversion with no explicit choice yields no plan	rec01_04_recovery.test.mjs	pass	
+REC02 — a cancelled conversion is never exposed as complete	rec01_04_recovery.test.mjs	pass	
+REC03 — an unwritable destination names the failed step and issues no receipt	rec01_04_recovery.test.mjs	pass	
+REC04 — a lost response is reconciled by receipt, with zero extra writes	rec01_04_recovery.test.mjs	pass	
+REC05 — a damaged body fails the check and is never read as empty	rec05_12_recovery.test.mjs	pass	
+REC05 — a copy whose body differs from its manifest is refused	rec05_12_recovery.test.mjs	pass	
+REC06 — a short copy is detected against the external reference	rec05_12_recovery.test.mjs	pass	
+REC06 — a store missing its last change cannot be restored from	rec05_12_recovery.test.mjs	pass	
+REC07 — writers still running put stopping them into the plan	rec05_12_recovery.test.mjs	pass	
+REC07 — an occupied destination is its own fact, not a failure	rec05_12_recovery.test.mjs	pass	
+REC09 — changes after the reference point are identified	rec05_12_recovery.test.mjs	pass	
+REC10 — unknown fields the old reader cannot read block the return	rec05_12_recovery.test.mjs	pass	
+REC10 — an unverified preserved copy is never promoted	rec05_12_recovery.test.mjs	pass	
+REC11 — the same request twice writes once	rec05_12_recovery.test.mjs	pass	
+REC11 — the same id with a different body is a conflict, not an overwrite	rec05_12_recovery.test.mjs	pass	
+REC12 — an id that could collide is refused before anything is published	rec05_12_recovery.test.mjs	pass	
+REC12 — awkward bodies survive byte for byte	rec05_12_recovery.test.mjs	pass	

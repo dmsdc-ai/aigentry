@@ -1,0 +1,17 @@
+path	why
+runtime/compat/fixtures/http-source/modules/sync	guard prefix, not an import: store-api.mjs:41 builds this URL only to compare it against the url of an ERR_MODULE_NOT_FOUND it then swallows. The product treats the sync tree as optional by its own contract.
+runtime/compat/fixtures/http-source/modules/sync/local-device.mjs	optional by the product's contract: imported dynamically inside the try at store-api.mjs:36 whose catch accepts ERR_MODULE_NOT_FOUND from this prefix. The fixture is a byte-faithful capture of store 0.1.2-dev.0 and staging today's modules/sync would corrupt it.
+runtime/compat/fixtures/http-source/modules/sync/device-client.mjs	optional by the product's contract, same guarded dynamic import as local-device.mjs (store-api.mjs:37).
+runtime/compat/fixtures/http-source/modules/sync/journal-lease.mjs	static import of apps/server/device-sync.mjs, which no staged suite loads: run.mjs enters no file under fixtures/. Not runnable from the public tree — device-sync is captured source, not a suite entry point.
+runtime/compat/fixtures/http-source/modules/sync/journal.mjs	as journal-lease.mjs: reached only from the unloaded apps/server/device-sync.mjs.
+runtime/compat/fixtures/http-source/modules/sync/replica.mjs	as journal-lease.mjs: reached only from the unloaded apps/server/device-sync.mjs.
+runtime/compat/fixtures/http-source/apps/web	asset directory, not a module. main.mjs:412 reports fs.existsSync(WEB_DIR), so the fixture server runs without it; the capture stages server code only.
+runtime/compat/fixtures/work/modules/sync	guard prefix, not an import: see the http-source row of the same name (store-api.mjs:41).
+runtime/compat/fixtures/work/modules/sync/local-device.mjs	optional by the product's contract, guarded dynamic import at store-api.mjs:36.
+runtime/compat/fixtures/work/modules/sync/device-client.mjs	optional by the product's contract, guarded dynamic import at store-api.mjs:37.
+runtime/compat/fixtures/logger/dist/receive.js	deliberate subset: surfaces.test.mjs case B05-X asserts that importing logger/dist/index.js fails with ERR_MODULE_NOT_FOUND. Staging this file would make a passing case wrong.
+runtime/compat/fixtures/logger/dist/emit.js	deliberate subset, asserted absent by surfaces.test.mjs case B05-X.
+runtime/compat/fixtures/logger/dist/schema.js	deliberate subset, asserted absent by surfaces.test.mjs case B05-X. It also imports ajv, which is not in this set.
+runtime/compat/fixtures/logger/dist/cli.js	deliberate subset, asserted absent by surfaces.test.mjs case B05-X.
+modules/permissions/mesh-evidence.mjs	not runnable from the public tree: qa/mesh/verify-live.mjs imports the staged verifier statically (the specifier is at line 81), and the branch as pushed carries no modules/ path. Consequence, stated: verify-live.mjs cannot be run from the public tree until that module lands — it is an operator script and nothing in this set imports it, so no suite is affected. Pre-existing: this cut only re-cuts the file.
+runtime/harness/two-process/peer.mjs	not runnable from the public tree: the two-process harness is not this session's to publish and exists nowhere yet. runtime/journeys/content.tsv declares it absent and the runner reports its cases blocked by name, never passing.

@@ -307,12 +307,26 @@ async function main() {
   return tally.fail > 0 ? EXIT.checksFailed : EXIT.ok;
 }
 
-main()
-  .then(code => {
-    process.exitCode = code;
-  })
-  .catch(error => {
-    process.stdout.write(`\nINTERNAL HARNESS ERROR: ${error && error.message ? error.message : String(error)}\n`);
-    if (error && error.stack) process.stdout.write(`${error.stack.split('\n').slice(1, 8).join('\n')}\n`);
-    process.exitCode = EXIT.internal;
-  });
+/**
+ * Run only when this file is the invoked script (W1).
+ *
+ * `require`-ing the harness used to start it: it printed, created
+ * `<cwd>/tmp/browser-qa/<run>/` and set `process.exitCode`. Any test, tool or
+ * `require.cache` warm-up that touches this module did that, so the guard — not
+ * a flag and not an environment variable — is what decides.
+ */
+function run() {
+  return main()
+    .then(code => {
+      process.exitCode = code;
+    })
+    .catch(error => {
+      process.stdout.write(`\nINTERNAL HARNESS ERROR: ${error && error.message ? error.message : String(error)}\n`);
+      if (error && error.stack) process.stdout.write(`${error.stack.split('\n').slice(1, 8).join('\n')}\n`);
+      process.exitCode = EXIT.internal;
+    });
+}
+
+if (require.main === module) run();
+
+module.exports = { main, run };

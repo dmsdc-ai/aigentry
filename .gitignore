@@ -20,3 +20,34 @@ npm-debug.log*
 dist/
 build/
 .omc/
+
+# ===== v6 runtime landing (task 1384) — APPENDED, nothing above this line is changed =====
+# the review of revision 4: revision 3 staged its own file AS `.gitignore`, which would have REPLACED
+# main's 22 lines — `.DS_Store` would stop being ignored and a macOS leg would then fail
+# node-v6's clean-tree step. Everything above is main's file byte for byte; only this block is
+# new, and it repeats none of main's rules. The new rules collide with nothing: 0 of 387
+# landing paths match `*.tap` or `scratch/` (reviewer's count).
+
+# --- cargo build output (rust, node-v6, product-entry, workbench, journeys, release) ---
+# runtime/.gitignore keeps its own /target/, /.build/ and /.cargo-offline/; these repeat the
+# first at the root so a checkout that somehow lacks that file is still covered.
+runtime/target/
+runtime/.build/
+runtime/.cargo-offline/
+runtime/cargo-test.log
+
+# --- synthetic engines written by the acceptance suite ---
+# runtime/acceptance/store.test.mjs:388-391 engineRoot(): writes to AIGENTRY_SAFE_SCRATCH, or
+# to <package-root>/scratch when that variable is unset (138 files in one measured run, the tester).
+.safe-scratch/
+scratch/
+qa-scratch/
+
+# --- TAP evidence written by ct.yml before it is uploaded ---
+ct-logs/
+*.tap
+
+# --- packing output ---
+# `npm pack` writes the tarball into the package root. The release workflow that runs it
+# arrives with revision 7; the rule is here first so a stray tarball can never be committed.
+*.tgz

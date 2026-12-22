@@ -1,0 +1,441 @@
+name: ct
+
+# Continuous testing: the long bundles — the whole acceptance set, the 77 journey cases, all
+# eleven compat files on three systems, and the flake repeat. Nothing here publishes, deploys
+# or needs a secret.
+#
+# REVISION 4 CHANGES:
+#   * triggers: every push to a BRANCH and every pull request, which is what the plan fixes
+#     for CT ("every push to the work branch and pull requests"). Revision 3 had schedule and
+#     manual dispatch only, so on the work branch it would never have run at all.
+#   * the schedule and the manual dispatch are KEPT, with the comment below.
+#   * journeys runs the tester's case runner; compat-all runs all eleven files.
+#   * a `detect` job, so a bundle whose content has not landed is skipped and named rather
+#     than red on every single push (the same rule ci.yml revision 4 follows).
+on:
+  push:
+    # Branches only. A tag push is the release workflow's event (it arrives with revision 7), and
+    # CT's hour-long bundles have no business delaying or duplicating a publish; that workflow
+    # will call ci.yml for its gates, never this file.
+    branches:
+      - '**'
+    tags-ignore:
+      - '**'
+  pull_request:
+  # KEPT AND INERT FOR NOW. GitHub runs `schedule` and `workflow_dispatch` only from the
+  # DEFAULT branch's copy of a file, so while this file lives on feature/1384-v6-runtime
+  # neither of these two triggers can fire — there is no nightly CT and no Run-workflow
+  # button until the branch merges. They are written here so that merging is all it takes.
+  schedule:
+    - cron: '17 18 * * *'   # 03:17 KST
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: Repeat count for the timing-sensitive suites
+        default: '24'
+        type: string
+
+permissions:
+  contents: read
+
+# Superseded runs on the SAME ref are cancelled: a second push to the branch makes the first
+# CT run's hour of bundles worthless. This is a workflow-level group, unlike ci.yml's per-job
+# ones, and that is safe here for the reason it was not there: no job in this file is one of
+# main's, so there is nothing inherited that must never be cancelled.
+concurrency:
+  group: ct-${{ github.ref }}
+  cancel-in-progress: true
+
+# NO WORKFLOW-LEVEL `env:` (the review of revision 4, ct.yml carries the same finding as ci.yml). No
+# job of main's runs in this file, so nothing inherited was reached here — but the placement is
+# made identical in both files so the rule is one rule and not a special case.
+jobs:
+  # The same content flags ci.yml publishes, read the same way. It is a second small job
+  # rather than a call of ci.yml's detect, because a `workflow_call` of ci.yml would run all
+  # of ci's gates too, which is not what a CT run is for.
+  detect:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      compat-fixtures: ${{ steps.flags.outputs.compat-fixtures }}
+      compat-nested-fixtures: ${{ steps.flags.outputs.compat-nested-fixtures }}
+      journeys: ${{ steps.flags.outputs.journeys }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - name: Publish the content flags from the SAME committed expectations as ci.yml
+        id: flags
+        run: node .github/ci/content-gate.mjs scan .github/ci/expected-content.tsv .
+
+  acceptance:
+    # the tester row 4 and the journey map (Part C). Long: 320+ cases spawning real engines.
+    timeout-minutes: 60
+    env:
+      # Per job, not workflow-level (the workflow-level env finding). the tester: without it the acceptance
+      # suite recreates ~138 files under <package-root>/scratch.
+      AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '22' }
+      - name: Pin the toolchain
+        run: rustup toolchain install 1.94.0 --profile minimal && rustup override set 1.94.0
+        working-directory: runtime
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # actions/cache v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            runtime/target
+          key: cargo-ct-1.94.0-${{ hashFiles('runtime/Cargo.lock') }}
+      - name: Build the engine into the DEFAULT target dir
+        run: cargo build --release --locked
+        working-directory: runtime
+      - name: Acceptance + adapter, TAP to a log
+        id: run
+        run: |
+          mkdir -p ct-logs
+          shopt -s nullglob
+          files=(runtime/acceptance/*.test.mjs runtime/adapter/*.test.mjs)
+          if [ ${#files[@]} -eq 0 ]; then echo "no suite files matched"; exit 1; fi
+          # REVISION 4 CORRECTION. Revision 3's comment here said "no pipefail here on
+          # purpose", but GitHub runs a `shell: bash` step as
+          # `bash --noprofile --norc -eo pipefail {0}` — pipefail was ON, so a red suite killed
+          # the step at the pipeline below and summarize.mjs never wrote the table this bundle
+          # exists to produce. Both options are now turned off EXPLICITLY for the two lines
+          # that need it, and the verdict stays summarize.mjs's: fail > 0, or zero tests.
+          set +e +o pipefail
+          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee ct-logs/acceptance.tap
+          node .github/ct/summarize.mjs acceptance ct-logs/acceptance.tap >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        if: always()
+        with: { name: ct-acceptance, path: ct-logs, if-no-files-found: error }
+
+  journeys:
+    # The full journey re-measure, through the tester's own case runner (the tester: 73
+    # pass, 0 fail, 4 not reachable over cases.tsv's 77 rows, exit 0). The runner is the only
+    # thing that can report the third result; a glob over *.test.mjs cannot.
+    needs: detect
+    if: needs.detect.outputs.journeys == 'true'
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '22' }
+      - name: The journey runner and its case list must be in the repository
+        run: |
+          for f in runtime/journeys/run.mjs runtime/journeys/cases.tsv; do
+            if [ ! -f "$f" ]; then
+              echo "$f is absent: the 77-case journey map cannot be re-measured"
+              exit 1
+            fi
+          done
+      - name: Pin the toolchain
+        run: rustup toolchain install 1.94.0 --profile minimal && rustup override set 1.94.0
+        working-directory: runtime
+      - name: Build the engine the journeys are measured against
+        run: cargo build --release --locked
+        working-directory: runtime
+      - name: The journey measure, and the case files as TAP beside it
+        # TWO measurements, and neither replaces the other. run.mjs is the case view the plan
+        # asks CT for (77 rows, three results, its own exit status is the verdict); the TAP
+        # run of the case FILES is what feeds the summary table, which needs TAP footers to
+        # count. The TSV is kept as the artifact.
+        run: |
+          mkdir -p ct-logs
+          set +e
+          node runtime/journeys/run.mjs ct-logs/journeys.tsv
+          rc=$?
+          set -e
+          case "$rc" in
+            0) verdict="pass" ;;
+            1) verdict="FAIL — an expected case did not run, or a case is not in cases.tsv" ;;
+            2) verdict="BLOCKED — zero cases ran, or there is no engine. Blocked is NOT a pass" ;;
+            *) verdict="UNKNOWN exit $rc — not a documented status, so not a pass" ;;
+          esac
+          {
+            echo "| journey measure | exit | verdict |"
+            echo "| --- | ---: | --- |"
+            echo "| runtime/journeys/run.mjs | $rc | $verdict |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "journeys: $verdict"
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          shopt -s nullglob
+          files=(runtime/journeys/*.test.mjs)
+          if [ ${#files[@]} -eq 0 ]; then echo "zero journey files is not evidence"; exit 1; fi
+          # Only from here: run.mjs above runs under the step's default -e, so ITS exit status
+          # (1 an expected case did not run, 2 zero cases or no engine) fails the step by
+          # itself. Below, the table must be written even for a red suite; summarize.mjs is
+          # the last command and so is the step's verdict.
+          set +e +o pipefail
+          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee ct-logs/journeys.tap
+          node .github/ct/summarize.mjs journeys ct-logs/journeys.tap >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        if: always()
+        with: { name: ct-journeys, path: ct-logs, if-no-files-found: error }
+
+  compat-all:
+    # ALL ELEVEN compat files on all three systems. the tester: `304/304 is the eleven-file
+    # run with the full fixture set; run.sh's seven are 233/233` — so revision 3's "seven
+    # files, 304/304" named one run's count against another run's file set. CT is the bundle
+    # that must carry the whole set, so both halves run here, exactly as in ci.yml.
+    needs: detect
+    if: needs.detect.outputs.compat-fixtures == 'true'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '22' }
+      - name: All five fixture packages must be present
+        # Five, not three: the tester — surfaces.test.mjs also reads logger/dist/* and
+        # ptymcp/mcp-server/index.mjs from the same root, and fails ENOENT without them.
+        run: |
+          for sub in hub work pty ptymcp logger; do
+            [ -d "runtime/compat/fixtures/$sub" ] || { echo "missing fixture root: $sub"; exit 1; }
+          done
+      - name: The seven, through run.sh (Linux and macOS), TAP to a log
+        # the nested-compat finding: windows-latest must NOT call run.sh — Git-Bash hands `exec node`
+        # the MSYS paths its glob produced and Node on Windows will not resolve them. OS_LABEL
+        # via env, so this file still has zero ${{ }} expressions inside any run line.
+        if: runner.os != 'Windows'
+        env:
+          OS_LABEL: ${{ matrix.os }}
+        run: |
+          mkdir -p ct-logs
+          log="ct-logs/compat-$OS_LABEL.tap"
+          set +e +o pipefail
+          sh runtime/compat/run.sh runtime/compat/fixtures --test-concurrency=1 | tee "$log"
+          node .github/ct/summarize.mjs "compat-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
+      - name: The same seven, called directly with native paths (windows-latest)
+        if: runner.os == 'Windows'
+        env:
+          OS_LABEL: ${{ matrix.os }}
+        run: |
+          mkdir -p ct-logs
+          log="ct-logs/compat-$OS_LABEL.tap"
+          # REVISION 5c: DROPPED, back to revision 5's line. the review of revision 5, on the Windows path guard, said this was an
+          # unguarded `pwd -W` in a three-OS matrix; the review of revision 5b withdrew that finding, because
+          # the step carries `if: runner.os == 'Windows'` and is reached on Windows only. The
+          # inline branch 5b added was therefore dead, and a dead branch tells a reader the step
+          # runs elsewhere, which is the thing to avoid. The branch at the `compat-nested` step
+          # below STAYS: that step is gated on `steps.runner.outcome == 'skipped'`, not on the
+          # OS, so there both sides really are reachable.
+          root=$(cd runtime/compat/fixtures && pwd -W)
+          files=(
+            runtime/compat/legacy.test.mjs
+            runtime/compat/portability.test.mjs
+            runtime/compat/recovery.test.mjs
+            runtime/compat/store-characterization.test.mjs
+            runtime/compat/surfaces.test.mjs
+            runtime/compat/telepty-compat.test.mjs
+            runtime/compat/telepty-plan-cli.test.mjs
+          )
+          if [ ${#files[@]} -ne 7 ]; then echo "expected 7 files"; exit 1; fi
+          set +e +o pipefail
+          AIGENTRY_SURFACE_FIXTURE="$root" \
+          AIGENTRY_HUB_FIXTURE="$root/hub" \
+          AIGENTRY_WORK_FIXTURE="$root/work" \
+          AIGENTRY_PTY_FIXTURE="$root/pty" \
+          node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" | tee "$log"
+          node .github/ct/summarize.mjs "compat-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        if: always()
+        with:
+          name: ct-compat-${{ matrix.os }}
+          path: ct-logs
+          if-no-files-found: error
+
+  # The nested four, as their own bundle for the same reason as in ci.yml: they need three
+  # further fixture roots the staged tree cannot satisfy (the nested-compat finding), so they have
+  # their own `awaiting` row and are SKIPPED rather than red until the tester's extended
+  # fixture root and runtime/compat/run.mjs land.
+  compat-nested:
+    needs: detect
+    if: needs.detect.outputs.compat-nested-fixtures == 'true'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '22' }
+      - name: All eleven through the tester's Node runner, when it is there
+        id: runner
+        if: hashFiles('runtime/compat/run.mjs') != ''
+        env:
+          OS_LABEL: ${{ matrix.os }}
+        run: |
+          mkdir -p ct-logs
+          log="ct-logs/compat-all-$OS_LABEL.tap"
+          set +e +o pipefail
+          node runtime/compat/run.mjs runtime/compat/fixtures --test-concurrency=1 | tee "$log"
+          node .github/ct/summarize.mjs "compat-all-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
+      - name: The nested four directly, with all seven fixture roots
+        if: steps.runner.outcome == 'skipped'
+        env:
+          OS_LABEL: ${{ matrix.os }}
+        run: |
+          mkdir -p ct-logs
+          log="ct-logs/compat-nested-$OS_LABEL.tap"
+          if [ "$RUNNER_OS" = Windows ]; then root=$(cd runtime/compat/fixtures && pwd -W)
+          else root=$(cd runtime/compat/fixtures && pwd); fi
+          files=(
+            runtime/compat/stdio/mcp-stdio.test.mjs
+            runtime/compat/http/handler.test.mjs
+            runtime/compat/sdk/exports.test.mjs
+            runtime/compat/sdk/logger.test.mjs
+          )
+          for f in "${files[@]}"; do
+            [ -f "$f" ] || { echo "nested compat file is absent: $f"; exit 1; }
+          done
+          set +e +o pipefail
+          AIGENTRY_SURFACE_FIXTURE="$root" \
+          AIGENTRY_HUB_FIXTURE="$root/hub" \
+          AIGENTRY_WORK_FIXTURE="$root/work" \
+          AIGENTRY_PTY_FIXTURE="$root/pty" \
+          AIGENTRY_HTTP_FIXTURE="$root/work" \
+          AIGENTRY_SDK_FIXTURE="$root/work" \
+          AIGENTRY_STDIO_FIXTURE="$root/ptymcp" \
+          node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" | tee "$log"
+          node .github/ct/summarize.mjs "compat-nested-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        if: always()
+        with:
+          name: ct-compat-nested-${{ matrix.os }}
+          path: ct-logs
+          if-no-files-found: error
+
+  flake:
+    # the tester "One flake, cause proven" (precheck-store.test.mjs, ~15% on a 40-report probe) and
+    # the tester ("confirmed with 24 runs, 0 failures"). One failure in N fails the job.
+    timeout-minutes: 60
+    env:
+      # Per job, not workflow-level (the workflow-level env finding). the tester: without it the acceptance
+      # suite recreates ~138 files under <package-root>/scratch.
+      AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '22' }
+      - name: Pin the toolchain
+        run: rustup toolchain install 1.94.0 --profile minimal && rustup override set 1.94.0
+        working-directory: runtime
+      - name: Build the engine into the DEFAULT target dir
+        run: cargo build --release --locked
+        working-directory: runtime
+      - name: Repeat the timing-sensitive suites
+        # REVIEW FIX (the review of revision 2 §1): revision 2 wrote
+        #   n="${{ inputs.repeats || '24' }}"
+        # which interpolated a dispatch string straight into bash, so the input
+        #   1"; echo pwned; #
+        # expanded to  n="1"; echo pwned; #"  and ran. Only a dispatcher (write access) could
+        # reach it, so it was never a fork vector — it is still a shell injection and is fixed:
+        # the value arrives through env, is quoted everywhere, and is validated as a bounded
+        # decimal before use. No ${{ }} expression appears in any run line of this file.
+        env:
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          mkdir -p ct-logs
+          n="${REPEATS:-24}"
+          case "$n" in
+            ''|*[!0-9]*) echo "repeats must be a decimal number, got: $n" >&2; exit 2 ;;
+          esac
+          if [ "$n" -lt 1 ] || [ "$n" -gt 200 ]; then
+            echo "repeats must be between 1 and 200, got: $n" >&2; exit 2
+          fi
+          fail=0
+          for i in $(seq 1 "$n"); do
+            if ! node --test --test-reporter=tap \
+                 runtime/acceptance/precheck-store.test.mjs \
+                 runtime/acceptance/store.test.mjs >> ct-logs/flake.tap; then
+              fail=$((fail+1)); echo "run $i failed" >> ct-logs/flake.tap
+            fi
+          done
+          echo "| suite | runs | failing runs |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| precheck-store + store | $n | $fail |" >> "$GITHUB_STEP_SUMMARY"
+          [ "$fail" -eq 0 ] || { echo "$fail of $n runs failed"; exit 1; }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        if: always()
+        with: { name: ct-flake, path: ct-logs, if-no-files-found: error }
+
+  # CT's own single required check, the same shape as ci.yml's: `if: always()`, needs every
+  # bundle, and fails on a skipped bundle whose content is `landed`, on a failed detect, and on
+  # an expired `awaiting` row. Without it a CT run whose every bundle skipped would be green.
+  gate:
+    if: always()
+    needs: [detect, acceptance, journeys, compat-all, compat-nested, flake]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - name: Collect every bundle's conclusion and let the content gate decide
+        env:
+          CONCLUSIONS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$CONCLUSIONS" > "$RUNNER_TEMP/needs.json"
+          node -e '
+            const fs = require("node:fs");
+            const needs = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/needs.json", "utf8"));
+            const jobs = {};
+            for (const [name, value] of Object.entries(needs)) jobs[name] = value.result;
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/jobs.json", JSON.stringify(jobs, null, 2));
+            console.log(JSON.stringify(jobs, null, 2));
+          '
+          node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" .
+      - name: The bundles that depend on no content row must have succeeded
+        env:
+          CONCLUSIONS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$CONCLUSIONS" > "$RUNNER_TEMP/needs.json"
+          node -e '
+            const fs = require("node:fs");
+            const needs = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/needs.json", "utf8"));
+            const unconditional = ["detect", "acceptance", "flake"];
+            const bad = unconditional.filter((j) => !needs[j] || needs[j].result !== "success");
+            for (const j of bad) console.log(`::error::required bundle ${j} concluded ${needs[j] ? needs[j].result : "(absent)"}`);
+            console.log(unconditional.map((j) => `${j}=${needs[j] ? needs[j].result : "(absent)"}`).join(" "));
+            if (bad.length) process.exit(1);
+          '

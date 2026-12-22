@@ -1,0 +1,44 @@
+# .github/ci/expected-content.tsv — what v6 content this branch EXPECTS, and by when.
+#
+# WHY (the revised detect design). Revision 3 inferred "awaiting content" from a path being absent, so
+# a piece that REGRESSED to absent looked the same as one that had never landed, and the gate
+# went green either way. Here the expectation is committed: one row per piece, `landed` or
+# `awaiting`, and for awaiting a date after which the gate FAILS. .github/ci/content-gate.mjs
+# reads this file; nothing is inferred from the filesystem alone.
+#
+# A flag is true only on a real marker WITH CONTENT: the marker file must exist and be at
+# least min_bytes, and when a dir is named it must hold at least min_files files (recursive).
+# A bare directory never flips a flag.
+#
+# Changing a row from awaiting to landed is the deliberate act that makes the gate start
+# REQUIRING that piece's jobs. Until then those jobs are skipped and the gate says so. A piece
+# that turns up present while its row still says awaiting FAILS the gate by name, so a row
+# cannot rot.
+#
+# expiry: the controller's date, not mine. EVERY expiry value in this file is a PLACEHOLDER
+# (revision 5b lists all seven in the revision 5b report for the controller to fill at the push). The
+# column must hold a bare YYYY-MM-DD — content-gate.mjs compares it as a date, so a date with a
+# word beside it would not parse. Mark a change of mind in the note column, never here.
+# expiry, continued: It is the date after which "still awaiting" stops
+# being acceptable and the one required check goes red. `-` is not allowed on an awaiting row.
+# min_bytes: a floor that distinguishes a real file from a placeholder, not a measurement.
+#
+# ACTION FOR THE CONTROLLER, ON THE PUSH THAT LANDS THE TESTER'S CONTENT. `compat-fixtures`
+# and `journeys` are already satisfied by the staged tree (measured here: `content-gate.mjs
+# scan` against the tester's staged tree answers true for both). They are still `awaiting` below
+# because the workflows land in commit 2 and the suites in commit 4, so on the workflow commit
+# they are genuinely not in the tree. The commit that lands runtime/compat/fixtures/** and
+# runtime/journeys/** must flip those two rows to `landed` in the SAME commit — otherwise the
+# gate fails by design with "update expected-content.tsv", which is rule (d) working, not a bug.
+#
+# MEASURED SOURCES for these floors: the tester (the fixture root is 29 files, 424 KiB, with
+# PROVENANCE.md); the tester (the journey measure is a harness, 17 case files, cases.tsv with
+# 77 rows and run.mjs); the entry owner's tree (the re-homed entry's lib/).
+piece	marker	min_bytes	dir	min_files	jobs	state	expiry	owner	note
+compat-fixtures	runtime/compat/fixtures/PROVENANCE.md	500	runtime/compat/fixtures	20	compat	awaiting	2027-01-15	the tester	five packages hub/work/pty/ptymcp/logger; the tester A measured 29 files
+compat-nested-fixtures	runtime/compat/run.mjs	500	runtime/compat/fixtures/work/apps/server	3	compat-nested	awaiting	2027-01-31	the tester	the nested four need AIGENTRY_HTTP/SDK/STDIO roots; the nested-compat finding: work/apps/server has no main.mjs and there is no projects/p1|p2/anchor.mjs, so they CANNOT run yet
+journeys	runtime/journeys/run.mjs	500	runtime/journeys	17	journeys	awaiting	2027-01-15	the tester	77 cases; exit 0 pass, 1 fail, 2 blocked and blocked is never a pass
+entry-rehomed	lib/serve.js	200	lib	5	product-entry	awaiting	2027-01-31	the entry owner	commit group 5 of the landing map re-homes the entry onto main's layout
+engine-manifest	tools/release/assemble-engines.mjs	500	-	0	-	awaiting	2027-01-31	the workflow owner	REVISION 5b (the review of revision 5). The old marker runtime/dist/engine-manifest.json is a path nothing ever writes, and the real manifest runtime/engines/index.json is assembled at release time and never committed, so no checkout flag could ever see it and no tag could publish. The marker is now the COMMITTED source that lands with revision 6; the manifest's own four-target completeness is asserted inside release.yml's assemble job, where the manifest exists.
+v6-acceptance	modules/terminals/evidence.mjs	500	modules	10	node-v6	awaiting	2027-01-31	the entry owner and the store owner	ENVIRONMENT GAP, NAMED (revision 5c, the rehearsal of revision 5b): when this row is flipped to landed, the node-v6 job as committed here sets AIGENTRY_SAFE_SCRATCH only — AIGENTRY_RUNTIME_BIN, AIGENTRY_BASE_TREE and AIGENTRY_ADAPTER_DIR are set NOWHERE, and the tester measured 330/327/3 with RUNTIME_BIN alone against 460/460 with the whole set (the tester's measured environment recipe, the complete recipe: the engine built INSIDE the tree and 14 variables). The recipe lands with revision 7's commit; until then do NOT flip this row, because the failures would look like the tester's suites and are not. REVISION 5c (the push planner, the rehearsal of revision 5b, the review of revision 5b). The 5b marker was apps/server/sessions.mjs, which commit A ALREADY LANDED (18002 bytes) while this row's dir modules/ holds nothing: that reads PARTIAL, and a partial piece fails the gate whatever the row says, so the workflow commit failed its own required check on arrival. The marker is now INSIDE the dir, so neither can arrive without the other. REVISION 5b (the review of revision 5). node-v6 had no flag, so on the workflow commit it goes red for content that has not landed: bound-session.test.mjs statically imports ../../apps/server/sessions.mjs and ../../modules/terminals/evidence.mjs, context.test.mjs imports ../../modules/knowledge/context.mjs, and journal-absent-pin1.test.mjs cpSyncs ROOT/modules and ROOT/shared. Lands with commits A and M; shared/** lands with modules/**.
+workbench-suites	tests/archived-cli.test.mjs	500	tests	100	workbench	awaiting	2027-01-31	the tester	REVISION 5b (the review of revision 5). workbench had no flag either: `all=(tests/*.test.mjs)` under nullglob is empty on the branch, the job prints "no files selected" and exits 1, and it is REQUIRED. Lands with commit T (162 suites in the tester's staged tree). The marker is one named suite; if commit T renames it, this row changes in the SAME commit.

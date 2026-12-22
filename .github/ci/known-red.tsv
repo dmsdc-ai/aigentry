@@ -1,0 +1,14 @@
+# .github/ci/known-red.tsv — legs that are RED, with an owner and a date. Not an exemption.
+#
+# WHAT AN ENTRY DOES AND DOES NOT DO. It adds words to a red run: the gate names the job, the
+# leg, the owner and the expiry, so a reader of a red badge knows which red this is and who has
+# it. It does NOT turn the run green, it is NOT `continue-on-error`, and the leg is NOT dropped
+# from the matrix — .github/ci/expected-legs.tsv pins it, so removing it is a failure too.
+#
+# The register cannot rot in either direction: an entry whose job has gone green is itself a
+# failure ("remove the entry in the commit that fixed it"), and an entry past its expiry is
+# reported as OVERDUE rather than as accepted.
+#
+# content-gate.test.mjs holds all four of those behaviours.
+job	leg	owner	expiry	reason
+rust	windows-latest	the engine owner	2027-01-31	the engine does not compile for win32 yet (assigned to the engine owner); the leg stays in the matrix and stays red

@@ -1,0 +1,20 @@
+# .github/ci/expected-legs.tsv — the matrix legs ci.yml must still DECLARE (the review of revision 5).
+#
+# WHY. `needs.<job>.result` is the job aggregate. Delete `windows-latest` from
+# `strategy.matrix.os` and the job still concludes `success`, so the required `gate` goes green
+# with an image untested; no leg set was pinned anywhere. The `gate` job reads the leg sets out
+# of .github/workflows/ci.yml and compares them with this file, in both directions: a leg that
+# is gone fails, and a leg that was added without being committed here fails too.
+#
+# WHAT IT PROVES, exactly: that the legs are still DECLARED. That every declared leg PASSED is
+# what the aggregate already says, because a failed leg fails its job. The two together are
+# what the review of revision 5 asked for.
+#
+# `test` is main's own job and must stay byte-identical to main's file, so no receipt step may
+# be added to it — reading its declared matrix is the only way to pin its six legs from here.
+job	dimension	values
+rust	os	ubuntu-latest,macos-latest,windows-latest
+test	os	ubuntu-latest,macos-latest,windows-latest
+test	node	20.11.0,22
+node-v6	node	20.11.0,22
+compat	os	ubuntu-latest,macos-latest,windows-latest

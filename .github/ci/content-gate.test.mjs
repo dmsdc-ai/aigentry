@@ -1,0 +1,625 @@
+// Cases for content-gate.mjs — the revised detect design (the revised detect design, as the
+// controller revised it). Pure functions over a committed TSV, a synthetic filesystem view
+// and a job-results object: no checkout, no workflow, no network.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import fsmod from 'node:fs';
+import nodeOs from 'node:os';
+import nodePath from 'node:path';
+import { readExpectations, scan, gate, checkLegs, requiredJobs, cli } from './content-gate.mjs';
+
+// The file this repository actually commits, read from beside this one. Revision 5c's
+// first item is a claim about THAT file on a real branch, so a hand-written copy here
+// would be the one thing the case must not trust.
+const COMMITTED = readFileSync(new URL('./expected-content.tsv', import.meta.url), 'utf8');
+
+const TSV = [
+  '# comment',
+  'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
+  'journeys\truntime/journeys/run.mjs\t200\truntime/journeys\t17\tjourneys\tawaiting\t2027-01-15\ttester\tthe 77-case measure',
+  'compat-fixtures\truntime/compat/fixtures/PROVENANCE.md\t200\truntime/compat/fixtures\t20\tcompat\tlanded\t-\ttester\tfive packages',
+  'entry-rehomed\tlib/serve.js\t100\tlib\t5\tproduct-entry\tawaiting\t2027-01-31\tentry owner\tmain layout',
+].join('\n');
+
+// A synthetic tree: path -> bytes for a file, or a number of files for a directory.
+const tree = (over) =>
+  Object.assign(
+    {
+      'runtime/compat/fixtures/PROVENANCE.md': { bytes: 4200 },
+      'runtime/compat/fixtures': { files: 29 },
+    },
+    over
+  );
+const look = (t) => ({
+  statFile: (p) => (t[p] && t[p].bytes !== undefined ? { bytes: t[p].bytes } : null),
+  countFiles: (p) => (t[p] && t[p].files !== undefined ? t[p].files : null),
+});
+
+describe('content-gate: a flag is a real marker with content', () => {
+  it('reads the committed expectations, skipping comments and the header', () => {
+    const rows = readExpectations(TSV);
+    assert.deepEqual(rows.map((r) => r.piece), ['journeys', 'compat-fixtures', 'entry-rehomed']);
+    assert.equal(rows[0].state, 'awaiting');
+    assert.equal(rows[0].expiry, '2027-01-15');
+    assert.equal(rows[1].expiry, null);
+  });
+
+  it('is true only when the marker is present AND non-empty AND the directory has enough files', () => {
+    assert.equal(scan({ expected: TSV, fs: look(tree()) }).flags['compat-fixtures'], true);
+  });
+
+  it('is FALSE on a bare directory with no marker — the reviewer objection, by name', () => {
+    const t = tree();
+    delete t['runtime/compat/fixtures/PROVENANCE.md'];
+    const s = scan({ expected: TSV, fs: look(t) });
+    assert.equal(s.flags['compat-fixtures'], false);
+    assert.match(s.reasons['compat-fixtures'], /marker is absent/);
+  });
+
+  it('is FALSE on an EMPTY marker file', () => {
+    const s = scan({ expected: TSV, fs: look(tree({ 'runtime/compat/fixtures/PROVENANCE.md': { bytes: 0 } })) });
+    assert.equal(s.flags['compat-fixtures'], false);
+    assert.match(s.reasons['compat-fixtures'], /0 bytes/);
+  });
+
+  it('is FALSE when the directory holds fewer files than the committed minimum', () => {
+    const s = scan({ expected: TSV, fs: look(tree({ 'runtime/compat/fixtures': { files: 3 } })) });
+    assert.equal(s.flags['compat-fixtures'], false);
+    assert.match(s.reasons['compat-fixtures'], /3 files, fewer than the 20/);
+  });
+});
+
+describe('content-gate: the gate job', () => {
+  const flags = { journeys: false, 'compat-fixtures': true, 'entry-rehomed': false };
+  const reasons = { journeys: 'marker is absent', 'entry-rehomed': 'marker is absent' };
+  const run = (jobs, over = {}) =>
+    gate({ expected: TSV, flags, reasons, jobs, today: '2026-12-21', ...over });
+
+  it('passes when detect succeeded, the landed job succeeded and no expiry has passed', () => {
+    const v = run({ detect: 'success', compat: 'success', journeys: 'skipped', 'product-entry': 'skipped' });
+    assert.deepEqual(v.problems, []);
+    assert.equal(v.ok, true);
+  });
+
+  it('FAILS when detect itself failed — otherwise its dependants skip and the run is green', () => {
+    const v = run({ detect: 'failure', compat: 'success', journeys: 'skipped', 'product-entry': 'skipped' });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /detect concluded failure/);
+  });
+
+  it('FAILS when detect was skipped or cancelled, which is not a success', () => {
+    for (const state of ['skipped', 'cancelled', '']) {
+      assert.equal(run({ detect: state, compat: 'success' }).ok, false);
+    }
+  });
+
+  it('FAILS when a LANDED piece\'s job was skipped — a skipped required check counts as success', () => {
+    // the revised detect design, first way a failure hides: a compat regressing to "awaiting content"
+    // would merge silently. Here it is a named failure of the one required check.
+    const v = run({ detect: 'success', compat: 'skipped', journeys: 'skipped', 'product-entry': 'skipped' });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /compat-fixtures is landed but job compat concluded skipped/);
+  });
+
+  it('FAILS when a landed piece\'s job failed', () => {
+    const v = run({ detect: 'success', compat: 'failure' });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /job compat concluded failure/);
+  });
+
+  it('FAILS when an awaiting row is past its expiry', () => {
+    const v = run({ detect: 'success', compat: 'success' }, { today: '2027-01-16' });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /journeys has been awaiting since.*expiry 2027-01-15/);
+  });
+
+  it('passes on the expiry date itself and fails the day after', () => {
+    const jobs = { detect: 'success', compat: 'success' };
+    assert.equal(run(jobs, { today: '2027-01-15' }).ok, true);
+    assert.equal(run(jobs, { today: '2027-01-16' }).ok, false);
+  });
+
+  it('FAILS when a piece is present while its row still says awaiting (the row cannot rot)', () => {
+    const v = run({ detect: 'success', compat: 'success' }, { flags: { ...flags, journeys: true } });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /update expected-content\.tsv/);
+  });
+
+  it('refuses an awaiting row with no expiry rather than letting it sit forever', () => {
+    const noExpiry = TSV.replace('awaiting\t2027-01-15', 'awaiting\t-');
+    const v = gate({ expected: noExpiry, flags, reasons, jobs: { detect: 'success', compat: 'success' }, today: '2026-12-21' });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /awaiting with no expiry/);
+  });
+
+  it('writes a table naming every piece, its state and the job that answered for it', () => {
+    const v = run({ detect: 'success', compat: 'success', journeys: 'skipped', 'product-entry': 'skipped' });
+    assert.match(v.table, /\| piece \| expected \| present \| job \|/);
+    assert.match(v.table, /compat-fixtures \| landed \| yes \| compat=success/);
+    assert.match(v.table, /journeys \| awaiting until 2027-01-15 \| no \| journeys=skipped/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Revision 5b — the review of revision 5, on the pinned matrix legs and the known-red register.
+// ---------------------------------------------------------------------------
+
+describe('content-gate: a marker present with its thresholds unmet is a FAILURE', () => {
+  // The hole: land run.mjs plus 10 of 17 nested cases and `minFiles` is unmet, so the flag is
+  // false, the job skips, the row stays `awaiting` and the gate passes. Half-landed content
+  // then looks exactly like content that never landed.
+  const partial = tree({
+    'runtime/journeys/run.mjs': { bytes: 900 },
+    'runtime/journeys': { files: 10 },
+  });
+
+  it('reports a third state, `partial`, rather than a false flag', () => {
+    const s = scan({ expected: TSV, fs: look(partial) });
+    assert.equal(s.flags.journeys, false);
+    assert.equal(s.states.journeys, 'partial');
+    assert.equal(s.states['entry-rehomed'], 'absent');
+    assert.equal(s.states['compat-fixtures'], 'present');
+  });
+
+  it('a marker below min_bytes is partial too, not absent', () => {
+    const thin = tree({ 'runtime/journeys/run.mjs': { bytes: 12 }, 'runtime/journeys': { files: 17 } });
+    assert.equal(scan({ expected: TSV, fs: look(thin) }).states.journeys, 'partial');
+  });
+
+  it('the gate FAILS on a partial piece, awaiting or not, and names what is short', () => {
+    const s = scan({ expected: TSV, fs: look(partial) });
+    const v = gate({
+      expected: TSV,
+      flags: s.flags,
+      reasons: s.reasons,
+      states: s.states,
+      jobs: { detect: { result: 'success' }, journeys: { result: 'skipped' }, compat: { result: 'success' }, 'product-entry': { result: 'skipped' } },
+      today: '2026-12-22',
+    });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /journeys/);
+    assert.match(v.problems.join('\n'), /partial|fewer than/);
+  });
+
+  it('still passes when every awaiting piece is wholly absent', () => {
+    const s = scan({ expected: TSV, fs: look(tree()) });
+    const v = gate({
+      expected: TSV,
+      flags: s.flags,
+      reasons: s.reasons,
+      states: s.states,
+      jobs: { detect: { result: 'success' }, journeys: { result: 'skipped' }, compat: { result: 'success' }, 'product-entry': { result: 'skipped' } },
+      today: '2026-12-22',
+    });
+    assert.deepEqual(v.problems, []);
+  });
+});
+
+describe('content-gate: the declared matrix legs are pinned by name', () => {
+  // `needs.rust.result` is the JOB aggregate: delete windows-latest from strategy.matrix.os and
+  // `rust` still concludes success, so the gate is green with an image untested. The leg SET is
+  // read from the workflow file itself and compared with a committed list. What this proves is
+  // that the legs are still DECLARED; that each declared leg passed is what the aggregate
+  // already says, since a failed leg fails the job.
+  const WORKFLOW = [
+    'jobs:',
+    '  rust:',
+    '    strategy:',
+    '      matrix:',
+    '        os: [ubuntu-latest, macos-latest, windows-latest]',
+    '    runs-on: ${{ matrix.os }}',
+    '  test:',
+    '    strategy:',
+    '      matrix:',
+    "        os: [ubuntu-latest, macos-latest, windows-latest]",
+    "        node: ['20.11.0', '22']",
+    '',
+  ].join('\n');
+  const EXPECTED_LEGS = [
+    'job\tdimension\tvalues',
+    'rust\tos\tubuntu-latest,macos-latest,windows-latest',
+    'test\tos\tubuntu-latest,macos-latest,windows-latest',
+    "test\tnode\t20.11.0,22",
+  ].join('\n');
+
+  it('reads a dimension that sits below a COMMENT inside matrix:', () => {
+    // ci.yml's node-v6 matrix carries three comment lines before `node:`; a parser that lets a
+    // comment end the matrix block reports the dimension as "not declared at all" and the gate
+    // refuses a healthy workflow. Measured against the real file, not imagined.
+    const commented = WORKFLOW.replace('      matrix:\n        os:', '      matrix:\n        # why these three\n\n        os:');
+    assert.deepEqual(checkLegs({ workflow: commented, expected: EXPECTED_LEGS }), []);
+  });
+
+  it('accepts the workflow as it stands', () => {
+    assert.deepEqual(checkLegs({ workflow: WORKFLOW, expected: EXPECTED_LEGS }), []);
+  });
+
+  it('FAILS when a leg is deleted from a matrix, naming the job, the dimension and the leg', () => {
+    const cut = WORKFLOW.replace(
+      '        os: [ubuntu-latest, macos-latest, windows-latest]\n    runs-on',
+      '        os: [ubuntu-latest, macos-latest]\n    runs-on'
+    );
+    const problems = checkLegs({ workflow: cut, expected: EXPECTED_LEGS });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /rust/);
+    assert.match(problems[0], /os/);
+    assert.match(problems[0], /windows-latest/);
+  });
+
+  it('FAILS when a Node leg is dropped from main\'s own test job', () => {
+    const cut = WORKFLOW.replace("        node: ['20.11.0', '22']", "        node: ['22']");
+    assert.match(checkLegs({ workflow: cut, expected: EXPECTED_LEGS }).join('\n'), /test.*node.*20\.11\.0/);
+  });
+
+  it('FAILS when a job named in the list is gone from the workflow altogether', () => {
+    const gone = WORKFLOW.replace('  rust:\n', '  rusty:\n');
+    assert.match(checkLegs({ workflow: gone, expected: EXPECTED_LEGS }).join('\n'), /rust/);
+  });
+
+  it('notices a leg ADDED but not committed, so the list cannot rot either', () => {
+    const added = WORKFLOW.replace(
+      '        os: [ubuntu-latest, macos-latest, windows-latest]\n    runs-on',
+      '        os: [ubuntu-latest, macos-latest, windows-latest, windows-2022]\n    runs-on'
+    );
+    assert.match(checkLegs({ workflow: added, expected: EXPECTED_LEGS }).join('\n'), /windows-2022/);
+  });
+});
+
+describe('content-gate: a known-red leg is NAMED with an owner and an expiry, and stays red', () => {
+  // The dispatch's question. The engine does not compile for win32 today (the engine owner), so the
+  // `rust` leg on windows-latest fails at compile. It must not be masked, made
+  // continue-on-error or dropped. So: the register NAMES it — job, leg, owner, expiry, reason —
+  // and the gate still FAILS. The register changes the WORDING of a red run, never its verdict.
+  const KNOWN_RED = [
+    'job\tleg\towner\texpiry\treason',
+    'rust\twindows-latest\tthe engine owner\t2027-01-31\tthe engine does not compile for win32 yet',
+  ].join('\n');
+  const askWith = (jobs, today, knownRed = KNOWN_RED) => {
+    const s = scan({ expected: TSV, fs: look(tree()) });
+    return gate({ expected: TSV, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today, knownRed });
+  };
+  const RED = {
+    detect: { result: 'success' },
+    rust: { result: 'failure' },
+    journeys: { result: 'skipped' },
+    compat: { result: 'success' },
+    'product-entry': { result: 'skipped' },
+  };
+
+  it('does NOT turn a known-red job green', () => {
+    const v = askWith(RED, '2026-12-22');
+    assert.equal(v.ok, false);
+  });
+
+  it('names the leg, its owner and its expiry in the problem it reports', () => {
+    const text = askWith(RED, '2026-12-22').problems.join('\n');
+    assert.match(text, /rust/);
+    assert.match(text, /windows-latest/);
+    assert.match(text, /the engine owner/);
+    assert.match(text, /2027-01-31/);
+  });
+
+  // REVISION 5e. A register entry is keyed by JOB, and the only signal the gate has is the
+  // job aggregate, which says failure without saying which leg failed. So a red on ANOTHER
+  // leg of the same job prints as the known leg. The gate cannot tell them apart; the words
+  // it prints must therefore not claim it can.
+  it('says that the known leg is at least the leg that is red, not the only one', () => {
+    const text = askWith(RED, '2026-12-22').problems.join('\n');
+    assert.match(text, /at least the known leg/);
+    assert.match(text, /other legs of this job may also be red/);
+    assert.match(text, /open the job/);
+  });
+
+  it('says the same thing when the entry is past its expiry', () => {
+    const text = askWith(RED, '2027-06-01').problems.join('\n');
+    assert.match(text, /STILL RED/);
+    assert.match(text, /at least the known leg/);
+    assert.match(text, /other legs of this job may also be red/);
+  });
+
+  it('says so differently once the expiry has passed: a known red that was never fixed', () => {
+    const text = askWith(RED, '2027-02-01').problems.join('\n');
+    assert.match(text, /overdue|past its expiry/i);
+    assert.equal(askWith(RED, '2027-02-01').ok, false);
+  });
+
+  it('refuses a register entry for a job that is GREEN: the register must not rot', () => {
+    const green = Object.assign({}, RED, { rust: { result: 'success' } });
+    const v = askWith(green, '2026-12-22');
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /known-red.*rust|rust.*no longer/i);
+  });
+
+  it('with no register, this function now refuses rust ITSELF (revision 5c changed this)', () => {
+    // Revision 5b recorded the opposite here: `rust` is named by no content row, so the gate
+    // had no opinion and the run went red only through the gate JOB's required-job step.
+    // the rehearsal of revision 5b case (c) measured what that costs — the script printed "every expectation
+    // holds" over a red `rust` — and for any job not on that committed list there would have
+    // been no protection at all. The script is no longer silent: a red job no entry names is
+    // reported as UNKNOWN and the verdict is false. The workflow step still runs; the two now
+    // agree instead of one relying on the other.
+    const v = askWith(RED, '2026-12-22', '');
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /red and UNKNOWN: rust/);
+  });
+});
+
+// ---- revision 5c: the COMMITTED rows against the branch they land on -----------------
+// the push planner / the rehearsal of revision 5b / the review of revision 5b all measured the same thing: on 5c49599 the `v6-acceptance`
+// row reads `partial`, because commit A already landed apps/server/sessions.mjs while the
+// row's directory `modules/` holds nothing — and a partial piece is a failure whatever the
+// row says. So `detect` fails and `gate` with it, on the workflow commit itself.
+//
+// The rule is right; the row was wrong. This case holds EVERY row to the branch: on the
+// commit that lands these workflows, each piece must read `absent` (it has not landed) or
+// `landed` — never `partial`. The marker must be a file that arrives WITH the row's directory.
+//
+// The fixture is the branch, measured: 245 files at 5c49599 (sealed
+// 245/245 by the rehearsal of revision 5b). Only the paths these rows name are listed; everything else on the
+// branch is irrelevant to them, and a path absent from this table is absent from the branch.
+const BRANCH = {
+  'apps/server/sessions.mjs': { bytes: 18002 }, // commit A landed this one
+  lib: { files: 6 },
+};
+
+describe('every committed row is absent or landed on the branch (revision 5c)', () => {
+  it('names the real rows, so this case cannot pass by reading a stale file', () => {
+    const rows = readExpectations(COMMITTED);
+    assert.equal(rows.length, 7);
+    assert.ok(rows.some((r) => r.piece === 'v6-acceptance'));
+  });
+
+  it('computes absent or landed for every row — never partial', () => {
+    const s = scan({ expected: COMMITTED, fs: look(BRANCH) });
+    const bad = Object.entries(s.states).filter(([, v]) => v === 'partial');
+    assert.deepEqual(bad, [], `partial on arrival: ${bad.map(([p]) => p).join(', ')}`);
+  });
+
+  it('and the gate therefore passes on the workflow commit, with every job skipped', () => {
+    const jobs = { detect: { result: 'success' } };
+    for (const r of readExpectations(COMMITTED)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
+    const s = scan({ expected: COMMITTED, fs: look(BRANCH) });
+    const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
+    assert.equal(v.ok, true, v.problems.join('\n'));
+  });
+
+  it('v6-acceptance in particular: its marker arrives WITH modules/, not before it', () => {
+    const row = readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
+    assert.ok(row.marker.startsWith(`${row.dir}/`),
+      `the marker ${row.marker} is outside ${row.dir}/, so one can land without the other`);
+  });
+
+  it('still refuses the 5b row: this is a Red that was real, kept as a case', () => {
+    const fiveB = COMMITTED.replace(/^v6-acceptance\t[^\t]*/m, 'v6-acceptance\tapps/server/sessions.mjs');
+    assert.equal(scan({ expected: fiveB, fs: look(BRANCH) }).states['v6-acceptance'], 'partial');
+  });
+});
+
+// ---- revision 5c: a leg GitHub never started ----------------------------------------
+// On the run for the apps commit both macOS legs of main's `test` job were CANCELLED with
+// zero steps run: "The job was not acquired by Runner of type hosted" — hosted capacity, not
+// a defect in the tree. Revision 5b printed `required job test concluded cancelled`, a line a
+// reader cannot tell from a failing test, and nothing told them what to do about it.
+//
+// It must still FAIL — a job that never ran proves nothing, and GitHub counts a skipped
+// required check as successful — but it must say what happened, and how to clear it.
+describe('a required job that never ran (revision 5c)', () => {
+  const UNCONDITIONAL = ['detect', 'test', 'readme', 'rust'];
+  const all = (result) => Object.fromEntries(UNCONDITIONAL.map((j) => [j, { result }]));
+
+  it('passes when all four succeeded', () => {
+    const v = requiredJobs({ jobs: all('success'), unconditional: UNCONDITIONAL });
+    assert.equal(v.ok, true);
+    assert.deepEqual(v.notRun, []);
+  });
+
+  it('fails a FAILURE as a failure, in the words of a red test', () => {
+    const jobs = Object.assign(all('success'), { rust: { result: 'failure' } });
+    const v = requiredJobs({ jobs, unconditional: UNCONDITIONAL });
+    assert.equal(v.ok, false);
+    assert.deepEqual(v.notRun, []);
+    assert.match(v.problems.join('\n'), /rust concluded failure/);
+    assert.equal(v.problems.join('\n').includes('not run'), false);
+  });
+
+  it('fails a CANCELLED job as NOT RUN, named, with the result', () => {
+    const jobs = Object.assign(all('success'), { test: { result: 'cancelled' } });
+    const v = requiredJobs({ jobs, unconditional: UNCONDITIONAL });
+    assert.equal(v.ok, false);
+    assert.deepEqual(v.notRun, ['test']);
+    assert.match(v.problems.join('\n'), /not run: test \(cancelled\)/);
+  });
+
+  it('says the same of a SKIPPED required job and of one that is absent entirely', () => {
+    const skipped = requiredJobs({ jobs: Object.assign(all('success'), { readme: { result: 'skipped' } }), unconditional: UNCONDITIONAL });
+    assert.deepEqual(skipped.notRun, ['readme']);
+    assert.match(skipped.problems.join('\n'), /not run: readme \(skipped\)/);
+    const absent = requiredJobs({ jobs: { detect: { result: 'success' } }, unconditional: UNCONDITIONAL });
+    assert.deepEqual(absent.notRun, ['test', 'readme', 'rust']);
+    assert.match(absent.problems.join('\n'), /not run: test \(no result at all\)/);
+  });
+
+  it('gives the one-line instruction, once, not once per job', () => {
+    const jobs = Object.assign(all('success'), { test: { result: 'cancelled' }, readme: { result: 'cancelled' } });
+    const v = requiredJobs({ jobs, unconditional: UNCONDITIONAL });
+    const text = v.problems.join('\n');
+    assert.equal(text.match(/Re-run/g).length, 1);
+    assert.match(text, /Re-run jobs/i);
+  });
+
+  it('never calls a not-run job a pass, however many there are', () => {
+    const v = requiredJobs({ jobs: all('cancelled'), unconditional: UNCONDITIONAL });
+    assert.equal(v.ok, false);
+    assert.equal(v.notRun.length, 4);
+  });
+
+  it('accepts the raw toJSON(needs) shape and a flattened string alike', () => {
+    const v = requiredJobs({ jobs: { detect: 'success', test: 'success', readme: 'success', rust: 'cancelled' }, unconditional: UNCONDITIONAL });
+    assert.deepEqual(v.notRun, ['rust']);
+  });
+});
+
+// ---- revision 5c, item 3c: the register's two holes ---------------------------------
+// the rehearsal of revision 5b measured both. (c) a red leg with NO entry: the script printed "every expectation
+// holds" and exited 0 — the run only went red because the workflow's own last step happens to
+// list `rust`. The protection was real but came from somewhere else, and for any job not on
+// that list there is none. And the `leg` column was never checked against the declared leg
+// set, so an entry could name a leg that does not exist and look like cover.
+describe('a red job with no register entry is red and UNKNOWN (revision 5c)', () => {
+  const LEGS = [
+    'job\tdimension\tvalues',
+    'rust\tos\tubuntu-latest,macos-latest,windows-latest',
+    'test\tos\tubuntu-latest,macos-latest,windows-latest',
+  ].join('\n');
+  const ENTRY = [
+    'job\tleg\towner\texpiry\treason',
+    'rust\twindows-latest\tthe engine owner\t2027-01-31\tthe engine does not compile for win32 yet',
+  ].join('\n');
+  const ask = (jobs, knownRed, legs = LEGS) => {
+    const s = scan({ expected: TSV, fs: look(tree()) });
+    return gate({ expected: TSV, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22', knownRed, legs });
+  };
+  const GREEN = { detect: { result: 'success' }, compat: { result: 'success' }, journeys: { result: 'skipped' }, 'product-entry': { result: 'skipped' } };
+
+  it('says nothing when nothing is red', () => {
+    assert.equal(ask(GREEN, '').ok, true);
+  });
+
+  it('refuses a red job that no entry names, and calls it UNKNOWN', () => {
+    const v = ask(Object.assign({}, GREEN, { rust: { result: 'failure' } }), '');
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /red and UNKNOWN: rust/);
+  });
+
+  it('names the declared legs, since a job aggregate cannot say which leg it was', () => {
+    const v = ask(Object.assign({}, GREEN, { rust: { result: 'failure' } }), '');
+    assert.match(v.problems.join('\n'), /ubuntu-latest, macos-latest, windows-latest/);
+  });
+
+  it('does not call it unknown once an entry names it', () => {
+    const v = ask(Object.assign({}, GREEN, { rust: { result: 'failure' } }), ENTRY);
+    assert.equal(v.ok, false);
+    assert.equal(v.problems.join('\n').includes('UNKNOWN'), false);
+    assert.match(v.problems.join('\n'), /Named, not excused/);
+  });
+
+  it('refuses an entry whose leg is not in the declared leg set', () => {
+    const wrong = ENTRY.replace('windows-latest', 'windows-2019');
+    const v = ask(Object.assign({}, GREEN, { rust: { result: 'failure' } }), wrong);
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /windows-2019 is not a declared leg of rust/);
+  });
+
+  it('refuses an entry for a job with no declared legs at all', () => {
+    const v = ask(Object.assign({}, GREEN, { rust: { result: 'failure' } }), ENTRY, 'job\tdimension\tvalues\ntest\tos\tubuntu-latest');
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /rust declares no legs/);
+  });
+
+  it('checks the leg only when a leg set was given: no file, no false accusation', () => {
+    const v = gate({ expected: TSV, flags: {}, states: {}, jobs: Object.assign({}, GREEN, { rust: { result: 'failure' } }), today: '2026-12-22', knownRed: ENTRY });
+    assert.equal(v.problems.join('\n').includes('not a declared leg'), false);
+  });
+});
+
+// ---- revision 5c, item 3d: the node-v6 environment gap, named ------------------------
+// the rehearsal of revision 5b: ci.yml sets AIGENTRY_RUNTIME_BIN, AIGENTRY_BASE_TREE and AIGENTRY_ADAPTER_DIR
+// NOWHERE. It is silent today only because the row is awaiting and the job skips, and no row
+// or register entry says so — a gap that is invisible until the day the row is flipped, when
+// it would look like a defect in the tester's suites.
+//
+// The DECISION for this commit (see this revision's report): the complete recipe is revision 7's, which lands
+// with its own commit; in THIS commit the row carries the gap as its reason, so the controller
+// flipping the row reads it first. Silence is what was not allowed; the recipe or the reason
+// were both offered, and a half-set recipe would be worse than either.
+describe('the node-v6 env gap is named by the row, not silent (revision 5c)', () => {
+  const WORKFLOW_ENV = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
+  const NEEDED = ['AIGENTRY_RUNTIME_BIN', 'AIGENTRY_BASE_TREE', 'AIGENTRY_ADAPTER_DIR'];
+
+  it('reads the real row, and the row is the v6-acceptance one', () => {
+    const row = readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
+    assert.ok(row, 'there is no v6-acceptance row to carry the reason');
+    assert.deepEqual(row.jobs, ['node-v6']);
+  });
+
+  it('every variable the job does not set is named in the row, by name', () => {
+    const row = readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
+    for (const name of NEEDED) {
+      const set = new RegExp(`^\\\\s+${name}:`, 'm').test(WORKFLOW_ENV);
+      if (set) continue;
+      assert.match(row.note, new RegExp(name), `${name} is set nowhere and named nowhere`);
+    }
+  });
+
+  it('and the row points at the recipe that would close it, not just at the hole', () => {
+    const row = readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
+    // The note names the recipe in plain words (a committed file carries no path
+    // outside the repository), so the case asks for the words, not the path.
+    assert.match(row.note, /measured environment recipe/);
+    assert.match(row.note, /the complete recipe/);
+  });
+});
+
+// REVISION 5g. Every path the CLI is handed — the table, the needs JSON, the checkout
+// directory, the workflow file — is resolved against the repository root and refused if it
+// lands outside it. `cli` returns its exit code, so the rule is asserted directly.
+describe('content-gate: an argument that leaves the checkout is refused', () => {
+  const root = fsmod.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'cg-root-'));
+  fsmod.mkdirSync(nodePath.join(root, '.github', 'ci'), { recursive: true });
+  fsmod.writeFileSync(nodePath.join(root, 'table.tsv'), TSV);
+  fsmod.writeFileSync(nodePath.join(root, 'needs.json'), '{"detect":{"result":"success"}}');
+  fsmod.writeFileSync(nodePath.join(nodePath.dirname(root), 'cg-outside.tsv'), TSV);
+
+  it('refuses a table at ../outside and reads nothing', () => {
+    assert.equal(cli(['awaiting', '../cg-outside.tsv'], root), 3);
+  });
+
+  it('refuses an absolute table outside the root', () => {
+    assert.equal(cli(['awaiting', nodePath.join(nodePath.dirname(root), 'cg-outside.tsv')], root), 3);
+  });
+
+  it('refuses a checkout directory outside the root', () => {
+    assert.equal(cli(['scan', 'table.tsv', nodePath.dirname(root)], root), 3);
+  });
+
+  it('refuses a needs file outside the root', () => {
+    assert.equal(cli(['gate', 'table.tsv', '../cg-outside.tsv', '.'], root), 3);
+  });
+
+  it('reads a table inside the root', () => {
+    assert.notEqual(cli(['awaiting', 'table.tsv'], root), 3);
+  });
+});
+
+// REVISION 5g, measured. ci.yml and ct.yml hand the gate the job conclusions as a file the
+// WORKFLOW wrote into RUNNER_TEMP — runner data, not repository content, and not under the
+// checkout. The gate names that one directory explicitly for that one argument; a path in
+// neither place is still refused, so no workflow line changes.
+describe('content-gate: the job conclusions come from the runner temp directory', () => {
+  const root = fsmod.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'cg-ws-'));
+  const tmp = fsmod.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'cg-tmp-'));
+  fsmod.writeFileSync(nodePath.join(root, 'table.tsv'), TSV);
+  fsmod.writeFileSync(nodePath.join(tmp, 'jobs.json'), '{"detect":{"result":"success"}}');
+  fsmod.writeFileSync(nodePath.join(nodePath.dirname(root), 'cg-elsewhere.json'), '{}');
+
+  const withTemp = (fn) => {
+    const before = process.env.RUNNER_TEMP;
+    process.env.RUNNER_TEMP = tmp;
+    try { return fn(); } finally {
+      if (before === undefined) delete process.env.RUNNER_TEMP; else process.env.RUNNER_TEMP = before;
+    }
+  };
+
+  it('accepts the needs file the workflow wrote there', () => {
+    assert.notEqual(withTemp(() => cli(['required', nodePath.join(tmp, 'jobs.json'), 'detect'], root)), 3);
+  });
+
+  it('accepts it for the gate as well', () => {
+    assert.notEqual(withTemp(() => cli(['gate', 'table.tsv', nodePath.join(tmp, 'jobs.json'), '.'], root)), 3);
+  });
+
+  it('still refuses a conclusions file somewhere else entirely', () => {
+    assert.equal(withTemp(() => cli(['required', nodePath.join(nodePath.dirname(root), 'cg-elsewhere.json'), 'detect'], root)), 3);
+  });
+});

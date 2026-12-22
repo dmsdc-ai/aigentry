@@ -1,0 +1,7 @@
+# Fixture list for rust-report.test.mjs ONLY. The real one is ../rust-binaries.tsv.
+# Same five columns, same meaning; five rows so a case can drop, add or break exactly one.
+target	kind	unix_only	min_passed	note
+unittests src/lib.rs	lib	no	1	the library's own #[cfg(test)] modules
+unittests src/main.rs	bin	no	0	a binary entry with no #[test] of its own
+tests/routes.rs	test	no	1	a portable integration crate
+tests/host_attempt.rs	test	yes	1	stands for a #![cfg(unix)] crate

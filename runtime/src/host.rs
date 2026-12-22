@@ -1115,6 +1115,11 @@ fn denial_code(denial: crate::policy::Denial) -> &'static str {
         D::WindDownUnwitnessed => "wind_down_unwitnessed",
         D::WindDownNotTheSameSession => "wind_down_not_the_same_session",
         D::PlatformUnsupported => "platform_unsupported",
+        // A platform nobody has decided about and a platform decided
+        // against are different facts, and a log that folds them says the
+        // wrong one: this token means "this OS is supported and nothing can
+        // be enforced on it", never "nobody has looked".
+        D::EnforcementNotModelledOnPlatform => "enforcement_not_modelled_on_platform",
         D::UnknownScope => "unknown_scope",
         D::EnforcementScopeMismatch => "enforcement_scope_mismatch",
         D::EnforcementUnverified => "enforcement_unverified",

@@ -8,14 +8,14 @@
 pub mod backup;
 pub mod candidate_verdict;
 pub mod candidate_verdict_op;
-// JoinLib21 — U1 (`u1cap2`), two new modules in alphabetical position.
+// Capture inventory, in alphabetical position.
 pub mod capture_store;
 pub mod capture_store_op;
 pub mod cli_route;
 pub mod consent_plan;
 pub mod consent_plan_op;
 pub mod context;
-// JoinLib21 — U9 (`u9u10b`), between `context` and `diagnostics` as asked.
+// Credential gating, between `context` and `diagnostics`.
 // Unix-only, and gated here rather than at its call sites: it rests on the
 // journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
 // ungated declaration does not fail on Windows where it is used — it fails
@@ -41,19 +41,19 @@ pub mod init_diagnosis_op;
 pub mod install_steps;
 pub mod install_steps_op;
 pub mod isolation;
-// **JoinLib20: `isolation_admit_op` is held, not refused.** led2's module is
-// written against led1's `isolation::{ClaimTable, admit_in}`, and **led1 is
-// not staged**: this tree's `isolation.rs` is h7f's, which has `Holding` and
-// `admit(…, &mut Ledger)` but neither of those two names. Placing the module
-// is one line — this one — once led1's `isolation.rs` is in the tree.
+// The isolation admission op is held, not refused. Its module is written
+// against `isolation::{ClaimTable, admit_in}`, and the `isolation.rs` in this
+// tree offers `Holding` and `admit(…, &mut Ledger)` instead, so the module
+// would not compile. Placing it is one line — this one — once a matching
+// `isolation.rs` is in the tree.
 // pub mod isolation_admit_op;
-// JoinLib22 — U14's integrity slice. `integrity_scope` is the per-target-kind
+// The integrity slice. `integrity_scope` is the per-target-kind
 // table the op reads: an unread kind permits nothing, which is the condition
 // on this name being reachable at all.
 pub mod integrity;
 pub mod integrity_op;
 pub mod integrity_scope;
-// JoinLib22 — U24's departure record. It writes a durable journal row, so it
+// The departure record. It writes a durable journal row, so it
 // keeps an engine arm and never joins the generic route.
 // Unix-only, and gated here rather than at its call sites: it rests on the
 // journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
@@ -62,12 +62,12 @@ pub mod integrity_scope;
 // of `unknown_op` for the few names that need a journal.
 #[cfg(unix)]
 pub mod departure_op;
-// JoinLib22 — U29's usage fold.
+// The usage fold.
 pub mod usage_aggregate;
 pub mod usage_aggregate_op;
-// JoinLib22 — U25's observation record, **kernel only**: the Rust op is
-// withdrawn by its own unit, a Node adapter writes the record and the engine
-// only reads it, so there is no arm to add.
+// The observation record, kernel only: the Rust op is withdrawn, a Node
+// adapter writes the record and the engine only reads it, so there is no arm
+// to add.
 // Unix-only, and gated here rather than at its call sites: it rests on the
 // journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
 // ungated declaration does not fail on Windows where it is used — it fails
@@ -75,21 +75,36 @@ pub mod usage_aggregate_op;
 // of `unknown_op` for the few names that need a journal.
 #[cfg(unix)]
 pub mod observation_record;
-// JoinLib22 — U19's storage protection, **kernel only**: its op module is in
-// the unstaged `out/u19stor2/`, and a name with no module to route to is
-// worse than its absence.
+// Storage protection, kernel only: its op module is not staged, and a name
+// with no module to route to is worse than its absence.
 pub mod isolation_op;
 pub mod ownership;
 pub mod ownership_op;
 pub mod storage_protection;
-// JoinLib21 — U18 (`u18ctx`), immediately before `precheck`, as asked.
+// Project context, immediately before `precheck`.
 pub mod project_context;
 pub mod project_context_op;
-// JoinLib21 — U17 (`u17mem2`), the **kernel only**: the unit is a three-file
-// delta and `memory_query_op.rs` lives in `out/u17mem/`, which is not staged.
+// Memory query, kernel only: its `memory_query_op.rs` is not staged.
 // Declared so the kernel is compiled and its invariants are checked; it has no
 // arm and no pin, because without the op there is nothing to route to.
 pub mod memory_query;
+// Who a deliberation's participants are, and what a confirmation of one
+// amounts to. Decisions over facts the caller states; nothing is contacted.
+// Unix-only for the same reason as the journal it rests on: without the gate
+// here a Windows build fails for the whole crate rather than for this module.
+#[cfg(unix)]
+pub mod participant_confirmation;
+// Unix-only by what it rests on, like the module above it.
+#[cfg(unix)]
+pub mod participant_selection;
+// Unix-only for the same reason as the journal it rests on: without the gate
+// here a Windows build fails for the whole crate rather than for this module.
+#[cfg(unix)]
+pub mod participant_selection_op;
+// Whether an HTTP request is admissible against what the caller declared.
+// The op decides; it sends nothing and opens no socket.
+pub mod http_request;
+pub mod http_request_op;
 pub mod precheck;
 pub mod project_plan;
 pub mod project_plan_op;
@@ -101,11 +116,11 @@ pub mod records;
 pub mod resume_plan;
 pub mod roots;
 pub mod roots_op;
-// **JoinLib20: `session_deliver_op` is not declared, so it is not compiled.**
-// The file stays in the tree as the source the re-cut starts from; it has no
-// tests of its own, so `pub(crate)` would only trade reachability for dead
-// code, and `pub` would leave Wave29b's F8/F9/F10 reachable by any caller of
-// this crate. Restoring this line is the first line of the re-cut.
+// `session_deliver_op` is not declared, so it is not compiled. The file
+// stays in the tree as the source the re-cut starts from; it has no tests of
+// its own, so `pub(crate)` would only trade reachability for dead code, and
+// `pub` would leave its three open defects reachable by any caller of this
+// crate. Restoring this line is the first line of the re-cut.
 // pub mod session_deliver_op;
 pub mod session_link;
 // Unix-only, and gated here rather than at its call sites: it rests on the
@@ -162,7 +177,7 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "echo" => Ok(echo(payload)),
         "diagnose" => diagnostics::dispatch(op, payload),
         "context" => context::dispatch(op, payload),
-        // JoinLib21 — U18.
+        // Project context.
         "project-context" => project_context_op::dispatch(op, payload),
         "snapshot" | "receipt" => snapshot::dispatch(op, payload),
         "audit" => gates::dispatch(op, payload),
@@ -180,19 +195,19 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // answer from either never means the action it describes happened.
         "provider-result" => provider::dispatch(payload),
         "session-check" => session_check::dispatch(payload),
-        // JoinLib21 — U9.
+        // Credential gating.
         "credential-gate" => credential_gate_op::dispatch(payload),
         "downgrade-decide" => downgrade_plan::dispatch(payload),
-        // U2 — REC02 step 3's progress record. Unlike every other arm here,
+        // REC02 step 3's progress record. Unlike every other arm here,
         // this one **writes to disk**: it is deliberately absent from the
         // generic CLI route's allow-list, and the dedicated adapter is how the
         // product reaches it. It still authorizes, starts, contacts and stops
         // nothing, converts nothing and decides nothing.
         #[cfg(unix)]
         "convert-progress" => convert_progress_op::dispatch(op, payload),
-        // Wave29 boundary ops. Each names its unit's kernel and nothing else:
-        // the arm is a rendering, with no translation and no decision of its
-        // own, exactly as each `<unit>-lib.patch` writes it. Like the two
+        // Boundary ops. Each names its own kernel and nothing else: the arm
+        // is a rendering, with no translation and no decision of its own,
+        // exactly as the unit that owns it writes it. Like the two
         // above, none of these authorizes, starts, contacts or stops anything,
         // and an answer never means the action it describes happened.
         "candidate-verdict" => candidate_verdict_op::dispatch(op, payload),
@@ -201,7 +216,7 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "install-steps" => install_steps_op::dispatch(op, payload),
         "isolation" => isolation_op::dispatch(op, payload),
         "project-plan" => project_plan_op::dispatch(op, payload),
-        // U13: the first-use proof report. It reports over facts a holder
+        // The first-use proof report. It reports over facts a holder
         // states and nothing else — it issues nothing, spends nothing, stores
         // nothing and never serialises a `Permit`. Placed in the position its
         // own request names, and off the generic route: a name joins that list
@@ -209,46 +224,50 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "proof-report" => proof_report_op::dispatch(op, payload),
         "setup-flow" => setup_flow_op::dispatch(op, payload),
         "status-checks" => status_checks_op::dispatch(op, payload),
-        // JoinLib22. A classifier over the digests and sizes the caller
+        // Both decide and neither acts: one names the participants a
+        // deliberation has, the other says whether a request is admissible.
+        // Off the generic route, each by its own unit's request as well.
+        #[cfg(unix)]
+        "participant-select" => participant_selection_op::dispatch(op, payload),
+        "http-request" => http_request_op::dispatch(op, payload),
+        // A classifier over the digests and sizes the caller
         // states: it opens nothing and reads no file of its own.
         "integrity-check" => integrity_op::dispatch(op, payload),
-        // JoinLib22. The same shape over usage records.
+        // The same shape over usage records.
         "usage-aggregate" => usage_aggregate_op::handle(payload),
-        // JoinLib22. This one **writes**: the row is the point, which is why
+        // This one writes: the row is the point, which is why
         // the name is engine-only.
         #[cfg(unix)]
         "session-departure" => departure_op::dispatch(payload),
-        // JoinLib21 — U1. A rendering: it authorises, starts, contacts and
+        // A rendering: it authorises, starts, contacts and
         // stops nothing, and an answer from it never means anything happened.
         "capture-inventory" => capture_store_op::dispatch(op, payload),
-        // The three decision ops of this join, each exactly as its own
-        // `<unit>-lib.patch` writes it. **An engine arm is not a CLI verb**:
-        // `root-resolve` is on the generic route because roots_op's review is
-        // ACCEPT, while `schedule-decide` and `resume-decide` are reachable
-        // only from here and are refused by the route until their fixed
-        // versions are staged (Addendum 2 (b)). Both sets are pinned by one
-        // test in `tests/op_surface.rs`.
+        // Three decision ops, each exactly as the unit that owns it writes
+        // it. An engine arm is not a CLI verb: `root-resolve` is on the
+        // generic route because its review accepted it, while
+        // `schedule-decide` and `resume-decide` are reachable only from here
+        // and are refused by the route until their fixed versions are staged.
+        // Both sets are pinned by one test in `tests/op_surface.rs`.
         "root-resolve" => roots_op::dispatch(op, payload),
         "schedule-decide" => ownership_op::dispatch(op, payload),
         "resume-decide" => reconcile_op::dispatch(op, payload),
-        // **The first op that reaches `host`** (`out/SessionOps.md`). It
-        // starts nothing: see the module note on why its backend attempting
-        // nothing is an honest unknown rather than a simulation. Off the
-        // generic route by amendment 12 — no session op is on it.
+        // The first op that reaches `host`. It starts nothing: see the
+        // module note on why its backend attempting nothing is an honest
+        // unknown rather than a simulation. Off the generic route, because no
+        // session op is on it.
         #[cfg(unix)]
         "session-plan" => session_plan_op::dispatch(payload),
-        // The second session slice: detach, release, stop, confirm_stop
-        // (`../in/SessionOps-decision.md` addendum 2). Off the generic route
-        // by amendment 12, like every session op.
+        // The second session slice: detach, release, stop, confirm_stop.
+        // Off the generic route, like every session op.
         #[cfg(unix)]
         "session-wind-down" => session_wind_down_op::dispatch(payload),
-        // **JoinLib20: the third session slice (deliver and observe) has no
-        // arm.** Wave29b holds F8 (a delivery into a session no receipt
-        // names), F9 (a row completed from a caller-stated field) and F10 (no
-        // amendment-7 arm) against `session_deliver_op.rs`, and Wave30b
-        // records that leaving the two arms routed is what carried those
-        // findings forward unchanged. Both names answer `unknown_op` until the
-        // slice is re-cut; see `tests/op_surface.rs`.
+        // The third session slice (deliver and observe) has no arm. Three
+        // open defects stand against its module: a delivery into a session no
+        // receipt names, a row completed from a caller-stated field, and a
+        // missing arm for the ending it is meant to record. Leaving the two
+        // arms routed is what carried those defects forward unchanged, so
+        // both names answer `unknown_op` until the slice is re-cut; see
+        // `tests/op_surface.rs`.
         _ => Err("unknown_op"),
     }
 }
@@ -373,9 +392,9 @@ fn render_cli_decision(decision: &cli_route::Decision) -> Value {
         "exit": decision.exit.code(),
         "exit_decided_here": decision.exit.code().is_some(),
         "channel": channel,
-        // b2c gave these two fields real names, so the arm no longer formats
+        // These two fields have real names, so the arm no longer formats
         // `Debug` to build a wire value. The strings are the same ones, which
-        // is what the Host11 pin test proves: it is unchanged and still passes.
+        // the pin test for them proves: it is unchanged and still passes.
         "runs": decision.runs().name(),
         "usage_error": decision.is_usage_error(),
     });
@@ -630,7 +649,7 @@ fn read_link_intent(raw: &Value) -> Result<session_link::Intent, &'static str> {
         "reconnect" => Ok(Intent::Reconnect { target }),
         "cancel" => Ok(Intent::Cancel { target }),
         "close" => Ok(Intent::Close { target }),
-        // **All five kernel intents are readable here** (JoinLib17). This op
+        // All five kernel intents are readable here. This op
         // reserves nothing and performs no IO: it asks the kernel what an
         // intent *would* plan and renders the answer. Reading a plan for typing
         // is therefore safe, and withholding it only hid `send_input` — the one
@@ -638,7 +657,7 @@ fn read_link_intent(raw: &Value) -> Result<session_link::Intent, &'static str> {
         //
         // **The typing gate is not here and is not weakened by this.** It is
         // enforced where an action is *named*: `SessionHost::deliver` and
-        // `::submit` ask the kernel under their own `Typing` part (Host16 (c)),
+        // `::submit` ask the kernel under their own `Typing` part,
         // and the wind-down op gates its verbs before naming one. A plan is
         // what a caller may ask for, never a permission it can replay.
         "type" => Ok(Intent::Type {
@@ -734,7 +753,7 @@ fn render_link_plan(planned: &session_link::Planned) -> Value {
         P::SendInput { target, .. } => ("send_input", target),
         P::StopSettled { target } => ("stop_settled", target),
     };
-    // **Whether anything is coming back** (Wave24Review / JoinLib16 (a)). The
+    // Whether anything is coming back. The
     // kernel already answers this and nothing asked it: `ReleaseOwnLink` and
     // `StopSettled` are `NothingToSend`, so a caller that waits for a service
     // answer on every plan but `stop_settled` waits forever. Taken from
@@ -806,11 +825,11 @@ fn render_link_view(view: &session_link::LinkView) -> Value {
         "quarantined": quarantined,
         "next": next,
         "holds": holds,
-        // **c6g's field, rendered (Wave26b F4, second half).** The kernel's view
+        // The stop-requested field, rendered. The kernel's view
         // carries `stop_requested` (`session_link.rs:518`) and this renderer
         // dropped it, so a caller could read the whole view and still not learn
         // whether a stop was ever asked for — the one fact that tells
-        // "the service has not answered" from "nobody asked". Found by the F4
+        // "the service has not answered" from "nobody asked". Found by the
         // case below asking the link route for it and getting `null`.
         //
         // It is the kernel's own boolean, passed through: this renderer decides

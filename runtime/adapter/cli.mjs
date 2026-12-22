@@ -54,27 +54,25 @@ export const ALLOWED_OPS = Object.freeze([
   // ground 'provider-result' and 'session-check' stand on, which is why they
   // belong on this list and the session verbs — which do perform IO — do not.
   //
-  // **Being a classifier is necessary and not sufficient.** JoinLib16's rule:
-  // an op is here only if the reviewer's verdict on its module is ACCEPT, or
-  // its fixed version is placed in this join. Every other op keeps its engine
+  // Being a classifier is necessary and not sufficient. An op is here only
+  // if the reviewer's verdict on its module is ACCEPT, or its fixed version
+  // is placed in this tree. Every other op keeps its engine
   // arm and is refused by this route — a refusal, not an absence, because the
   // arm exists. Both sets are pinned by one test
   // (`tests/op_surface.rs::the_two_allowed_ops_sets_are_exactly_as_the_review_decided`).
   //
-  // **Four names come back in JoinLib18**, each on its own Wave26b verdict and
-  // no other: 'project-plan' (a5op2), 'status-checks' (a7op2), 'setup-flow'
-  // (f2op2) and 'consent-plan' (f3op3) are ACCEPT, both halves of each closed
-  // and nothing else in the boundary defaulting comfortably. They came off this
-  // list at JoinLib16 when their modules were FIX; the fixed cuts are placed
-  // and accepted, so they go back on.
+  // Four names came back, each on its own verdict and no other:
+  // 'project-plan', 'status-checks', 'setup-flow' and 'consent-plan' are
+  // ACCEPT, both halves of each closed and nothing else in the boundary
+  // defaulting comfortably. They had come off this list while their modules
+  // were FIX; the fixed cuts are placed and accepted, so they go back on.
   //
-  // **'install-steps' joins in JoinLib20, and that is the one line.** Wave29b
-  // accepts f4op3 with both halves closed — an absent *and* an empty `steps`
-  // list is an error, and a zero-step run is refused `NoStepsStated` with
-  // `local_usable: false` — and Wave30b confirms plat2 carries that same fix
-  // and is the cut that lands here. No other name moved.
+  // 'install-steps' is here on its own accepted fix, both halves closed: an
+  // absent *and* an empty `steps` list is an error, and a zero-step run is
+  // refused `NoStepsStated` with `local_usable: false`. The cut placed in
+  // this tree carries that same fix.
   //
-  // 'init-diagnosis' stays because f6d — the accepted cut — is placed here.
+  // 'init-diagnosis' stays because the accepted cut of it is placed here.
   // 'root-resolve' is roots_op, ACCEPT.
   'init-diagnosis', 'candidate-verdict', 'isolation', 'root-resolve',
   'project-plan', 'status-checks', 'setup-flow', 'consent-plan',

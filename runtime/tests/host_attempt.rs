@@ -2981,19 +2981,20 @@ fn d04_a_submission_and_a_stop_settle_on_separate_records() {
     // left to submit into — and the record separation this case exists for is
     // pinned above, while the link was still live.
     //
-    // **link1 moves the reason once more, and again not the fact.** Ownership
-    // is now evidence the kernel is given rather than something it concludes
-    // from observations, and the kernel asks it first. A stop this entry
-    // completed clears its own creation receipt for the target
-    // (`session_client.rs:2010`), so the entry can no longer *show* ownership
-    // of a session it ended — `session_not_owned`, where it used to be
-    // `already_ended`. Nothing is typed either way, and no verb that was
-    // refused became allowed; the user-visible change is the name, recorded
-    // here rather than discovered later.
+    // **The reason is the most specific one the caller's own observations
+    // entail.** A completed stop clears this entry's creation receipt for the
+    // target (`session_client.rs:2010`), so the store can no longer *show*
+    // ownership of a session the entry ended — true of the store, and a false
+    // explanation of this refusal, because the caller is the one who stopped
+    // it. What the caller observed is a stop requested and confirmed, so the
+    // answer is that the session has ended, which is what this case's own
+    // message says. Nothing is typed either way and no verb that was refused
+    // became allowed; a caller claiming a live link it does not own is still
+    // told the session is not its own.
     assert_eq!(
         f.host.submit(),
         IoReport::Refused {
-            reason: "session_not_owned"
+            reason: "already_ended"
         },
         "and nothing may be typed into a session this entry saw end"
     );

@@ -162,24 +162,42 @@ fn select_context(payload: &Value) -> Result<Value, &'static str> {
         }
         let id = id.to_string();
         let item_project = str_field(raw, "project");
+        // Wave33bReview, `context` ACCEPT_WITH_FIXES — **an absent fact is
+        // never the permissive answer.** Each of these three used to read an
+        // unstated field as the permissive one: no `visibility` skipped the
+        // permission check entirely, no `revoked` meant not revoked, no
+        // `generation` meant current. E06's input is the *allow-list* of
+        // permitted summaries and change history (`E.md:101` 허용한 요약·변경
+        // 이력), so a summary nobody marked permitted is simply not in it, and
+        // `E.md:110` (E06-X) requires every exclusion to carry its reason. No
+        // spec source states a default for any of these fields — `E.md`
+        // mentions none, and `02-contracts.md:18` reserves default changes to
+        // the contract owner — so none is kept here.
+        //
+        // Each absent fact therefore excludes under **its own** name, distinct
+        // from the name a *stated* refusal uses: "nobody said" is not "they
+        // said no", and a caller that cannot tell them apart cannot fix the
+        // first by stating the fact.
+        let stated = |key: &str| !matches!(it.get(key), None | Some(Value::Null));
         let reason = if item_project.is_empty() {
             Some("invalid_project_id")
         } else if item_project != project {
             Some("other_project")
+        } else if !stated("owner") {
+            Some("owner_unstated")
         } else if str_field(raw, "owner") != owner {
             Some("not_owned")
-        } else if !matches!(it.get("visibility"), None | Some(Value::Null))
-            && str_field(raw, "visibility") != "permitted"
-        {
+        } else if !stated("visibility") {
+            Some("visibility_unstated")
+        } else if str_field(raw, "visibility") != "permitted" {
             Some("not_permitted")
-        } else if raw.get("revoked").and_then(Value::as_bool).unwrap_or(false) {
+        } else if !stated("revoked") {
+            Some("revocation_unstated")
+        } else if raw.get("revoked").and_then(Value::as_bool).unwrap_or(true) {
             Some("revoked")
-        } else if raw
-            .get("generation")
-            .and_then(Value::as_i64)
-            .unwrap_or(current_generation)
-            != current_generation
-        {
+        } else if !stated("generation") {
+            Some("generation_unstated")
+        } else if raw.get("generation").and_then(Value::as_i64) != Some(current_generation) {
             Some("stale_generation")
         } else {
             None
@@ -407,6 +425,84 @@ mod tests {
         assert_eq!(reason_of(&r, "excluded", "s1"), "not_permitted");
     }
 
+    /// An item is stripped of one access fact, so the field is **absent**
+    /// rather than stated.
+    fn without(id: &str, field: &str) -> Value {
+        let mut it = item(id, "alpha", "u1", "alpha decision text", 10);
+        it.as_object_mut().expect("object").remove(field);
+        it
+    }
+
+    /// Wave33bReview, `context` ACCEPT_WITH_FIXES — **an absent fact is never
+    /// the permissive answer.** The review found the permission check running
+    /// only when `visibility` was stated, so an item carrying none was packed
+    /// while `visibility: "withheld"` was excluded. The same shape held for
+    /// `revoked` (absent → not revoked) and `generation` (absent → current).
+    ///
+    /// E06's input is an allow-list — `E.md:101` 허용한 요약·변경 이력, the
+    /// *permitted* summaries and change history — so a summary nobody marked
+    /// permitted is not in it. `E.md:110` (E06-X) requires each exclusion to
+    /// carry its reason. **No spec source states a default for any of these
+    /// three fields**, so none is kept: each absent fact excludes under its
+    /// own name, which is also not the name a *stated* refusal uses.
+    #[test]
+    fn cc03b_an_absent_access_fact_excludes_under_its_own_reason() {
+        for (field, reason) in [
+            ("visibility", "visibility_unstated"),
+            ("revoked", "revocation_unstated"),
+            ("generation", "generation_unstated"),
+            ("owner", "owner_unstated"),
+        ] {
+            let p = base(vec![
+                item("a1", "alpha", "u1", "alpha decision", 10),
+                without("x1", field),
+            ]);
+            let r = dispatch("context", &p).unwrap();
+            assert_eq!(
+                ids(&r, "included"),
+                vec!["a1"],
+                "absent {field} was packed as though it were permitted"
+            );
+            assert_eq!(reason_of(&r, "excluded", "x1"), reason, "absent {field}");
+        }
+    }
+
+    /// And the stated refusals keep their own names, so the two are never
+    /// confused for one another: "nobody said" is not "they said no".
+    #[test]
+    fn cc03b_a_stated_refusal_keeps_its_own_distinct_reason() {
+        let mut withheld = item("s1", "alpha", "u1", "alpha secret", 10);
+        withheld["visibility"] = json!("withheld");
+        let mut revoked = item("s2", "alpha", "u1", "alpha revoked", 10);
+        revoked["revoked"] = json!(true);
+        let mut stale = item("s3", "alpha", "u1", "alpha stale", 10);
+        stale["generation"] = json!(1);
+        let mut other = item("s4", "alpha", "u2", "alpha other owner", 10);
+        other["owner"] = json!("u2");
+
+        let p = base(vec![withheld, revoked, stale, other]);
+        let r = dispatch("context", &p).unwrap();
+        assert_eq!(reason_of(&r, "excluded", "s1"), "not_permitted");
+        assert_eq!(reason_of(&r, "excluded", "s2"), "revoked");
+        assert_eq!(reason_of(&r, "excluded", "s3"), "stale_generation");
+        assert_eq!(reason_of(&r, "excluded", "s4"), "not_owned");
+    }
+
+    /// A request with no owner selects nothing and says why. Already true on
+    /// the base (`owner_required`, `context.rs:121-124`) — pinned here because
+    /// the review named it, so a later change cannot quietly make an empty
+    /// owner match an item that has none.
+    #[test]
+    fn cc03b_a_request_without_an_owner_selects_nothing_and_says_why() {
+        let mut p = base(vec![without("x1", "owner")]);
+        p.as_object_mut().expect("object").remove("owner");
+        assert_eq!(dispatch("context", &p).unwrap_err(), "owner_required");
+
+        let mut empty = base(vec![without("x1", "owner")]);
+        empty["owner"] = json!("");
+        assert_eq!(dispatch("context", &empty).unwrap_err(), "owner_required");
+    }
+
     #[test] // CC04 malformed project id blocked with reason
     fn cc04_invalid_project_id() {
         let p = base(vec![item("z1", "", "u1", "no project", 10)]);
@@ -609,8 +705,13 @@ mod tests {
             dispatch("context", &json!({"project":"a","items":[]})),
             Err("owner_required")
         );
+        // Same assertion as before — a *live* item with no estimate is
+        // refused — with the access facts now stated. Without them the item is
+        // excluded in stage 1 (`visibility_unstated`) and never reaches the
+        // estimate at all, so the case would pass for the wrong reason.
         let noest = json!({"project":"a","owner":"u1","budget_tokens":10,
-            "items":[{"id":"i1","project":"a","owner":"u1","text":"t"}]});
+            "items":[{"id":"i1","project":"a","owner":"u1","text":"t",
+                      "visibility":"permitted","revoked":false,"generation":0}]});
         assert_eq!(dispatch("context", &noest), Err("item_estimate_required"));
         let badbudget = json!({"project":"a","owner":"u1","budget_tokens":-1,"items":[]});
         assert_eq!(dispatch("context", &badbudget), Err("invalid_budget"));

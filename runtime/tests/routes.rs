@@ -37,6 +37,52 @@ fn b03_required_missing_beats_required_unknown() {
     assert_eq!(out["components"][1]["status"], json!("unknown"));
 }
 
+/// B03, through the route — **an absent `required` is unknown, not optional**
+/// (Wave33bReview, `diagnose` ACCEPT_WITH_FIXES). `{name, installed: false}`
+/// with no `required` used to answer `unavailable`, "an optional component is
+/// not installed" — the weaker negative, asserted of a component nobody said
+/// was optional. `required` was the one flag flattened with `unwrap_or(false)`
+/// while `installed`, `supported`, `onPath` and `hubRoute` were all
+/// `Option<bool>`; it now carries the same unknown the op already has.
+#[test]
+fn b03_an_absent_required_flag_is_unknown_not_optional() {
+    let out = ok(
+        "diagnose",
+        json!({"components": [
+            {"name": "telepty", "installed": false, "supported": true},
+            {"name": "devkit", "required": false, "installed": false, "supported": true},
+            {"name": "brain", "required": true, "installed": false, "supported": true}
+        ]}),
+    );
+    // Unstated: neither "a required component is missing" nor "an optional one
+    // is not installed" can be said, so neither is.
+    assert_eq!(out["components"][0]["status"], json!("unknown"), "{out}");
+    assert_eq!(out["components"][0]["required"], json!(null), "{out}");
+    // Stated, both ways, unchanged.
+    assert_eq!(
+        out["components"][1]["status"],
+        json!("unavailable"),
+        "{out}"
+    );
+    assert_eq!(out["components"][2]["status"], json!("missing"), "{out}");
+
+    // And on its own an unknown requirement is not a clean run: 7
+    // (inconclusive), never 0. Asserted without the stated-required component,
+    // which would decide the exit by itself and make this assertion idle.
+    let alone = ok(
+        "diagnose",
+        json!({"components": [{"name": "telepty", "installed": false, "supported": true}]}),
+    );
+    assert_eq!(alone["doctorExit"], json!(7), "{alone}");
+    // An optional component stays the clean case, so the two are told apart.
+    let optional = ok(
+        "diagnose",
+        json!({"components": [{"name": "telepty", "required": false,
+                               "installed": false, "supported": true}]}),
+    );
+    assert_eq!(optional["doctorExit"], json!(0), "{optional}");
+}
+
 /// B03-B: a budget outside 1–60000 is a usage error settled before any check,
 /// so no component is judged.
 #[test]
@@ -60,15 +106,24 @@ fn e06_selection_scopes_by_owner_then_ranks_required_first() {
     let out = ok(
         "context",
         json!({
+            // The access facts are stated on every item. This case asserts
+            // owner-scoping and required-first ranking, not what an unstated
+            // fact means — and after Wave33bReview's fix an item carrying no
+            // `visibility` is excluded before ranking, so leaving them unstated
+            // would make this case assert nothing about ranking at all. Same
+            // assertion, facts now stated.
             "project": "alpha", "owner": "u1", "task": "repo split decision",
-            "budget_tokens": 100,
+            "budget_tokens": 100, "current_generation": 0,
             "items": [
                 {"id": "a1", "project": "alpha", "owner": "u1", "required": false,
-                 "text": "weather notes", "estimated_tokens": 30},
+                 "text": "weather notes", "estimated_tokens": 30,
+                 "visibility": "permitted", "revoked": false, "generation": 0},
                 {"id": "a2", "project": "alpha", "owner": "u1", "required": true,
-                 "text": "repo split decision record", "estimated_tokens": 40},
+                 "text": "repo split decision record", "estimated_tokens": 40,
+                 "visibility": "permitted", "revoked": false, "generation": 0},
                 {"id": "b1", "project": "alpha", "owner": "u2", "required": true,
-                 "text": "other owner secret", "estimated_tokens": 10}
+                 "text": "other owner secret", "estimated_tokens": 10,
+                 "visibility": "permitted", "revoked": false, "generation": 0}
             ]
         }),
     );
@@ -83,6 +138,59 @@ fn e06_selection_scopes_by_owner_then_ranks_required_first() {
     assert_eq!(
         out["excluded"],
         json!([{"id": "b1", "reason": "not_owned"}]),
+        "{out}"
+    );
+}
+
+/// E06, through the route — **an absent access fact is never the permissive
+/// answer** (Wave33bReview, `context` ACCEPT_WITH_FIXES). An item carrying no
+/// `visibility` used to be packed while a stated `withheld` was excluded, and
+/// the same held for `revoked` and `generation`. E06's input is an allow-list
+/// (`E.md:101` 허용한 요약·변경 이력), and `E.md:110` (E06-X) requires every
+/// exclusion to name its reason; no spec source states a default for these
+/// fields, so each absent one excludes under its own name.
+#[test]
+fn e06_an_absent_access_fact_is_excluded_with_its_own_reason() {
+    let out = ok(
+        "context",
+        json!({
+            "project": "alpha", "owner": "u1", "task": "repo split decision",
+            "budget_tokens": 100, "current_generation": 2,
+            "items": [
+                {"id": "ok1", "project": "alpha", "owner": "u1", "required": true,
+                 "text": "repo split decision record", "estimated_tokens": 10,
+                 "visibility": "permitted", "revoked": false, "generation": 2},
+                {"id": "nov", "project": "alpha", "owner": "u1",
+                 "text": "no visibility stated", "estimated_tokens": 10,
+                 "revoked": false, "generation": 2},
+                {"id": "nor", "project": "alpha", "owner": "u1",
+                 "text": "no revocation stated", "estimated_tokens": 10,
+                 "visibility": "permitted", "generation": 2},
+                {"id": "nog", "project": "alpha", "owner": "u1",
+                 "text": "no generation stated", "estimated_tokens": 10,
+                 "visibility": "permitted", "revoked": false},
+                {"id": "noo", "project": "alpha",
+                 "text": "no owner stated", "estimated_tokens": 10,
+                 "visibility": "permitted", "revoked": false, "generation": 2}
+            ]
+        }),
+    );
+
+    let included: Vec<&str> = out["included"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(included, vec!["ok1"], "an unstated fact was packed: {out}");
+    assert_eq!(
+        out["excluded"],
+        json!([
+            {"id": "nov", "reason": "visibility_unstated"},
+            {"id": "nor", "reason": "revocation_unstated"},
+            {"id": "nog", "reason": "generation_unstated"},
+            {"id": "noo", "reason": "owner_unstated"}
+        ]),
         "{out}"
     );
 }

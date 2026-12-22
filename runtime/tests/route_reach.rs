@@ -1,4 +1,4 @@
-//! Wave29 boundary ops — does a user command reach each kernel through `route`?
+//! The boundary ops — does a user command reach each kernel through `route`?
 //!
 //! **Classified as a missing feature, not a behavioural Red.** On p4j3 these
 //! eight ops do not exist at all: the route has no arm, so it answers

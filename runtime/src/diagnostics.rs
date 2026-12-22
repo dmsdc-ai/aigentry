@@ -95,7 +95,12 @@ fn timeout_ms(given: Option<&Value>) -> Result<Option<u64>, ()> {
 
 /// Every fact about one component, each measured independently of the others.
 fn judge(component: &Value) -> Value {
-    let required = flag(component, "required").unwrap_or(false);
+    // Wave33bReview: `required` was the one flag flattened to a bool, so an
+    // absent one read as "optional" — the weaker negative, asserted of a
+    // component nobody called optional. It is an `Option<bool>` like every
+    // other flag now, and an unmeasured one answers the unknown state the op
+    // already has rather than a requirement nobody stated.
+    let required = flag(component, "required");
     let installed = flag(component, "installed");
     let supported = flag(component, "supported");
     let on_path = flag(component, "onPath");
@@ -109,7 +114,7 @@ fn judge(component: &Value) -> Value {
 
     json!({
         "name": component.get("name").cloned().unwrap_or(Value::Null),
-        "required": required,
+        "required": option_bool(required),
         "installed": option_bool(installed),
         "onPath": option_bool(on_path),
         "hubRoute": option_bool(hub_route),
@@ -125,7 +130,7 @@ fn judge(component: &Value) -> Value {
 
 /// The install fact, in the order HUB `componentCheck` applies it.
 fn install_state(
-    required: bool,
+    required: Option<bool>,
     installed: Option<bool>,
     supported: Option<bool>,
     reported: Option<&str>,
@@ -157,16 +162,24 @@ fn install_state(
         );
     }
     if installed == Some(false) || reported == Some("missing") {
-        return if required {
-            (
+        return match required {
+            Some(true) => (
                 "missing",
                 "a required component is not installed".to_string(),
-            )
-        } else {
-            (
+            ),
+            Some(false) => (
                 "unavailable",
                 "an optional component is not installed".to_string(),
-            )
+            ),
+            // Not installed, and whether that matters was never measured.
+            // Neither sentence above can be said, so neither is: the reason
+            // names the missing fact so a caller can state it.
+            None => (
+                UNKNOWN_STATE,
+                "the component is not installed, but whether it is required \
+                 was not measured"
+                    .to_string(),
+            ),
         };
     }
     if installed.is_none() {
@@ -242,13 +255,23 @@ fn version_state(status: &str, version: &Fact, path_version: &Fact) -> (&'static
 /// component and an unsupported platform never decide it.
 fn doctor_exit(components: &[Value]) -> u64 {
     let required_states = |c: &Value| -> Vec<String> {
-        if c["required"].as_bool() != Some(true) {
-            return Vec::new();
+        match c["required"].as_bool() {
+            // Stated required: its own states decide, as before.
+            Some(true) => ["status", "versionState"]
+                .iter()
+                .filter_map(|k| c[*k].as_str().map(str::to_string))
+                .collect(),
+            // Stated optional: never decides doctor, as before.
+            Some(false) => Vec::new(),
+            // **Unstated** (Wave33bReview): a component whose requirement was
+            // never measured cannot make the run clean, and cannot fail it
+            // either — a failure would assert a requirement nobody stated. It
+            // contributes exactly one unknown, so the verdict is inconclusive
+            // rather than `ok`. This is the other half of the `required` fix:
+            // flattening it to `false` here would have hidden the component
+            // from the verdict altogether.
+            None => vec![UNKNOWN_STATE.to_string()],
         }
-        ["status", "versionState"]
-            .iter()
-            .filter_map(|k| c[*k].as_str().map(str::to_string))
-            .collect()
     };
     let states: Vec<String> = components.iter().flat_map(required_states).collect();
     if states.iter().any(|s| FAIL_STATES.contains(&s.as_str())) {
@@ -308,11 +331,17 @@ mod tests {
     use serde_json::json;
 
     /// One component entry, so the cases below only state the fields they are about.
-    fn comp(name: &str, required: bool, extra: Value) -> Value {
+    /// `required` is an `Option` so a case can state it **absent**: `None`
+    /// leaves the key off the component entirely, which is the shape the
+    /// review found unreachable from here (Wave33bReview, `:311`).
+    fn comp(name: &str, required: Option<bool>, extra: Value) -> Value {
         let mut c = json!({
             "name": name, "installed": true, "onPath": false, "supported": true,
-            "hubRoute": true, "required": required, "status": "ok"
+            "hubRoute": true, "status": "ok"
         });
+        if let (Some(obj), Some(required)) = (c.as_object_mut(), required) {
+            obj.insert("required".to_string(), json!(required));
+        }
         if let (Some(obj), Some(ex)) = (c.as_object_mut(), extra.as_object()) {
             for (k, v) in ex {
                 obj.insert(k.clone(), v.clone());
@@ -369,10 +398,10 @@ mod tests {
         for fail in ["missing", "broken"] {
             let failing = comp(
                 "devkit",
-                true,
+                Some(true),
                 json!({ "status": fail, "installed": fail != "missing" }),
             );
-            let unknown = comp("brain", true, json!({ "status": "unknown" }));
+            let unknown = comp("brain", Some(true), json!({ "status": "unknown" }));
             assert_eq!(
                 doctor_exit(vec![unknown.clone(), failing.clone()]),
                 json!(1),
@@ -393,7 +422,7 @@ mod tests {
         for status in ["missing", "broken", "unknown", "ok"] {
             let c = comp(
                 "logger",
-                false,
+                Some(false),
                 json!({ "status": status, "installed": status == "ok" }),
             );
             assert_eq!(
@@ -402,7 +431,7 @@ mod tests {
                 "optional {status} must not fail doctor"
             );
         }
-        let unsupported = comp("aterm", false, json!({ "supported": false }));
+        let unsupported = comp("aterm", Some(false), json!({ "supported": false }));
         assert_eq!(
             doctor_exit(vec![unsupported]),
             json!(0),
@@ -414,7 +443,7 @@ mod tests {
     /// even on a required component — the characterized baseline returns 0.
     #[test]
     fn required_unsupported_os_is_not_a_failure() {
-        let c = comp("telepty", true, json!({ "supported": false }));
+        let c = comp("telepty", Some(true), json!({ "supported": false }));
         let out = diagnose(json!({ "components": [c] }));
         assert_eq!(out["components"][0]["status"], json!("unsupported-os"));
         assert_eq!(
@@ -427,12 +456,12 @@ mod tests {
     /// B03-N: a clean required set is 0, and `status` stays 0 even when doctor fails.
     #[test]
     fn status_exit_is_always_zero() {
-        let clean = vec![comp("telepty", true, json!({}))];
+        let clean = vec![comp("telepty", Some(true), json!({}))];
         let out_clean = diagnose(json!({ "components": clean }));
         assert_eq!(out_clean["doctorExit"], json!(0));
         assert_eq!(out_clean["statusExit"], json!(0));
 
-        let broken = vec![comp("brain", true, json!({ "status": "broken" }))];
+        let broken = vec![comp("brain", Some(true), json!({ "status": "broken" }))];
         let out_broken = diagnose(json!({ "components": broken }));
         assert_eq!(out_broken["doctorExit"], json!(1));
         assert_eq!(
@@ -446,9 +475,9 @@ mod tests {
     #[test]
     fn component_order_is_preserved() {
         let input = vec![
-            comp("telepty", true, json!({})),
-            comp("devkit", true, json!({})),
-            comp("brain", true, json!({})),
+            comp("telepty", Some(true), json!({})),
+            comp("devkit", Some(true), json!({})),
+            comp("brain", Some(true), json!({})),
         ];
         let out = diagnose(json!({ "components": input }));
         let names: Vec<&str> = out["components"]
@@ -468,7 +497,7 @@ mod tests {
     fn install_path_and_hub_route_are_independent() {
         let c = comp(
             "telepty",
-            true,
+            Some(true),
             json!({ "installed": true, "onPath": false, "hubRoute": true }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -490,7 +519,7 @@ mod tests {
     fn mcp_only_component_is_not_a_missing_cli() {
         let c = comp(
             "deliberation",
-            true,
+            Some(true),
             json!({ "installed": true, "onPath": false, "hubRoute": true }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -505,7 +534,7 @@ mod tests {
     fn unsupported_platform_keeps_package_presence() {
         let c = comp(
             "aterm",
-            false,
+            Some(false),
             json!({ "supported": false, "installed": true }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -530,7 +559,7 @@ mod tests {
     fn version_mismatch_is_reported_with_both_sources() {
         let c = comp(
             "telepty",
-            true,
+            Some(true),
             json!({ "version": "x", "pathVersion": "y" }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -566,7 +595,7 @@ mod tests {
         for status in ["unknown", "broken", "missing"] {
             let c = comp(
                 "telepty",
-                true,
+                Some(true),
                 json!({ "status": status, "version": "x", "pathVersion": "y" }),
             );
             let out = diagnose(json!({ "components": [c] }));
@@ -587,7 +616,7 @@ mod tests {
     fn equal_versions_are_not_skew() {
         let c = comp(
             "telepty",
-            true,
+            Some(true),
             json!({ "version": "0.11.4", "pathVersion": "0.11.4" }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -599,7 +628,7 @@ mod tests {
     /// and a required unmeasured install is inconclusive.
     #[test]
     fn unmeasured_install_stays_unknown() {
-        let mut c = comp("brain", true, json!({}));
+        let mut c = comp("brain", Some(true), json!({}));
         c.as_object_mut().unwrap().remove("installed");
         c.as_object_mut().unwrap().remove("status");
         let out = diagnose(json!({ "components": [c] }));
@@ -615,7 +644,7 @@ mod tests {
     fn unmeasured_version_is_inconclusive_for_required() {
         let c = comp(
             "devkit",
-            true,
+            Some(true),
             json!({ "version": null, "pathVersion": null }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -628,7 +657,7 @@ mod tests {
     fn version_is_skipped_when_not_installed() {
         let c = comp(
             "logger",
-            false,
+            Some(false),
             json!({ "installed": false, "status": "missing" }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -642,12 +671,75 @@ mod tests {
         assert_eq!(out["doctorExit"], json!(0));
     }
 
+    /// Wave33bReview, `diagnose` ACCEPT_WITH_FIXES — **an absent `required` is
+    /// unknown, not optional.** `required` was the one flag flattened with
+    /// `unwrap_or(false)`, so `{name, installed: false}` with no `required`
+    /// answered `unavailable` — "an optional component is not installed",
+    /// said of a component nobody called optional. It now carries the same
+    /// unmeasured state the op already uses for `installed` and `supported`.
+    #[test]
+    fn an_absent_required_flag_is_unknown_not_optional() {
+        let c = comp(
+            "logger",
+            None,
+            json!({ "installed": false, "status": "missing" }),
+        );
+        let out = diagnose(json!({ "components": [c] }));
+        let got = &out["components"][0];
+        assert_eq!(
+            got["status"],
+            json!(UNKNOWN_STATE),
+            "an unmeasured requirement was answered as an optional absence"
+        );
+        assert_eq!(got["required"], json!(null), "{got}");
+        // The reason names which fact is missing, so a caller can state it.
+        assert!(
+            got["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("required")),
+            "the reason does not say what was not measured: {got}"
+        );
+        // An unknown requirement is not a clean doctor run — and not a failed
+        // one either, which would assert a requirement nobody stated. It is
+        // inconclusive (7).
+        assert_eq!(out["doctorExit"], json!(EXIT_INCONCLUSIVE), "{out}");
+        assert_ne!(out["doctorExit"], json!(EXIT_OK), "{out}");
+        assert_ne!(out["doctorExit"], json!(EXIT_FAILED), "{out}");
+    }
+
+    /// And both stated values keep their own answers, so "nobody said" is never
+    /// confused with either "optional" or "required".
+    #[test]
+    fn a_stated_required_flag_keeps_both_of_its_answers() {
+        for (required, status, exit) in
+            [(Some(false), "unavailable", 0), (Some(true), "missing", 1)]
+        {
+            let c = comp(
+                "logger",
+                required,
+                json!({ "installed": false, "status": "missing" }),
+            );
+            let out = diagnose(json!({ "components": [c] }));
+            assert_eq!(
+                out["components"][0]["status"],
+                json!(status),
+                "{required:?}"
+            );
+            assert_eq!(
+                out["components"][0]["required"],
+                json!(required),
+                "{required:?}"
+            );
+            assert_eq!(out["doctorExit"], json!(exit), "{required:?}");
+        }
+    }
+
     /// A06 / A08: a required absence is `missing` and fails doctor.
     #[test]
     fn required_absence_is_missing() {
         let c = comp(
             "devkit",
-            true,
+            Some(true),
             json!({ "installed": false, "status": "missing" }),
         );
         let out = diagnose(json!({ "components": [c] }));
@@ -662,7 +754,7 @@ mod tests {
     fn timeout_window_is_one_to_sixty_thousand() {
         let failing = comp(
             "devkit",
-            true,
+            Some(true),
             json!({ "status": "missing", "installed": false }),
         );
         for ok in [json!(1), json!(60000), json!(1000)] {
@@ -693,7 +785,7 @@ mod tests {
     /// (including leading zeros) and anything else is a usage error.
     #[test]
     fn timeout_string_parsing_matches_the_cli() {
-        let c = comp("telepty", true, json!({}));
+        let c = comp("telepty", Some(true), json!({}));
         for ok in ["1", "0001", "60000"] {
             let out = diagnose(json!({ "components": [c.clone()], "timeoutMs": ok }));
             assert_eq!(out["doctorExit"], json!(0), "{ok} must parse");
@@ -709,7 +801,7 @@ mod tests {
     /// B03: the budget is optional; omitting it is not a usage error.
     #[test]
     fn timeout_is_optional() {
-        let out = diagnose(json!({ "components": [comp("telepty", true, json!({}))] }));
+        let out = diagnose(json!({ "components": [comp("telepty", Some(true), json!({}))] }));
         assert_eq!(out["doctorExit"], json!(0));
     }
 
@@ -826,7 +918,7 @@ mod tests {
                 .map(|(required, status, installed, supported)| {
                     comp(
                         "component",
-                        *required,
+                        Some(*required),
                         json!({ "status": status, "installed": installed, "supported": supported }),
                     )
                 })
@@ -846,7 +938,7 @@ mod tests {
     #[test]
     fn unrecognized_state_is_never_promoted_to_ready() {
         for state in ["stopped", "skipped", "gate-closed", "shadowed", "", "OK"] {
-            let c = comp("telepty", true, json!({ "status": state }));
+            let c = comp("telepty", Some(true), json!({ "status": state }));
             let out = diagnose(json!({ "components": [c] }));
             assert_eq!(
                 out["components"][0]["status"],
@@ -899,14 +991,14 @@ mod tests {
     #[test]
     fn every_component_has_a_reason() {
         let input = vec![
-            comp("telepty", true, json!({})),
+            comp("telepty", Some(true), json!({})),
             comp(
                 "devkit",
-                true,
+                Some(true),
                 json!({ "status": "missing", "installed": false }),
             ),
-            comp("aterm", false, json!({ "supported": false })),
-            comp("brain", true, json!({ "status": "unknown" })),
+            comp("aterm", Some(false), json!({ "supported": false })),
+            comp("brain", Some(true), json!({ "status": "unknown" })),
         ];
         let out = diagnose(json!({ "components": input }));
         for got in out["components"].as_array().unwrap() {

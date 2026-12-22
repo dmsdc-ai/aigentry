@@ -947,7 +947,9 @@ pub fn decide_intent(request: &LinkRequest, intent: &Intent) -> Result<Planned, 
     match &request.ownership {
         Ownership::Protected => return Err(Refusal::ProtectedSession),
         Ownership::Unstated => return Err(Refusal::OwnershipUnstated),
-        Ownership::NotOwned => return Err(Refusal::SessionNotOwned),
+        Ownership::NotOwned => {
+            return Err(unowned_refusal(&view, intent, Refusal::SessionNotOwned))
+        }
         Ownership::OwnedBy { attempt, identity } => {
             // One task's intent is never carried into another task's session.
             if *attempt != request.asker {
@@ -1050,6 +1052,47 @@ pub fn decide_intent(request: &LinkRequest, intent: &Intent) -> Result<Planned, 
 
 /// Why a close that was not advertised is refused. One arm per state, no
 /// wildcard. Ownership was validated before this is reached.
+/// Which refusal a caller is told when its ownership evidence does not admit
+/// the intent (**link2**, the join owner's question in `JoinLib20.md`).
+///
+/// Nothing here admits anything: every input that reached this function is
+/// refused, and the ownership gate above decides *that*. What it decides is
+/// *which* name, and the rule is: the most specific refusal the caller's **own
+/// observations already entail**.
+///
+/// The join owner found two inputs where the honest name was buried. A submit
+/// into a session this entry already stopped was told `session_not_owned` —
+/// true of the store, because a stopped session shows no ownership any more,
+/// and a false explanation: the session is over, and the caller is the one who
+/// stopped it. A detach that never opened a link was told it does not own what
+/// it never had.
+///
+/// Why this gives nothing away: both answers are read out of `view`, which is
+/// built from the observations in this very request. A caller learns only what
+/// it already said. Three things are deliberately *not* refined:
+///
+/// * [`Ownership::Protected`] — a protected session's state is not commented
+///   on at all, whatever the caller claims about it.
+/// * [`Ownership::Unstated`] — the boundary established nothing, so the honest
+///   answer is that nothing is stated, not a claim about the link. Pinned
+///   already by `a_protected_or_unstated_session_is_never_a_cleanup_target`,
+///   and that expectation is untouched.
+/// * [`Intent::ConfirmStop`] — the one intent an ended link does not refuse,
+///   so `already_ended` would be a lie there.
+/// * Any live or detached link (`Linked`, `Detached`), where the ownership is
+///   the whole of the answer. That is the Wave26b attack — a caller claiming a
+///   link it does not own — and it still answers `session_not_owned`.
+fn unowned_refusal(view: &LinkView, intent: &Intent, unowned: Refusal) -> Refusal {
+    if matches!(intent, Intent::ConfirmStop { .. }) {
+        return unowned;
+    }
+    match view.connection {
+        Connection::Ended => Refusal::AlreadyEnded,
+        Connection::Unlinked => Refusal::NotLinked,
+        Connection::Linked | Connection::Detached => unowned,
+    }
+}
+
 fn close_refusal(view: &LinkView) -> Refusal {
     match view.connection {
         Connection::Unlinked => Refusal::NotLinked,

@@ -163,7 +163,23 @@ impl std::fmt::Debug for AcceptanceToken {
 pub enum Platform {
     Darwin,
     Linux,
-    /// A platform with no modelled enforcement, carrying its own name.
+    /// A platform the product is specified for and CI builds on, with **no
+    /// modelled enforcement mechanism**.
+    ///
+    /// `13-execution.md` WIN-X asks of Windows only "npm shim, 경로·잠금·문자열
+    /// 왕복, ConPTY·중단 처리, 서비스와 기존 세션 보존" — a shim, path and
+    /// locking round-trip, console handling and preservation duties. None of
+    /// those is a boundary anything is confined by, and the same file states
+    /// "환경 변수만 바꾸는 방식은 충분하지 않다" while H07 refuses isolation
+    /// claimed by environment alone. So there is a rule here, and the rule is
+    /// that nothing is enforceable yet: every decision answers
+    /// [`Denial::EnforcementNotModelledOnPlatform`] by name — never the macOS
+    /// answer, and never a silent allow.
+    Windows,
+    /// A platform nobody has decided about: `13-execution.md`'s "결정 필요"
+    /// row (Intel Mac, Linux musl, Windows arm64, mobile, web). Distinct from
+    /// [`Platform::Windows`]: there the product is specified and the
+    /// enforcement is missing; here the target itself is undecided.
     Unsupported,
 }
 
@@ -171,6 +187,43 @@ impl Platform {
     /// `true` only for platforms with a modelled enforcement mechanism.
     pub fn supported(self) -> bool {
         matches!(self, Platform::Darwin | Platform::Linux)
+    }
+
+    /// Whether evidence about `capability` is enforceable **on this platform**.
+    ///
+    /// Stated per capability rather than per platform so that a runner which
+    /// proves one mechanism and not another can be answered honestly later;
+    /// today the spec answers whole platforms:
+    ///
+    /// * **Darwin** (MAC-A: "서명·격리 속성 … 권한 거부, 서비스 보존") and
+    ///   **Linux** (LIN-X: "POSIX 권한·symlink, PTY·프로세스 정리") both name
+    ///   OS-level separation to be proven, and both are in the guard's
+    ///   `["darwin", "linux"]` admission test, so a probe there is
+    ///   falsifiable for every modelled capability.
+    /// * **Windows** names no enforcement mechanism at all (see the variant).
+    /// * **Unsupported** is undecided, and an undecided target is never
+    ///   treated as a proven one.
+    ///
+    /// The `capability` argument is deliberately taken and deliberately
+    /// unused per platform today: the answer is "all or none" because that is
+    /// what the spec says, not because the shape cannot express more.
+    pub fn enforces(self, capability: Capability) -> bool {
+        let _ = capability;
+        match self {
+            Platform::Darwin | Platform::Linux => true,
+            Platform::Windows | Platform::Unsupported => false,
+        }
+    }
+
+    /// The refusal this platform answers when nothing is enforceable on it.
+    /// Never the other platform's answer, and never silence.
+    pub(crate) fn unenforceable_denial(self) -> Denial {
+        match self {
+            Platform::Windows => Denial::EnforcementNotModelledOnPlatform,
+            Platform::Darwin | Platform::Linux | Platform::Unsupported => {
+                Denial::PlatformUnsupported
+            }
+        }
     }
 }
 
@@ -725,7 +778,10 @@ impl EnforcementProof {
 
     /// Whether the probe actually covered this capability on this platform.
     pub fn covers(&self, capability: Capability) -> bool {
-        self.platform.supported() && self.verified.contains(&capability)
+        // Per capability, per platform: a probe only covers what this platform
+        // can enforce at all (plat1). Today that is still all-or-nothing per
+        // platform, but the question asked is the right one.
+        self.platform.enforces(capability) && self.verified.contains(&capability)
     }
 }
 
@@ -945,6 +1001,13 @@ impl ConsentLedger {
 pub enum Denial {
     /// No modelled enforcement on this host. C07-X: zero workers created.
     PlatformUnsupported,
+    /// The product is specified for this platform and CI builds on it, but no
+    /// enforcement mechanism is modelled for it yet, so there is no
+    /// enforceable evidence to judge against. Named separately from
+    /// [`Denial::PlatformUnsupported`] so "we have not decided about this OS"
+    /// and "we support this OS and cannot enforce anything on it" are never
+    /// the same answer. Zero workers either way.
+    EnforcementNotModelledOnPlatform,
     /// No grant registered for the requesting scope, or the scope's four parts
     /// do not match the grant's. Unknown scope fails closed.
     UnknownScope,
@@ -1691,7 +1754,9 @@ impl PolicyEngine {
     fn admit(&self, request: &Request) -> Option<Decision> {
         let deny = |d: Denial| Some(Decision::Deny(d));
         if !self.platform.supported() {
-            return deny(Denial::PlatformUnsupported);
+            // By name: Windows answers that nothing is enforceable there, an
+            // undecided OS answers that it is undecided (plat1).
+            return deny(self.platform.unenforceable_denial());
         }
         // A wind-down is judged on its own declaration and its own facts. It
         // deliberately does not pass through the grant, proof and expiry gates:
@@ -2275,7 +2340,7 @@ impl PolicyEngine {
             return Err(Denial::EnforcementNotBootstrapped);
         }
         if !self.platform.supported() {
-            return Err(Denial::PlatformUnsupported);
+            return Err(self.platform.unenforceable_denial());
         }
         if !self.grants.contains_key(scope) {
             return Err(Denial::UnknownScope);

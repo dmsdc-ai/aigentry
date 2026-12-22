@@ -1534,3 +1534,76 @@ fn c06_not_owned_and_unknown_are_two_refusals() {
         Err(Refusal::OwnershipUnstated)
     );
 }
+
+// ── link2 · which refusal a caller is told, when two of them are true ──────
+
+/// A request whose ownership evidence says **not owned** — a detach with no
+/// create receipt, or a session this entry already stopped, both of which the
+/// boundary reads out of the store as `NotOwned` (JoinLib20.md, "Read before
+/// pushing").
+fn not_owned(observations: Vec<Observation>) -> LinkRequest {
+    LinkRequest {
+        ownership: Ownership::NotOwned,
+        ..owned(observations)
+    }
+}
+
+fn ended() -> Vec<Observation> {
+    vec![
+        Observation::LinkOpened { target: target(2) },
+        Observation::StopRequested { target: target(2) },
+        Observation::StopConfirmed { target: target(2) },
+    ]
+}
+
+/// **link2, the join owner's question, half one.** A submit into a session
+/// this entry already stopped is refused — it must be — but it was refused
+/// `session_not_owned`, which is not why. The session is over; saying "this is
+/// not yours" about a session the caller itself stopped is a true sentence
+/// about the store and a false explanation of the refusal.
+#[test]
+fn link2_a_submit_into_a_stopped_session_is_told_that_it_ended() {
+    let request = not_owned(ended());
+    assert_eq!(
+        decide_intent(
+            &request,
+            &Intent::Type {
+                target: target(2),
+                part: Typing::Submit
+            }
+        ),
+        Err(Refusal::AlreadyEnded)
+    );
+}
+
+/// **Half two.** A detach that never opened a link is told so, rather than
+/// told it does not own what it never had.
+#[test]
+fn link2_a_detach_with_no_link_is_told_there_is_no_link() {
+    assert_eq!(
+        decide_intent(&not_owned(vec![]), &Intent::Close { target: target(2) }),
+        Err(Refusal::NotLinked)
+    );
+}
+
+/// **And the gate itself is unchanged.** A caller that claims a live link it
+/// does not own is still refused on the ownership, not told a story about the
+/// link: this is the Wave26b attack, and it stays closed.
+#[test]
+fn link2_a_claimed_live_link_is_still_refused_on_ownership() {
+    let linked = vec![Observation::LinkOpened { target: target(2) }];
+    for intent in [
+        Intent::Close { target: target(2) },
+        Intent::Type {
+            target: target(2),
+            part: Typing::Submit,
+        },
+        Intent::Cancel { target: target(2) },
+    ] {
+        assert_eq!(
+            decide_intent(&not_owned(linked.clone()), &intent),
+            Err(Refusal::SessionNotOwned),
+            "{intent:?}"
+        );
+    }
+}

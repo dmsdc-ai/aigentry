@@ -92,16 +92,25 @@ fn read_request(path: &str) -> Request {
 
 /// The platform this test process is actually running on.
 fn host_platform() -> Platform {
+    // Named for each target CI builds on. "Anything that is not macOS is
+    // Linux" was true while one runner existed; on a Windows runner it
+    // claimed Linux, and then `supported()` answered `true` for a host with no
+    // modelled enforcement at all (plat1).
     if cfg!(target_os = "macos") {
         Platform::Darwin
-    } else {
+    } else if cfg!(target_os = "linux") {
         Platform::Linux
+    } else if cfg!(target_os = "windows") {
+        Platform::Windows
+    } else {
+        Platform::Unsupported
     }
 }
 
 /// A supported platform that is NOT the host's — the "different supported
 /// platform" B1 is about. Both arms are supported, so a refusal can never be
 /// mistaken for the unsupported-platform gate.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn other_supported_platform() -> Platform {
     let other = if cfg!(target_os = "macos") {
         Platform::Linux
@@ -163,6 +172,7 @@ fn b1_foreign_platform_proof_is_refused() {
 ///
 /// Asserted separately from acceptance so that a fix which refuses the proof but
 /// leaves the decision path wrong (or vice versa) is still caught.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn b1_foreign_platform_proof_grants_no_decision() {
     let verifier = CountingVerifier::new([Capability::FilesystemRead]);
@@ -203,6 +213,7 @@ fn b1_foreign_platform_proof_grants_no_decision() {
 /// **Positive control for B1.** The identical flow with a host-platform proof
 /// must allow the read. This is what proves the Red above is about the platform
 /// binding and not a broken fixture, an unsupported platform or a bad grant.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn b1_control_host_platform_proof_allows_declared_read() {
     let verifier = CountingVerifier::new([Capability::FilesystemRead]);
@@ -232,6 +243,7 @@ fn b1_control_host_platform_proof_allows_declared_read() {
 /// **Positive control.** An untrusted verifier is still refused, and an
 /// unsupported platform still mints nothing — so B1's fix must not be achieved
 /// by weakening either of the gates that already hold.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn b1_control_other_enforcement_gates_still_hold() {
     let verifier = CountingVerifier::new([Capability::FilesystemRead]);
@@ -504,5 +516,97 @@ fn host16_the_inner_settle_submission_is_private_and_gated() {
         signature.contains("sent: bool"),
         "the gate's input must be supplied, not read from a client map: \
          {signature}"
+    );
+}
+
+// ── plat1 · the platforms CI really builds on ───────────────────────────────
+
+/// Every capability the policy models, so a per-platform claim is exhaustive.
+fn every_capability() -> [Capability; 7] {
+    [
+        Capability::FilesystemRead,
+        Capability::FilesystemWrite,
+        Capability::ProcessTool,
+        Capability::ProcessInput,
+        Capability::ProcessStop,
+        Capability::Egress,
+        Capability::Report,
+    ]
+}
+
+/// What counts as enforceable evidence is stated per platform, by name.
+///
+/// `13-execution.md` lists MAC-A and LIN-X as targets with OS-level
+/// separation to prove ("POSIX 권한·symlink, PTY·프로세스 정리" for Linux,
+/// "서명·격리 속성 … 권한 거부" for macOS); WIN-X names only shim, path,
+/// locking, ConPTY and preservation checks, none of which is an enforcement
+/// boundary, and H07 refuses isolation claimed by environment alone.
+#[test]
+fn plat1_enforceable_evidence_is_stated_per_platform() {
+    for capability in every_capability() {
+        assert!(Platform::Darwin.enforces(capability), "{capability:?}");
+        assert!(Platform::Linux.enforces(capability), "{capability:?}");
+        assert!(!Platform::Windows.enforces(capability), "{capability:?}");
+        assert!(
+            !Platform::Unsupported.enforces(capability),
+            "{capability:?}"
+        );
+    }
+    // Windows is a *known* platform with no modelled enforcement, which is not
+    // the same thing as an OS nobody has decided about.
+    assert_ne!(Platform::Windows, Platform::Unsupported);
+}
+
+/// On Windows a request is refused **by name**, never with the macOS answer
+/// and never with a silent allow.
+#[test]
+fn plat1_windows_answers_by_name_and_allows_nothing() {
+    let verifier = CountingVerifier::new([Capability::FilesystemRead]);
+    assert!(
+        verify_enforcement(&verifier, &scope(), Platform::Windows).is_none(),
+        "no enforceable evidence on Windows, so no proof"
+    );
+    assert_eq!(verifier.probes(), 0, "an unfalsifiable probe is not run");
+
+    let mut engine = PolicyEngine::new(Platform::Windows, [verifier_id()]);
+    assert!(engine
+        .declare(scope(), read_grant("/synthetic/root"))
+        .accepted());
+    match engine.evaluate(&read_request("/synthetic/root/file.txt")) {
+        Decision::Deny(reason) => assert_eq!(
+            reason,
+            Denial::EnforcementNotModelledOnPlatform,
+            "Windows must answer under its own name"
+        ),
+        other => panic!("a read on Windows must be denied, got {other:?}"),
+    }
+}
+
+/// An OS nobody has decided about keeps the old unsupported answer, so the two
+/// refusals stay distinguishable.
+#[test]
+fn plat1_an_undecided_os_keeps_the_unsupported_answer() {
+    let mut engine = PolicyEngine::new(Platform::Unsupported, [verifier_id()]);
+    assert!(engine
+        .declare(scope(), read_grant("/synthetic/root"))
+        .accepted());
+    match engine.evaluate(&read_request("/synthetic/root/file.txt")) {
+        Decision::Deny(reason) => assert_eq!(reason, Denial::PlatformUnsupported),
+        other => panic!("expected the unsupported answer, got {other:?}"),
+    }
+}
+
+/// Evidence minted on macOS is not evidence on Windows.
+#[test]
+fn plat1_a_darwin_proof_is_not_evidence_on_windows() {
+    let verifier = CountingVerifier::new([Capability::FilesystemRead]);
+    let proof = verify_enforcement(&verifier, &scope(), Platform::Darwin).expect("proof");
+    let mut engine = PolicyEngine::new(Platform::Windows, [verifier_id()]);
+    assert!(engine
+        .declare(scope(), read_grant("/synthetic/root"))
+        .accepted());
+    assert!(
+        engine.accept_enforcement(proof).is_err(),
+        "a Darwin proof must not be accepted by a Windows engine"
     );
 }

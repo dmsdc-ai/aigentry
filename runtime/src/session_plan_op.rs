@@ -645,6 +645,10 @@ pub(crate) fn current_platform() -> Platform {
     match std::env::consts::OS {
         "macos" => Platform::Darwin,
         "linux" => Platform::Linux,
+        // Named, so a Windows host is judged as itself. Left out, it
+        // falls through to the undecided answer and the distinction the
+        // policy kernel draws never reaches a real host.
+        "windows" => Platform::Windows,
         _ => Platform::Unsupported,
     }
 }

@@ -19,6 +19,8 @@
 .github/ci/fixtures/rust-binaries-fixture.tsv
 .github/ci/gen-rust-binaries.mjs
 .github/ci/gen-rust-binaries.test.mjs
+.github/ci/gitignore-match.mjs
+.github/ci/gitignore-rules.test.mjs
 .github/ci/known-red.tsv
 .github/ci/no-private-names.mjs
 .github/ci/no-private-names.test.mjs

@@ -12,9 +12,17 @@
 #
 # `test` is main's own job and must stay byte-identical to main's file, so no receipt step may
 # be added to it — reading its declared matrix is the only way to pin its six legs from here.
-job	dimension	values
-rust	os	ubuntu-latest,macos-latest,windows-latest
-test	os	ubuntu-latest,macos-latest,windows-latest
-test	node	20.11.0,22
-node-v6	node	20.11.0,22
-compat	os	ubuntu-latest,macos-latest,windows-latest
+# THE `workflow` COLUMN, measured on the first hosted run of the CT bundles. The list used to
+# be read against ci.yml alone, so compat-all, compat-nested and ct.yml's journeys were pinned
+# nowhere: the gate could only report them as "red and UNKNOWN: leg not declared", and no
+# register entry could cover a job nothing pins. Each row now says which workflow it is about,
+# and `legs` mode checks the rows of the file it was handed, both ways, as before.
+job	dimension	values	workflow
+rust	os	ubuntu-latest,macos-latest,windows-latest	ci.yml
+test	os	ubuntu-latest,macos-latest,windows-latest	ci.yml
+test	node	20.11.0,22	ci.yml
+node-v6	node	20.11.0,22	ci.yml
+compat	os	ubuntu-latest,macos-latest,windows-latest	ci.yml
+compat-all	os	ubuntu-latest,macos-latest,windows-latest	ct.yml
+compat-nested	os	ubuntu-latest,macos-latest,windows-latest	ct.yml
+journeys	os	ubuntu-latest	ct.yml

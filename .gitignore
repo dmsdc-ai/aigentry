@@ -51,3 +51,17 @@ ct-logs/
 # `npm pack` writes the tarball into the package root. The release workflow that runs it
 # arrives with revision 7; the rule is here first so a stray tarball can never be committed.
 *.tgz
+
+# --- the compat fixture packages, which carry their own built output ---
+# MEASURED AT THE PUSH OF THE TESTER'S COMMIT. main's `dist/` rule above excludes a directory
+# of that name at any depth, and the reviewed fixture set carries four files under
+# runtime/compat/fixtures/logger/dist/. They were added explicitly, so they are in the commit,
+# but the rule said the opposite of the tree: the next file added beside them would be dropped
+# in silence, and a clean checkout plus `git add .` would not reproduce the tree. A fixture's
+# built output IS the fixture — it is what the compat suites read.
+#
+# As narrow as the rule allows: only under runtime/compat/fixtures, only directories named
+# dist, and the directory itself is re-included because git does not descend into an excluded
+# directory to find a re-included file. Every other dist/ in the repository stays ignored;
+# .github/ci/gitignore-rules.test.mjs holds both halves.
+!runtime/compat/fixtures/**/dist/

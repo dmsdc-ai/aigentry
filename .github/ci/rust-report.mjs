@@ -36,7 +36,13 @@ export function parse(text) {
     const running = line.match(RUNNING);
     if (running) {
       if (pending) throw new Error(`no test result followed ${pending}`);
-      pending = running[1];
+      // MEASURED ON THE FIRST COMPLETE HOSTED WINDOWS RUN. Cargo prints the target with the
+      // platform separator — `Running tests\op_surface.rs` — while the committed table holds
+      // `tests/op_surface.rs`, so a plain string compare made every one of the 68 targets read
+      // as BOTH missing (56 lines) and unexpected (67 lines). The table stays platform-neutral
+      // on purpose: a `tests\...` row would fail the unix leg. One spelling is chosen here,
+      // where the output is read, and it is the table's.
+      pending = running[1].replace(/\\/g, '/');
       continue;
     }
     const result = line.match(RESULT);

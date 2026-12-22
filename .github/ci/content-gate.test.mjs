@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import fsmod from 'node:fs';
 import nodeOs from 'node:os';
 import nodePath from 'node:path';
-import { readExpectations, scan, gate, checkLegs, requiredJobs, cli } from './content-gate.mjs';
+import { readExpectations, scan, gate, checkLegs, requiredJobs, cli, parseLegSets } from './content-gate.mjs';
 
 // The file this repository actually commits, read from beside this one. Revision 5c's
 // first item is a claim about THAT file on a real branch, so a hand-written copy here
@@ -133,7 +133,9 @@ describe('content-gate: the gate job', () => {
   it('FAILS when a piece is present while its row still says awaiting (the row cannot rot)', () => {
     const v = run({ detect: 'success', compat: 'success' }, { flags: { ...flags, journeys: true } });
     assert.equal(v.ok, false);
-    assert.match(v.problems.join('\n'), /update expected-content\.tsv/);
+    // The line names both readings now (a row can be HELD awaiting on purpose), so the case
+    // asks for what has not changed: the piece is named, and the row is not required.
+    assert.match(v.problems.join('\n'), /is present in the checkout but its row says awaiting/);
   });
 
   it('refuses an awaiting row with no expiry rather than letting it sit forever', () => {
@@ -820,7 +822,7 @@ describe('the merged v6-acceptance row keeps both halves', () => {
     for (const r of readExpectations(unmerged)) for (const j of r.jobs) jobs[j] = { result: 'skipped' };
     const v = gate({ expected: unmerged, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
     assert.equal(v.ok, false);
-    assert.match(v.problems.join('\n'), /its row still says awaiting/);
+    assert.match(v.problems.join('\n'), /its row says awaiting/);
   });
 });
 
@@ -942,8 +944,8 @@ describe("the tester's set, against the rows as they stood before this commit", 
     assert.equal(v.ok, false);
     const text = v.problems.join('\n');
     assert.match(text, /compat-nested-fixtures is PARTIALLY present/);
-    assert.match(text, /compat-fixtures is present in the checkout but its row still says awaiting/);
-    assert.match(text, /journeys is present in the checkout but its row still says awaiting/);
+    assert.match(text, /compat-fixtures is present in the checkout but its row says awaiting/);
+    assert.match(text, /journeys is present in the checkout but its row says awaiting/);
   });
 });
 
@@ -955,18 +957,33 @@ describe("the tester's set, against the rows this commit lands", () => {
     for (const p of THREE) assert.equal(s.states[p], 'present', `${p}: ${s.reasons[p]}`);
   });
 
-  it('and all three rows say landed, so their jobs are required from here on', () => {
-    for (const p of THREE) assert.equal(row(p).state, 'landed', p);
+  // THE CONTROLLER'S DECISION AFTER THE FIRST HOSTED RUN OF THESE LEGS. Two of the three rows
+  // are HELD awaiting — the content is on the branch, and the entry and adapter commits its
+  // consumers need are not — and `journeys` stays landed and red. The cases that asserted all
+  // three landed now assert the decision, and name what it costs: while a row is held and its
+  // piece is present, the gate says so on every run, so the hold cannot sit unread.
+  it('journeys stays landed, and the two compat rows are held awaiting', () => {
+    assert.equal(row('journeys').state, 'landed');
+    for (const p of ['compat-fixtures', 'compat-nested-fixtures']) {
+      assert.equal(row(p).state, 'awaiting', p);
+      assert.match(row(p).note, /entry and adapter commits are not on the branch/);
+      assert.notEqual(row(p).expiry, '-', `${p} is held with nothing that makes it expire`);
+    }
   });
 
-  it('the gate passes when each of their jobs succeeded', () => {
+  it('the hold is reported on every run, naming the piece, and never silently', () => {
     const s = scan({ expected: COMMITTED, fs: look(TESTER_SET) });
     const jobs = { detect: { result: 'success' } };
     for (const r of readExpectations(COMMITTED)) {
       for (const j of r.jobs) jobs[j] = { result: s.states[r.piece] === 'present' ? 'success' : 'skipped' };
     }
     const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
-    assert.equal(v.ok, true, v.problems.join('\n'));
+    assert.equal(v.ok, false);
+    const text = v.problems.join('\n');
+    for (const p of ['compat-fixtures', 'compat-nested-fixtures']) {
+      assert.match(text, new RegExp(`${p} is present in the checkout but its row says awaiting`));
+    }
+    assert.equal(/journeys is present in the checkout/.test(text), false, 'journeys is landed, not held');
   });
 
   it('and still refuses if one of those jobs is skipped now that its row is landed', () => {
@@ -1000,5 +1017,131 @@ describe("the tester's set, against the rows this commit lands", () => {
     const s = scan({ expected: COMMITTED, fs: look(TESTER_SET) });
     const bad = Object.entries(s.states).filter(([, v]) => v === 'partial');
     assert.deepEqual(bad, []);
+  });
+});
+
+// THE REVIEW OF THE PREVIOUS REVISION, NOTE: an `unmeasured` entry was added to the set of
+// jobs the register has spoken about, so a DIFFERENT red leg of the same job — one nobody has
+// accounted for — lost its red-and-UNKNOWN line. Only a `red` entry is cover. An `unmeasured`
+// one says the opposite: nobody knows what this job's legs did.
+describe('an unmeasured entry is not cover for a red nobody has accounted for', () => {
+  const LEGS = ['job\tdimension\tvalues', 'ct-rust\tos\tubuntu-latest,macos-latest'].join('\n');
+  const EXPECTED = 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote';
+  const ask = (register) => gate({ expected: EXPECTED, flags: {}, states: {},
+    jobs: { 'ct-rust': { result: 'failure' } }, today: '2026-12-22', knownRed: register, legs: LEGS });
+
+  it('a job whose only entry is unmeasured is still reported as red and UNKNOWN', () => {
+    const only = ['job\tleg\towner\texpiry\treason\tstate',
+      'ct-rust\tubuntu-latest\tthis revision\t2027-01-31\tcancelled mid-binary\tunmeasured'].join('\n');
+    const text = ask(only).problems.join('\n');
+    assert.match(text, /NOT YET MEASURED TO THE END/);
+    assert.match(text, /red and UNKNOWN: ct-rust/);
+  });
+
+  it('while a red entry for the same job still covers it, as before', () => {
+    const red = ['job\tleg\towner\texpiry\treason\tstate',
+      'ct-rust\tubuntu-latest\tthe owner\t2027-01-31\tknown\tred'].join('\n');
+    const text = ask(red).problems.join('\n');
+    assert.match(text, /is red and KNOWN/);
+    assert.equal(/red and UNKNOWN/.test(text), false);
+  });
+
+  it('and a job with both kinds of entry is covered by the red one', () => {
+    const both = ['job\tleg\towner\texpiry\treason\tstate',
+      'ct-rust\tubuntu-latest\tthis revision\t2027-01-31\tcancelled mid-binary\tunmeasured',
+      'ct-rust\tmacos-latest\tthe owner\t2027-01-31\tknown\tred'].join('\n');
+    const text = ask(both).problems.join('\n');
+    assert.match(text, /NOT YET MEASURED TO THE END/);
+    assert.match(text, /is red and KNOWN/);
+    assert.equal(/red and UNKNOWN/.test(text), false);
+  });
+});
+
+// THE FIRST COMPLETE HOSTED WINDOWS RESULT. The register described a leg whose test build did
+// not compile. It compiles: the leg ran to the end and FAILED, with a count. An entry that
+// describes a defect the leg no longer has is a register that has rotted quietly — the reader
+// is told the wrong thing about a leg that is still red. These cases hold the entry to the
+// measurement and to a condition a reader can check against the next run.
+describe('the windows entry states the measured fact, not the old one', () => {
+  const row = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8')
+    .split('\n').find((l) => l.startsWith('rust\twindows-latest\t'));
+  const reason = (row || '').split('\t')[4] || '';
+
+  it('there is still an entry, and it is still a red one', () => {
+    assert.ok(row, 'the leg lost its entry while it is still failing');
+    assert.equal(row.split('\t')[5], 'red');
+  });
+
+  it('it carries the measured numbers, not a compile failure', () => {
+    assert.match(reason, /1243 passed/);
+    assert.match(reason, /37 failed/);
+    assert.match(reason, /68 (test )?binaries/);
+    assert.equal(/does not compile/.test(reason), false, 'the entry still describes the old defect');
+  });
+
+  it('and it names the condition that removes it', () => {
+    assert.match(reason, /zero failed/i);
+  });
+
+  it('nothing about it is an excuse: the leg stays in the matrix and the run stays red', () => {
+    const legs = readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8');
+    assert.match(legs, /^rust\tos\t[^\n]*windows-latest/m);
+    const v = gate({ expected: 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
+      flags: {}, states: {}, jobs: { rust: { result: 'failure' } }, today: '2026-12-22',
+      knownRed: readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8'),
+      legs: readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8') });
+    assert.equal(v.ok, false);
+  });
+});
+
+// MEASURED ON THE FIRST HOSTED RUN OF THE CT BUNDLES. Three refusals read
+// "red and UNKNOWN: <job> / leg not declared in expected-legs.tsv" — compat-all, compat-nested
+// and journeys are CT bundles, and the leg list was CI-only, so no entry could cover them and
+// no leg of theirs was pinned. A job nothing pins cannot be covered, and a red nobody has
+// accounted for is exactly what that message is for; the fix is the declarations, not silence.
+describe('the CT bundles are declared, and their reds are owned', () => {
+  const legs = readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8');
+  const register = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8');
+  const rowsOf = (text) => text.split('\n').filter((l) => l.trim() && !l.startsWith('#') && !l.startsWith('job\t')).map((l) => l.split('\t'));
+
+  it('every CT bundle that has a matrix declares its legs, with the workflow named', () => {
+    const want = { 'compat-all': 'ubuntu-latest,macos-latest,windows-latest',
+      'compat-nested': 'ubuntu-latest,macos-latest,windows-latest',
+      journeys: 'ubuntu-latest' };
+    for (const [job, values] of Object.entries(want)) {
+      const row = rowsOf(legs).find((c) => c[0] === job && c[3] === 'ct.yml');
+      assert.ok(row, `${job} is not declared for ct.yml`);
+      assert.equal(row[2], values, job);
+    }
+  });
+
+  it('and the CI leg rows still say which workflow they are about', () => {
+    for (const c of rowsOf(legs)) assert.match(c[3] || '', /^c[it]\.yml$/, c.join(' '));
+  });
+
+  it('each red CT bundle has a register entry with an owner and an expiry', () => {
+    for (const job of ['compat-all', 'compat-nested', 'journeys']) {
+      const row = rowsOf(register).find((c) => c[0] === job);
+      assert.ok(row, `${job} ran, failed, and no entry names it`);
+      assert.ok(row[2] && row[2] !== '-', `${job} has no owner`);
+      assert.match(row[3], /^\d{4}-\d{2}-\d{2}$/, `${job} has no expiry date`);
+      assert.ok(row[4] && row[4].length > 20, `${job} has no stated reason`);
+    }
+  });
+
+  it('their legs are legs those jobs really declare', () => {
+    const declared = parseLegSets(legs);
+    for (const c of rowsOf(register)) {
+      assert.ok(declared[c[0]], `${c[0]} is in the register and pinned nowhere`);
+      assert.ok(declared[c[0]].includes(c[1]), `${c[0]} leg ${c[1]} is not declared`);
+    }
+  });
+
+  it('a bundle that ran zero cases still fails: nothing is excused by not running', () => {
+    const v = gate({ expected: 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
+      flags: {}, states: {}, jobs: { 'compat-all': { result: 'failure' } },
+      today: '2026-12-22', knownRed: register, legs });
+    assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /compat-all/);
   });
 });

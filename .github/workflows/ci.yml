@@ -122,6 +122,29 @@ jobs:
           if [ ${#suites[@]} -eq 0 ]; then echo "::error::no .github/ci/*.test.mjs suite was found"; exit 1; fi
           echo "automation suites: ${suites[*]}"
           node --test "${suites[@]}"
+      - name: No tracked file is matched by the ignore file
+        # MEASURED AT THE PUSH OF THE TESTER'S COMMIT. `dist/` excluded four fixture files that
+        # the commit carries: added explicitly, so present, but the next file beside them would
+        # have been dropped in silence and `git add .` on a clean checkout would not reproduce
+        # the tree. .github/ci/gitignore-rules.test.mjs evaluates the patterns, which is fast
+        # and reviewable; THIS asks git about the real tree, which cannot be fooled by a path
+        # nobody thought to list. `check-ignore` exits 1 when it matches nothing, which is the
+        # good case here, so the verdict is the output, not the status.
+        #
+        # `--no-index` IS THE WHOLE CHECK. Without it check-ignore consults the index first and
+        # says nothing about a path that is tracked — and every path `ls-files` prints is
+        # tracked, so the step could only ever print nothing. That was the state in which it
+        # was reviewed, and the review was right to refuse it.
+        run: |
+          set +e
+          matched=$(git ls-files | git check-ignore --no-index --stdin)
+          set -e
+          if [ -n "$matched" ]; then
+            echo "::error::these tracked files are matched by .gitignore — the ignore rules contradict the tree"
+            echo "$matched"
+            exit 1
+          fi
+          echo "no tracked file is ignored"
       - name: Publish the content flags from the committed expectations
         id: flags
         run: node .github/ci/content-gate.mjs scan .github/ci/expected-content.tsv .
@@ -661,6 +684,20 @@ jobs:
       # below. While it is absent this job is skipped anyway (its content row is awaiting), so
       # the fallback is reached only in the window where run.mjs exists but has not yet taken
       # over the nested set.
+      - name: Pin the toolchain and build the release engine, before any case
+        # MEASURED ON THE FIRST HOSTED RUN, every system: runtime/compat/http/u21-admission.
+        # test.mjs failed with ENOENT on runtime/target/release/aigentry-runtime. The nested
+        # suites read the engine and no job built it. Reusing the rust leg's artefact would
+        # need a rust job to depend on, and ct.yml has none, so this is the smaller fix: the
+        # same step the rust leg runs, on the same three systems, before anything that runs a
+        # case. No CARGO_TARGET_DIR: the Node route derives the path from the default one.
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup override set 1.94.0
+          cargo build --release --locked
+        working-directory: runtime
+      - name: Prove the engine is at the one path the suites read
+        run: test -x runtime/target/release/aigentry-runtime
       - name: All eleven through the tester's Node runner, when it is there
         id: runner
         if: hashFiles('runtime/compat/run.mjs') != ''

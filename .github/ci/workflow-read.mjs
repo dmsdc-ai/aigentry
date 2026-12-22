@@ -13,8 +13,44 @@ const STEP = /^ {6}- /;
 const KEY = /^ {8}([A-Za-z0-9_-]+):\s*(.*)$/;
 
 // Every job of one workflow file, in file order: { name, env, steps: [{ name, run, uses }] }.
+// The WORKFLOW-level `env:` block — top level, keys at two spaces — which every job inherits
+// without naming it. The review of the previous revision measured it as the first of two ways
+// past the temp-root check, so the reader hands it to every job it returns.
+// REFUSED, NOT GUESSED (the review of the previous revision). An `env:` written in a shape
+// this reader does not implement used to come back as an empty object, which reads exactly
+// like "this job sets nothing" — the one answer that must never be a guess. Every such shape
+// now throws, naming itself, so the suite fails loudly instead of checking nothing.
+function refuseEnvShape(line, where) {
+  const inline = /^\s*env:\s*(\S.*)$/.exec(line);
+  if (inline) {
+    throw new Error(`workflow-read: ${where} uses a flow style env (${inline[1].trim()}), which this reader does not implement: teach it here with a case, do not let it read as an empty block`);
+  }
+}
+
+export function workflowEnv(text) {
+  const out = {};
+  let inside = false;
+  for (const line of String(text).split('\n')) {
+    if (/^env:/.test(line)) {
+      refuseEnvShape(line, 'the workflow-level env');
+      inside = true;
+      continue;
+    }
+    if (/^[A-Za-z]/.test(line)) { inside = false; continue; }
+    if (!inside) continue;
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const e = /^ {2}([A-Za-z0-9_]+):\s*(.*)$/.exec(line);
+    if (e) { out[e[1]] = e[2]; continue; }
+    if (/^ +[A-Za-z0-9_]+:/.test(line)) {
+      throw new Error(`workflow-read: the workflow-level env block has a key at an indent this reader does not implement (${JSON.stringify(line)}): teach it here with a case, do not let it read as an empty block`);
+    }
+  }
+  return out;
+}
+
 export function readJobs(text) {
   const lines = String(text).split('\n');
+  const inherited = workflowEnv(text);
   const jobs = [];
   let job = null;
   let section = null; // 'env' | 'steps' | null
@@ -31,14 +67,14 @@ export function readJobs(text) {
       // this reader is only ever handed the whole file, where `jobs:` comes last.
       if (jobsStarted(lines, line)) {
         closeStep();
-        job = { name: m[1], env: {}, steps: [] };
+        job = { name: m[1], env: {}, steps: [], inherited };
         jobs.push(job);
         section = null;
         continue;
       }
     }
     if (!job) continue;
-    if (/^ {4}env:\s*$/.test(line)) { closeStep(); section = 'env'; continue; }
+    if (/^ {4}env:/.test(line)) { refuseEnvShape(line, `the env of job ${job ? job.name : '(unknown)'}`); closeStep(); section = 'env'; continue; }
     if (/^ {4}steps:\s*$/.test(line)) { closeStep(); section = 'steps'; continue; }
     const jk = /^ {4}([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
     if (jk) { closeStep(); section = null; if (jk[2] !== '') job[jk[1]] = jk[2]; continue; }
@@ -134,4 +170,48 @@ export function sameRecipeClaims(text) {
     if (c) out.push({ job, other: c[1] });
   }
   return out;
+}
+
+// Every place a job can be handed a PRIVATE temp root, as a list of sentences. A hung test
+// that walks the shared temp directory finishes at once under an empty one, and the job goes
+// green with the defect intact — so the check has to look everywhere the variable can be set,
+// not only in a step's `run`. The review of revision 5k measured the gap: the job-level `env:`
+// block, which every step inherits, was invisible to it.
+const TEMP_VARS = ['TMPDIR', 'TMP', 'TEMP', 'RUNNER_TEMP'];
+
+export function setsTempRoot(job) {
+  const found = [];
+  for (const name of TEMP_VARS) {
+    if (Object.prototype.hasOwnProperty.call(job.env || {}, name)) {
+      found.push(`the job env block sets ${name}`);
+    }
+    if (Object.prototype.hasOwnProperty.call(job.inherited || {}, name)) {
+      found.push(`the workflow env block sets ${name}, which this job inherits`);
+    }
+    for (const step of job.steps || []) {
+      const where = step.name || step.uses || 'a step';
+      if (new RegExp(`(^|\\n)\\s*${name}:`).test(step.env || '')) found.push(`the env block of "${where}" sets ${name}`);
+      // The review measured the previous pattern: `echo "TMPDIR=$RUNNER_TEMP/e" >> $GITHUB_ENV`
+      // slipped past it, because the opening quote is none of newline, semicolon, && or space,
+      // and a value written to the environment file reaches every later step. Anything that is
+      // not part of a longer identifier now counts as the start of an assignment.
+      if (new RegExp(`(^|[^A-Za-z0-9_])${name}=`).test(step.run || '')) found.push(`"${where}" sets ${name} in its run`);
+    }
+  }
+  return found;
+}
+
+// A job NEEDS the engine when it runs tests and does something that only makes sense with the
+// engine present: runs `cargo test` in the crate, names the one path the Node route reads, or
+// declares the variable that points at it. Keying on the variable alone (the review of
+// revision 5k) left node-v6 out, which runs the suites that resolve the engine and declares
+// nothing.
+export function needsEngine(job) {
+  if (!(job.steps || []).some(runsTests)) return false;
+  if (Object.prototype.hasOwnProperty.call(job.env || {}, 'AIGENTRY_RUNTIME_BIN')) return true;
+  // Building a release engine is itself the statement that the job needs one: workbench,
+  // journeys and product-entry build it and never name the path again.
+  if (buildsEngine(job)) return true;
+  return (job.steps || []).some((s) => /\bcargo test\b/.test(s.run || '')
+    || /target\/release\/aigentry-runtime/.test(`${s.run || ''}${s.with || ''}`));
 }

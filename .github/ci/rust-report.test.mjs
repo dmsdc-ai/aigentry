@@ -284,3 +284,39 @@ describe('rust-report: an argument that leaves the checkout is refused', () => {
     assert.match(r.out, /tests\/alpha\.rs/);
   });
 });
+
+// MEASURED ON THE FIRST COMPLETE HOSTED WINDOWS RUN, and reported to me by the author of the
+// Windows fixture port. Cargo on Windows prints the target with the platform separator —
+// `Running tests\op_surface.rs (...)` — and the committed table holds `tests/op_surface.rs`.
+// The compare is a string compare, so EVERY target read as both missing and unexpected: 56
+// "listed but did not report" lines and 67 "reported but not listed" lines against 68 binaries
+// that actually ran. The table must stay platform-neutral (a `tests\...` row would break the
+// unix leg), so the normalisation belongs here.
+//
+// These cases could not have caught it before: fixtures/cargo-windows.log was written by hand
+// with forward slashes, which no Windows cargo prints. The fixture is corrected in the same
+// commit, which is what makes every other Windows case in this file mean what it says.
+describe('rust-report: a Windows path separator names the same target', () => {
+  it('the fixture now has the spelling cargo actually prints', () => {
+    assert.match(WINDOWS, /Running tests\\[a-z_]+\.rs \(/);
+    assert.match(WINDOWS, /Running unittests src\\lib\.rs \(/);
+  });
+
+  it('a backslash target is read under its committed, forward-slash name', () => {
+    const report = parse(WINDOWS);
+    const names = report.map((t) => t.target);
+    assert.equal(names.some((n) => n.includes('\\')), false, names.join(', '));
+    assert.ok(names.includes('tests/routes.rs'), names.join(', '));
+  });
+
+  it('so the gate neither loses the row nor invents an unexpected target', () => {
+    const v = check({ report: parse(WINDOWS), expected: readExpected(EXPECTED), os: 'windows-latest', floor: 1 });
+    const text = v.problems.join('\n');
+    assert.equal(/did not report on windows-latest/.test(text), false, text);
+    assert.equal(/is not in .github\/ci\/rust-binaries.tsv/.test(text), false, text);
+  });
+
+  it('and the unix spelling is untouched', () => {
+    assert.ok(parse(UNIX).map((t) => t.target).includes('tests/routes.rs'));
+  });
+});

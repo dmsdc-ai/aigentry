@@ -168,7 +168,16 @@ jobs:
     needs: detect
     if: needs.detect.outputs.journeys == 'true'
     timeout-minutes: 45
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # ONE leg, declared as a matrix on purpose. The leg list pins what a job DECLARES, and
+        # a job with no matrix declares nothing to pin: on the first hosted run this bundle was
+        # red and the gate could only say "leg not declared in expected-legs.tsv", so no
+        # register entry could cover it. One leg named here is one leg that cannot be deleted
+        # or silently widened without the committed list disagreeing.
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
@@ -250,58 +259,41 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
         with: { node-version: '22' }
-      - name: All five fixture packages must be present
-        # Five, not three: the tester — surfaces.test.mjs also reads logger/dist/* and
-        # ptymcp/mcp-server/index.mjs from the same root, and fails ENOENT without them.
+      - name: The log directory, before anything that can fail
+        run: mkdir -p ct-logs
+      - name: Which fixture roots are here, and which are withheld
+        # MEASURED ON THE FIRST HOSTED RUN. This step used to DEMAND five roots and `exit 1`.
+        # Two of them, pty and ptymcp, have never been in the tree — whether they can be
+        # published is their owner's open question — so every leg stopped before a single case
+        # ran, and the upload below found no ct-logs at all. A root nobody has decided to
+        # publish is not a defect in this run: it is a suite that cannot run, and the runner
+        # below names those suites and refuses to count them as passing. This step only
+        # RECORDS what is present, and never decides the job.
         run: |
-          for sub in hub work pty ptymcp logger; do
-            [ -d "runtime/compat/fixtures/$sub" ] || { echo "missing fixture root: $sub"; exit 1; }
+          for sub in hub work pty ptymcp logger sdk; do
+            if [ -d "runtime/compat/fixtures/$sub" ]; then
+              echo "fixture root present: $sub" | tee -a ct-logs/fixture-roots.txt
+            else
+              echo "fixture root withheld, the suites that read it are BLOCKED: $sub" | tee -a ct-logs/fixture-roots.txt
+            fi
           done
-      - name: The seven, through run.sh (Linux and macOS), TAP to a log
-        # the nested-compat finding: windows-latest must NOT call run.sh — Git-Bash hands `exec node`
-        # the MSYS paths its glob produced and Node on Windows will not resolve them. OS_LABEL
-        # via env, so this file still has zero ${{ }} expressions inside any run line.
-        if: runner.os != 'Windows'
+          cat ct-logs/fixture-roots.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: All eleven, through run.mjs, TAP to a log
+        # run.mjs, not run.sh, and on every system: it walks the directory instead of globbing
+        # one level (run.sh silently leaves out http/, sdk/ and stdio/), it needs no shell, so
+        # the Windows path problem that made run.sh unusable there does not arise, it reports
+        # the withheld-fixture suites BLOCKED by name instead of demanding their roots, and it
+        # exits non-zero when zero cases ran — a runner that finds nothing and reports success
+        # is the failure this bundle actually had.
         env:
           OS_LABEL: ${{ matrix.os }}
         run: |
-          mkdir -p ct-logs
           log="ct-logs/compat-$OS_LABEL.tap"
           set +e +o pipefail
-          sh runtime/compat/run.sh runtime/compat/fixtures --test-concurrency=1 | tee "$log"
+          node runtime/compat/run.mjs runtime/compat/fixtures --test-concurrency=1 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
           node .github/ct/summarize.mjs "compat-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
-      - name: The same seven, called directly with native paths (windows-latest)
-        if: runner.os == 'Windows'
-        env:
-          OS_LABEL: ${{ matrix.os }}
-        run: |
-          mkdir -p ct-logs
-          log="ct-logs/compat-$OS_LABEL.tap"
-          # REVISION 5c: DROPPED, back to revision 5's line. the review of revision 5, on the Windows path guard, said this was an
-          # unguarded `pwd -W` in a three-OS matrix; the review of revision 5b withdrew that finding, because
-          # the step carries `if: runner.os == 'Windows'` and is reached on Windows only. The
-          # inline branch 5b added was therefore dead, and a dead branch tells a reader the step
-          # runs elsewhere, which is the thing to avoid. The branch at the `compat-nested` step
-          # below STAYS: that step is gated on `steps.runner.outcome == 'skipped'`, not on the
-          # OS, so there both sides really are reachable.
-          root=$(cd runtime/compat/fixtures && pwd -W)
-          files=(
-            runtime/compat/legacy.test.mjs
-            runtime/compat/portability.test.mjs
-            runtime/compat/recovery.test.mjs
-            runtime/compat/store-characterization.test.mjs
-            runtime/compat/surfaces.test.mjs
-            runtime/compat/telepty-compat.test.mjs
-            runtime/compat/telepty-plan-cli.test.mjs
-          )
-          if [ ${#files[@]} -ne 7 ]; then echo "expected 7 files"; exit 1; fi
-          set +e +o pipefail
-          AIGENTRY_SURFACE_FIXTURE="$root" \
-          AIGENTRY_HUB_FIXTURE="$root/hub" \
-          AIGENTRY_WORK_FIXTURE="$root/work" \
-          AIGENTRY_PTY_FIXTURE="$root/pty" \
-          node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" | tee "$log"
-          node .github/ct/summarize.mjs "compat-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         if: always()
         with:
@@ -330,6 +322,20 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
         with: { node-version: '22' }
+      - name: Pin the toolchain and build the release engine, before any case
+        # MEASURED ON THE FIRST HOSTED RUN, every system: runtime/compat/http/u21-admission.
+        # test.mjs failed with ENOENT on runtime/target/release/aigentry-runtime. The nested
+        # suites read the engine and no job built it. Reusing the rust leg's artefact would
+        # need a rust job to depend on, and ct.yml has none, so this is the smaller fix: the
+        # same step the rust leg runs, on the same three systems, before anything that runs a
+        # case. No CARGO_TARGET_DIR: the Node route derives the path from the default one.
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup override set 1.94.0
+          cargo build --release --locked
+        working-directory: runtime
+      - name: Prove the engine is at the one path the suites read
+        run: test -x runtime/target/release/aigentry-runtime
       - name: All eleven through the tester's Node runner, when it is there
         id: runner
         if: hashFiles('runtime/compat/run.mjs') != ''
@@ -481,6 +487,12 @@ jobs:
             console.log(JSON.stringify(jobs, null, 2));
           '
           node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" .
+      - name: Every leg this workflow declares is still committed
+        # The CI gate has always done this for ci.yml; ct.yml's own bundles were pinned nowhere
+        # until this revision, which is why a red CT bundle could only be reported as "leg not
+        # declared in expected-legs.tsv". The list names its workflow per row and is checked
+        # both ways against the file it is handed.
+        run: node .github/ci/content-gate.mjs legs .github/ci/expected-legs.tsv .github/workflows/ct.yml
       - name: The bundles that depend on no content row must have succeeded
         # MEASURED ON THE FIRST HOSTED RUN. `acceptance` and `flake` were in this list, so
         # they were required whatever the table said — they ran with modules/** absent,

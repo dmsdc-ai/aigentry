@@ -85,7 +85,12 @@ export const realFs = (root = '.') => ({
 //
 // A deliberately small parser, not a YAML library: this repository ships no dependency, and
 // what is needed is two lines per job (`os:` and `node:` inside `matrix:`).
-export function checkLegs({ workflow, expected }) {
+// `which` is the workflow file this list is being read against — 'ci.yml' or 'ct.yml'. Rows
+// name their workflow in a fourth column (measured on the first hosted run of the CT bundles:
+// the list was CI-only, so three CT jobs were pinned nowhere and could only be reported as
+// "leg not declared"). A row with no workflow column is a CI row, which is what every row was
+// before this column existed.
+export function checkLegs({ workflow, expected, which = 'ci.yml' }) {
   const problems = [];
   const lines = String(workflow).split('\n');
   const declared = new Map();
@@ -123,11 +128,12 @@ export function checkLegs({ workflow, expected }) {
   }
   for (const line of String(expected).split('\n')) {
     if (!line.trim() || line.startsWith('#') || line.startsWith('job\t')) continue;
-    const [name, dimension, values] = line.split('\t');
+    const [name, dimension, values, forWorkflow] = line.split('\t').map((c) => (c || '').trim());
+    if ((forWorkflow || 'ci.yml') !== which) continue;
     const want = values.split(',').map((v) => v.trim()).filter(Boolean);
     const got = declared.get(`${name}\u0000${dimension}`);
     if (!got) {
-      problems.push(`expected-legs.tsv names ${name}.${dimension}, which .github/workflows/ci.yml does not declare at all: the job or the matrix dimension was renamed or removed`);
+      problems.push(`expected-legs.tsv names ${name}.${dimension}, which ${which} does not declare at all: the job or the matrix dimension was renamed or removed`);
       continue;
     }
     for (const leg of want) {
@@ -292,7 +298,14 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
     }
     // awaiting
     if (present) {
-      problems.push(`${row.piece} is present in the checkout but its row still says awaiting: update expected-content.tsv (set state to landed) so the gate starts requiring its job`);
+      // MEASURED ON THE FIRST HOSTED RUN OF THE COMPAT LEGS. This line used to give one
+      // instruction — set the state to landed — and a controller can have the opposite reason:
+      // the content is here and its consumers cannot run until a named commit arrives, so the
+      // row is HELD awaiting on purpose. The verdict is unchanged either way (the run is red
+      // and the leg still runs, because the flags come from the tree, not from this column);
+      // what changes is that the line no longer tells a reader to undo a decision. The row's
+      // own note says which of the two it is.
+      problems.push(`${row.piece} is present in the checkout but its row says awaiting: either it has landed and the row must say so, or it is being held awaiting a named condition — the row's note says which, and until it says landed the gate does not require its job. Note: ${row.note || '(none)'}`);
     }
     if (!row.expiry) {
       problems.push(`${row.piece} is awaiting with no expiry date, so nothing would ever make this row expire`);
@@ -345,7 +358,11 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
       problems.push(`known-red.tsv still names ${job} (${leg}) as red, but ${job} concluded success: remove the entry in the commit that fixed it`);
       continue;
     }
-    named.add(job);
+    // REVIEW NOTE OF THE PREVIOUS REVISION. `named` is what suppresses the red-and-UNKNOWN
+    // line below, and only a `red` entry earns that: it is a leg somebody owns. An
+    // `unmeasured` entry says the opposite — nobody knows what this job's legs did — so it
+    // must not stand in for an unaccounted red on another leg of the same job.
+    if (legState === 'red') named.add(job);
     if (legSets) {
       const declared = legSets[job];
       if (!declared) {
@@ -457,7 +474,10 @@ export function cli(argv, root = repoRoot()) {
     // `legs <expected-legs.tsv> <workflow.yml>`: the declared matrix legs, pinned by name.
     const wf = inRepo(second, 'file');
     if (!wf.ok) return EXIT_OUTSIDE_REPO;
-    const problems = checkLegs({ workflow: readFileSync(wf.path, 'utf8'), expected });
+    // Which workflow this is, by its own name, so the rows about the OTHER one are not read
+    // as missing from this one.
+    const which = wf.path.split('/').pop();
+    const problems = checkLegs({ workflow: readFileSync(wf.path, 'utf8'), expected, which });
     for (const p of problems) console.log(`::error::matrix legs: ${p}`);
     console.log(problems.length ? 'matrix legs: REFUSED' : 'matrix legs: every committed leg is still declared');
     return problems.length ? 1 : 0;

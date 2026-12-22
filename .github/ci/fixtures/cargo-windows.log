@@ -1,23 +1,23 @@
    Compiling aigentry-runtime v0.1.0 (D:\a\aigentry\aigentry\runtime)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 58.77s
-     Running unittests src/lib.rs (target\debug\deps\aigentry_runtime-9a71c4f0e8b23d15.exe)
+     Running unittests src\lib.rs (target\debug\deps\aigentry_runtime-9a71c4f0e8b23d15.exe)
 
 running 527 tests
 test policy::tests::refuses_unknown_op ... ok
 test result: ok. 527 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.88s
 
-     Running unittests src/main.rs (target\debug\deps\aigentry_runtime-5e30b7a1c6d94f82.exe)
+     Running unittests src\main.rs (target\debug\deps\aigentry_runtime-5e30b7a1c6d94f82.exe)
 
 running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 
-     Running tests/routes.rs (target\debug\deps\routes-b4c82e19f7a03d6e.exe)
+     Running tests\routes.rs (target\debug\deps\routes-b4c82e19f7a03d6e.exe)
 
 running 50 tests
 test route_reach_all ... ok
 test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
 
-     Running tests/host_attempt.rs (target\debug\deps\host_attempt-c17f29e4b508a3d6.exe)
+     Running tests\host_attempt.rs (target\debug\deps\host_attempt-c17f29e4b508a3d6.exe)
 
 running 0 tests
 

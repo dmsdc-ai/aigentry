@@ -309,3 +309,18 @@ describe('gen-rust-binaries: an argument that leaves the checkout is refused', (
     assert.match(r.out, /tests\/a\.rs/);
   });
 });
+
+// THE OTHER HALF OF THE WINDOWS SEPARATOR DEFECT, stated rather than changed. rust-report.mjs
+// now normalises `tests\x.rs` to the table's spelling, because it must read logs from every
+// leg. This generator must NOT: the table it writes is committed and platform-neutral, and a
+// `tests\...` row would fail the unix leg. It is run on the ubuntu leg alone, and handed a
+// Windows log it refuses loudly instead of writing rows nobody can use.
+describe('gen-rust-binaries: a Windows log is refused, not silently converted', () => {
+  it('fails, naming the absence of a target, rather than producing backslash rows', () => {
+    const windows = logFor([['unittests src/lib.rs', 5], ['tests/alpha.rs', 3]]).replace(/Running (\S+)/g, (m, t) => `Running ${t.replace(/\//g, '\\')}`);
+    assert.match(windows, /Running tests\\alpha\.rs/);
+    // The refusal it gives: a result line arrives with no target before it, because no
+    // `Running` line matched. Loud and about the log, which is what a reader needs.
+    assert.throws(() => measureLog(windows), /has no target before it/);
+  });
+});

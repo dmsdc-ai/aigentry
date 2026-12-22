@@ -2219,8 +2219,10 @@ mod tests {
             task: &str,
             attempt: &str,
             kind: &str,
-        ) -> Result<crate::attempt_store::Dispatch, JournalRefusal> {
-            use crate::attempt_store::Dispatch;
+        ) -> Result<crate::attempt_dispatch::Dispatch, JournalRefusal> {
+            // The answer, not the store that records it: a double needs the
+            // plain data and nothing of the platform the store rests on.
+            use crate::attempt_dispatch::Dispatch;
             let k = Self::key(task, attempt, kind);
             if self.departed.borrow().contains(&k) {
                 return Ok(Dispatch::Sent);
@@ -2390,6 +2392,7 @@ mod tests {
     /// exclusively under this build's own target dir — never beside the
     /// sources, never a shared temp dir, never a home. Pid and a counter in the
     /// name so parallel tests cannot collide.
+    #[cfg(unix)]
     fn journal_root() -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -2413,6 +2416,7 @@ mod tests {
     }
 
     /// The real journal, opened on a real directory. No double.
+    #[cfg(unix)]
     fn real_journal(root: &std::path::Path) -> crate::attempt_store::Journal {
         crate::attempt_store::Journal::open(root).expect("journal opens on a private root")
     }
@@ -2600,6 +2604,7 @@ mod tests {
     }
 
     /// One durable run over a real journal root and real policy evidence.
+    #[cfg(unix)]
     fn durable_real(
         root: &std::path::Path,
     ) -> DurableProviderRun<MockPolicy, MockProvider, crate::attempt_store::Journal> {
@@ -2614,6 +2619,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_completed_attempt_stays_blocked_after_an_independent_reopen() {
         let root = journal_root();
@@ -2643,6 +2649,7 @@ mod tests {
         assert_eq!(second.sends(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_pending_reservation_on_disk_blocks_and_is_never_resumed() {
         let root = journal_root();
@@ -2674,6 +2681,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_reservation_does_not_cross_keys() {
         let root = journal_root();
@@ -2707,6 +2715,7 @@ mod tests {
 
     // ─────────────────── W4b: the authority gate (real PolicyEngine) ────────
 
+    #[cfg(unix)]
     #[test]
     fn no_dispatch_without_a_current_permitted_capability() {
         let root = journal_root();
@@ -2735,6 +2744,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_dispatch_for_a_foreign_scope() {
         let root = journal_root();
@@ -2756,6 +2766,7 @@ mod tests {
         assert_eq!(r.sends(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_dispatch_for_a_target_outside_the_grant() {
         let root = journal_root();
@@ -2778,6 +2789,7 @@ mod tests {
         assert_eq!(r.sends(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_permitted_dispatch_consumes_its_permit_and_cannot_repeat() {
         let root = journal_root();
@@ -2859,6 +2871,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_dispatch_leaves_the_reservation_pending_and_sends_nothing_more() {
         let root = journal_root();
@@ -2907,6 +2920,7 @@ mod tests {
         g
     }
 
+    #[cfg(unix)]
     #[test]
     fn authority_for_one_attempt_does_not_dispatch_another() {
         let root = journal_root();
@@ -2949,6 +2963,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_read_permit_does_not_mint_an_egress() {
         let root = journal_root();
@@ -2973,6 +2988,7 @@ mod tests {
         assert_eq!(r.sends(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_host_other_than_the_bound_one_is_refused_even_when_granted() {
         let root = journal_root();
@@ -3000,6 +3016,7 @@ mod tests {
         assert_eq!(r.sends(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_provider_other_than_the_bound_one_is_refused() {
         let root = journal_root();

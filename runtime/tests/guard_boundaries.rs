@@ -1,3 +1,6 @@
+#![cfg(unix)]
+//! Unix-only: it names `writer`, which is `#[cfg(unix)]` in `lib.rs` — it
+//! rests on `0700` modes, `uid`, `(dev, ino)` and advisory file locks.
 //! Independent acceptance for G05 / C07 / C08 — blockers B1 and B2.
 //!
 //! Public APIs only: nothing here reaches into a private field, and the modules

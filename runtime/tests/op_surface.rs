@@ -135,6 +135,11 @@ const PINNED_OPS: &[&str] = &[
     // whose vocabulary is still provisional must not become a public name.
     "resume-plan",
     "failure",
+    // Three more of the same shape: a capability judgement, a read-only
+    // query and a handoff plan. Each decides over facts its caller states,
+    // reaches nothing, and is engine-only.
+    "capability",
+    "handoff",
 ];
 
 /// The arm count itself, pinned separately from the names. A second name added
@@ -147,7 +152,7 @@ const PINNED_OPS: &[&str] = &[
 /// merged total is the base plus the number of arms, not the largest of the
 /// expectations. This constant is the merged total, and it is allowed to go
 /// down: an arm withdrawn until its slice is re-cut lowers it.
-const PINNED_ARM_COUNT: usize = 44;
+const PINNED_ARM_COUNT: usize = 46;
 
 fn lib_source() -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
@@ -800,6 +805,8 @@ const ENGINE_ONLY_OPS: &[&str] = &[
     // here; until then the engine reaches them and nothing else does.
     "resume-plan",
     "failure",
+    "capability",
+    "handoff",
     // Three accepted units, arms only. Each is engine-only by its own
     // request: the arm now, the generic-route name later and only after the
     // engine reviewer accepts the module. None of them joined `ALLOWED_OPS`.

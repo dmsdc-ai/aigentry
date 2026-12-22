@@ -1,3 +1,8 @@
+#![cfg(unix)]
+//! Unix-only, like every journal-backed suite here: it names
+//! `attempt_store`, `participant_confirmation` and `participant_selection_op`,
+//! all `#[cfg(unix)]` in `lib.rs`. Without this header the hosted Windows leg
+//! cannot compile the test target at all.
 //! U26b — the confirmation is a durable row, not a derived token.
 //!
 //! The ten cases of `in/gapd7/U26b-confirmation-record.md`, in its order.

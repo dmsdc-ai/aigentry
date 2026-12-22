@@ -9,6 +9,10 @@ pub mod backup;
 pub mod candidate_verdict;
 pub mod candidate_verdict_op;
 // Capture inventory, in alphabetical position.
+// What a stated capability amounts to, and its JSON boundary. A judgement
+// over facts the caller supplies; nothing is contacted and nothing is read.
+pub mod capability;
+pub mod capability_op;
 pub mod capture_store;
 pub mod capture_store_op;
 pub mod cli_route;
@@ -107,6 +111,9 @@ pub mod participant_selection;
 pub mod participant_selection_op;
 // Whether an HTTP request is admissible against what the caller declared.
 // The op decides; it sends nothing and opens no socket.
+// What a handoff between two attempts would take, decided from stated facts.
+pub mod handoff;
+pub mod handoff_op;
 pub mod http_request;
 pub mod http_request_op;
 pub mod precheck;
@@ -114,6 +121,10 @@ pub mod project_plan;
 pub mod project_plan_op;
 pub mod proof_report;
 pub mod proof_report_op;
+// A read-only query kernel and its boundary: it answers over the records the
+// caller hands it and opens nothing of its own.
+pub mod query;
+pub mod query_op;
 pub mod reconcile;
 pub mod reconcile_op;
 pub mod records;
@@ -290,6 +301,18 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // provisional vocabulary must not become a public name.
         "resume-plan" => resume_plan_op::dispatch(op, payload),
         "failure" => failure_op::dispatch(op, payload),
+        // Three more pure kernels behind their own boundaries, engine-only
+        // for the same reason: each is reachable to the engine's callers and
+        // to no generic route, which is the route reviewer's ruling to make
+        // and not these units' to assume.
+        "capability" => capability_op::dispatch(op, payload),
+        "handoff" => handoff_op::dispatch(op, payload),
+        // The query boundary has **no arm**, deliberately: `events.rs` pins
+        // that the bare name `query` routes nowhere, so taking the name here
+        // would settle a question between two owners by fiat. The modules
+        // are compiled and their cases run; a caller holding the engine
+        // reaches `query_op::dispatch` directly, which is what engine-only
+        // means. One line restores the arm once the name is ruled on.
         // The platform answer. These four names exist in this engine and are
         // routed on Unix; on a target without the journal they are not
         // available. Saying that is not the same as `unknown_op`, which a

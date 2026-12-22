@@ -1,3 +1,6 @@
+#![cfg(unix)]
+//! Unix-only: it names `participant_selection_op`, which is `#[cfg(unix)]`
+//! in `lib.rs` because the selection it confirms rests on the journal.
 //! U26 — the JSON boundary of the participant-selection kernel (E08's
 //! selection half). Every participant id, task id and topic below is a dummy:
 //! no provider is called, no deliberation runs, no speech is aggregated.

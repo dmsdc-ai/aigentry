@@ -2841,6 +2841,7 @@ mod tests {
 
     /// A real, private, owner-only, canonical journal root under this build's
     /// own directory. Never beside the sources, never a shared temp dir.
+    #[cfg(unix)]
     fn journal_root() -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -2862,10 +2863,12 @@ mod tests {
         std::fs::canonicalize(&root).expect("canonical")
     }
 
+    #[cfg(unix)]
     fn real_journal(root: &std::path::Path) -> crate::attempt_store::Journal {
         crate::attempt_store::Journal::open(root).expect("journal opens")
     }
 
+    #[cfg(unix)]
     fn durable_real(
         root: &std::path::Path,
         dummy: Dummy,
@@ -2877,6 +2880,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_created_session_stays_blocked_after_an_independent_reopen() {
         let root = journal_root();
@@ -2901,6 +2905,7 @@ mod tests {
         assert_eq!(second.inner_mut().calls().create, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_pending_creation_on_disk_blocks_and_is_not_retried() {
         let root = journal_root();
@@ -2924,6 +2929,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_lost_ack_leaves_the_reservation_pending_for_reading_not_recreating() {
         let root = journal_root();
@@ -2946,6 +2952,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_creation_without_a_current_permitted_capability() {
         let root = journal_root();
@@ -2968,6 +2975,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_creation_for_a_tool_outside_the_grant() {
         let root = journal_root();
@@ -2989,6 +2997,7 @@ mod tests {
         assert_eq!(c.inner_mut().calls().create, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_permitted_tool_does_not_authorise_a_different_plan_command() {
         let root = journal_root();
@@ -3016,6 +3025,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn authority_for_one_attempt_does_not_create_for_another() {
         let root = journal_root();
@@ -3056,6 +3066,7 @@ mod tests {
     // for every entry a crate caller still has — the two durable methods — by
     // counting what the transport was asked for, not by reading the code.
 
+    #[cfg(unix)]
     #[test]
     fn the_reconcile_entry_reads_nothing_before_it_is_authorised() {
         let root = journal_root();
@@ -3075,6 +3086,7 @@ mod tests {
         assert_eq!(calls.create, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_reconcile_entry_reads_nothing_when_the_ask_is_for_another_action() {
         let root = journal_root();
@@ -3096,6 +3108,7 @@ mod tests {
         assert_eq!(calls.info, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_create_entry_reads_nothing_before_it_is_authorised() {
         let root = journal_root();
@@ -3964,6 +3977,7 @@ mod tests {
 
     /// A journal whose `reserve` takes time — which is what `O_EXCL` plus an
     /// fsync does. Everything else is the real journal's answer.
+    #[cfg(unix)]
     struct SlowJournal {
         inner: crate::attempt_store::Journal,
         clock: SharedClock,
@@ -3972,6 +3986,7 @@ mod tests {
         cost_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
     }
 
+    #[cfg(unix)]
     impl crate::provider::AttemptJournal for SlowJournal {
         fn status(
             &self,
@@ -4050,6 +4065,7 @@ mod tests {
     }
 
     /// A durable client whose journal reservation costs `cost_ms`.
+    #[cfg(unix)]
     fn durable_slow(
         root: &std::path::Path,
         dummy: Dummy,
@@ -4074,6 +4090,7 @@ mod tests {
     ///
     /// The evidence here lasts 50 ms and the reservation costs 80 ms, so the
     /// proof is gone by the time anything is sent.
+    #[cfg(unix)]
     #[test]
     fn a_submit_whose_evidence_lapses_during_the_reservation_is_refused() {
         let root = journal_root();
@@ -4154,6 +4171,7 @@ mod tests {
     /// The reviewer's sequence exactly: deliver nothing; let `submit_durable`
     /// reserve and then refuse under lapsed evidence; settle on a pre-existing
     /// marker. Today that answers `Done(true)` and writes `Completed`.
+    #[cfg(unix)]
     #[test]
     fn a_refused_submit_must_not_be_settleable_as_a_succeeded_one() {
         let root = journal_root();
@@ -4258,6 +4276,7 @@ mod tests {
     ///
     /// The contrast is the point: `submit_durable` reserves, delivery does not,
     /// and the spec asks for serialization of 제출 only (`../in/D.md:49`).
+    #[cfg(unix)]
     #[test]
     fn a_delivery_needs_no_durable_record_and_cannot_submit() {
         let root = journal_root();

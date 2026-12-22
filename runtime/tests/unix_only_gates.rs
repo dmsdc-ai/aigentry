@@ -104,14 +104,27 @@ fn regions(source: &str) -> Vec<Region> {
             });
             continue;
         }
+        // Another attribute of the same item: the gate is still waiting for
+        // the item itself. `#[cfg(unix)]` above `#[test]` gates the case, and
+        // reading the `#[test]` as the item would hand the body back to the
+        // enclosing region and call a gated case an ungated one.
+        if text.starts_with("#[") {
+            continue;
+        }
         let opens = text.matches('{').count() as i32 - text.matches('}').count() as i32;
-        if let Some(region) = pending.take() {
-            if opens > 0 {
+        if opens > 0 {
+            if let Some(region) = pending.take() {
                 stack.push((depth, region));
             }
-            // An attribute on a one-line item (`#[cfg(unix)] use x;`) needs no
-            // region: that single line was already classified above.
+        } else if text.ends_with(';') {
+            // A one-line item (`#[cfg(unix)] use x;`): already classified
+            // above, and the gate ends with it.
+            pending = None;
         }
+        // Otherwise the item has not opened yet — a signature wrapped over
+        // several lines is still the same item, and the gate waits for its
+        // brace. Dropping it here would leave the body ungated and the
+        // return type, where the Unix-only name usually sits, with it.
         depth += opens;
         while let Some((opened_at, _)) = stack.last() {
             if depth <= *opened_at {
@@ -235,17 +248,11 @@ fn the_test_only_debt_is_named_and_only_shrinks() {
     // `cargo build` on Windows but not for `cargo test`, so the hosted leg
     // gets a library it cannot exercise. Listed by name so the distance left
     // is always the real one — an entry that stops being true must go.
-    const TEST_ONLY_UNIX_REACHES: &[&str] = &[
-        "provider reaches crate::attempt_store",
-        "provider reaches std::os::unix",
-        "provider reaches PermissionsExt",
-        "provider reaches from_mode(",
-        "roots reaches std::os::unix",
-        "session_client reaches crate::attempt_store",
-        "session_client reaches std::os::unix",
-        "session_client reaches PermissionsExt",
-        "session_client reaches from_mode(",
-    ];
+    // Empty, and it stays empty: a new reach is gated at the item, not added
+    // here. The assertion below runs both ways whatever the length, so an
+    // entry added back has to be true, and one that stops being true has to
+    // go.
+    const TEST_ONLY_UNIX_REACHES: &[&str] = &[];
 
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for reach in all_reaches() {
@@ -322,7 +329,22 @@ fn arm_names(lib: &str) -> (BTreeSet<String>, BTreeSet<String>) {
             continue;
         };
         let names = pattern.split('"').skip(1).step_by(2).map(str::to_string);
-        if which == "on" && body.contains("_op::dispatch(") {
+        // A match arm's pattern is op names and nothing else. Without this
+        // check a gated `fn` whose body happens to contain a `=>` is read as
+        // an arm and its string literals as op names.
+        let is_arm = pattern
+            .split('"')
+            .step_by(2)
+            .all(|between| between.trim().chars().all(|c| c == '|'));
+        if !is_arm {
+            gate = None;
+            arm.clear();
+            continue;
+        }
+        // Any call shape, not just `_op::dispatch(`. An arm whose body calls
+        // `handle`, `observe` or anything else serves the name just as much,
+        // and matching one spelling let the others past this case unseen.
+        if which == "on" && body.contains('(') {
             routed.extend(names);
         } else if which == "off" && body.contains("op_not_available_on_platform") {
             answered.extend(names);
@@ -331,4 +353,58 @@ fn arm_names(lib: &str) -> (BTreeSet<String>, BTreeSet<String>) {
         arm.clear();
     }
     (routed, answered)
+}
+
+/// Every integration test that names a Unix-only module says so in its own
+/// header.
+///
+/// The reach ratchet above reads `src/` only, so the one thing it could not
+/// see was the test leg itself: an ungated file in `tests/` that imports a
+/// `#[cfg(unix)]` module fails to compile on Windows exactly as a `src`
+/// module would, and the suite built to catch that class was blind to half
+/// of it. A whole-file `#![cfg(unix)]` is the honest gate here — the file is
+/// *about* the journal — and it keeps every case running on unix.
+#[test]
+fn every_test_file_that_names_a_unix_only_module_is_gated_as_one() {
+    let (gated, _) = declarations();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut ungated: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("the tests directory is readable") {
+        let path = entry.expect("a directory entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("test file is readable");
+        // Comments are dropped first, so a module merely *named in prose* is
+        // not read as an import of it.
+        let code: String = source
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| !line.starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if source.contains("#![cfg(unix)]") {
+            continue;
+        }
+        let named: Vec<&String> = gated
+            .iter()
+            .filter(|m| {
+                code.contains(&format!("aigentry_runtime::{m}::"))
+                    || code.contains(&format!("aigentry_runtime::{m};"))
+                    || code.contains(&format!("aigentry_runtime::{m},"))
+                    || code.contains(&format!("aigentry_runtime::{m}}}"))
+                    || code.contains(&format!("aigentry_runtime::{m} "))
+            })
+            .collect();
+        if !named.is_empty() {
+            let file = path.file_name().expect("a file name").to_string_lossy();
+            ungated.push(format!("{file} names {named:?}"));
+        }
+    }
+    ungated.sort();
+    assert!(
+        ungated.is_empty(),
+        "these test files name a Unix-only module and carry no `#![cfg(unix)]` \
+         header, so the whole test leg fails to build off Unix: {ungated:#?}"
+    );
 }

@@ -21,9 +21,9 @@
 # would agree today but is not required to (a count may legitimately differ per OS), and
 # windows-latest certainly differs — a unix_only crate is not built there at all. The other
 # legs are gated on the ROWS by rust-report.mjs, not on the file's bytes.
-# targets: 59 (8 unix-only), 1563 #[test] attributes in the tree
-# measured total: 1557 passed, 0 failed over 59 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
-# floor: 1401 (0.9 of the measured total; rust-report.mjs reads this line)
+# targets: 61 (8 unix-only), 1587 #[test] attributes in the tree
+# measured total: 1581 passed, 0 failed over 61 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
+# floor: 1422 (0.9 of the measured total; rust-report.mjs reads this line)
 target	kind	unix_only	min_passed	win_min_passed	note
 unittests src/lib.rs	lib	no	560	1	560 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 unittests src/main.rs	bin	no	0	0	0 #[test]
@@ -50,7 +50,9 @@ tests/install_steps.rs	test	no	16	16	16 #[test]
 tests/install_steps_op.rs	test	no	14	14	14 #[test]
 tests/integrity_op.rs	test	no	18	18	18 #[test]
 tests/integrity_scope.rs	test	no	6	6	6 #[test]
-tests/isolation_env.rs	test	no	36	36	36 #[test]
+tests/isolation_admit_op.rs	test	no	8	8	8 #[test]
+tests/isolation_admit_surface.rs	test	no	2	2	2 #[test]
+tests/isolation_env.rs	test	no	50	50	50 #[test]
 tests/isolation_op.rs	test	no	8	8	8 #[test]
 tests/journal_recovery.rs	test	yes	76	0	76 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/observation_record.rs	test	yes	14	0	14 #[test]; crate-level #![cfg(unix)]: absent on Windows

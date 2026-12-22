@@ -212,7 +212,7 @@ fn children(value: Option<&Value>) -> Result<Children, &'static str> {
     }
 }
 
-fn read_attempt(obj: &Map<String, Value>) -> Result<Attempt, &'static str> {
+pub(crate) fn read_attempt(obj: &Map<String, Value>) -> Result<Attempt, &'static str> {
     let separations = match obj.get("separation") {
         None | Some(Value::Null) => BTreeMap::new(),
         Some(Value::Object(rows)) => {
@@ -310,6 +310,15 @@ fn reason_json(reason: &Reason) -> Value {
         Reason::PreExistingServiceDisturbed => json!({"reason": "pre_existing_service_disturbed"}),
         Reason::ForeignChildPresent => json!({"reason": "foreign_child_present"}),
         Reason::ResourceAlreadyAssigned => json!({"reason": "resource_already_assigned"}),
+        // The claims, by the names the table holds. No holder: naming one
+        // tells a harness about another's run.
+        Reason::ClaimsTakenByAnother(claims) => json!({
+            "reason": "claims_taken_by_another", "claims": claims}),
+        // The fault is named: the operator reading this has a different
+        // errand for each of them.
+        Reason::ClaimTableFault(fault) => {
+            json!({"reason": "claim_table_fault", "fault": fault.name()})
+        }
         Reason::PlatformUnstated => json!({"reason": "platform_unstated"}),
     }
 }
@@ -324,7 +333,7 @@ fn reselection_json(reselection: &Reselection) -> Value {
 
 /// The answer, under the kernel's own names. `adopt` is a value of the
 /// decision, and this op records nothing: see the module doc.
-fn render(decision: &Decision) -> Value {
+pub(crate) fn render(decision: &Decision) -> Value {
     let mut out = Map::new();
     out.insert("section".to_string(), json!("H07"));
     out.insert("adopt".to_string(), json!(decision.is_adopt()));

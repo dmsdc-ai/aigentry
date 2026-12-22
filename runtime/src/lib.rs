@@ -41,12 +41,11 @@ pub mod init_diagnosis_op;
 pub mod install_steps;
 pub mod install_steps_op;
 pub mod isolation;
-// The isolation admission op is held, not refused. Its module is written
-// against `isolation::{ClaimTable, admit_in}`, and the `isolation.rs` in this
-// tree offers `Holding` and `admit(…, &mut Ledger)` instead, so the module
-// would not compile. Placing it is one line — this one — once a matching
-// `isolation.rs` is in the tree.
-// pub mod isolation_admit_op;
+// The admission op. It is declared, and it has no arm below: its entry point
+// needs a `&mut dyn ClaimTable` from whoever owns the table, and the generic
+// route owns none. It writes, so it stays off the route's allow-list as well,
+// by the same rule that keeps `backup-state` off it.
+pub mod isolation_admit_op;
 // The integrity slice. `integrity_scope` is the per-target-kind
 // table the op reads: an unread kind permits nothing, which is the condition
 // on this name being reachable at all.

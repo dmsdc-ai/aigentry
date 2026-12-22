@@ -332,8 +332,18 @@ pub enum Reason {
     ForeignChildPresent,
     /// Another live attempt already holds this service or store.
     ResourceAlreadyAssigned,
+    /// Another attempt holds exactly these claims, named. The holder is not
+    /// named: that would tell one harness about another's run. Answered where
+    /// the table reported the collision, so the names are the table's own.
+    ClaimsTakenByAnother(Vec<String>),
     /// The target OS or CPU was not stated.
     PlatformUnstated,
+    /// The claim table could not be read or written, so whether another
+    /// attempt holds these claims is unknown. A refusal, never a hold and
+    /// never an adoption: a faulting table must not read as an empty one
+    /// at all. **It carries which fault it was**: the operator
+    /// reading this reason has a different errand for each.
+    ClaimTableFault(TableFault),
 }
 
 /// What the attempt may bind instead, when a port is occupied.
@@ -603,6 +613,294 @@ fn judge_ports(plan: &PortPlan) -> (Vec<Reason>, Option<Reselection>) {
     )
 }
 
+/// Why the claim table could not be read or written.
+///
+/// One `Unreadable` for all of these would say that from the kernel's side a
+/// table it cannot read is a table it cannot read. But the *operator* is the
+/// reader of this word, and the errands are opposite: a
+/// table that was never created is a setup step, a damaged one is a recovery,
+/// a lost lease is a retry, an unwritten record is a disk, and a platform that
+/// does not support one at all is none of those. Sending somebody after a
+/// damaged file that never existed is the failure this enum caused.
+///
+/// What every variant still has in common, and what no variant may ever be
+/// read as: **not an empty table, and not a grant.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TableFault {
+    /// No table has ever been created at this location. Nothing is wrong with
+    /// it; it is not there. The errand is to create one.
+    NeverCreated,
+    /// A write did not complete. What was there before may be whole — the
+    /// implementor's publication rule decides — but this attempt is not
+    /// recorded, so no grant may be handed out for it.
+    NotWritten,
+    /// The exclusive window over the table was lost or could not be taken, so
+    /// read-modify-write cannot be made atomic against other tenants. The
+    /// errand is to retry, or to find what holds the lease.
+    LeaseLost,
+    /// This platform has no implementation of a claim table. Not a broken
+    /// file: there is nothing here to repair, and nothing to adopt against.
+    UnsupportedOnPlatform,
+    /// A table is there and was read, and what came back is not a table. The
+    /// errand is recovery.
+    Damaged,
+    /// The table is there and this process may not read or write it. Nothing
+    /// is broken and nothing is missing: the errand is whose identity the
+    /// runner has, or the mode on the file. Never [`TableFault::Damaged`] —
+    /// sending somebody to recover a file they were merely not allowed to
+    /// open is the same mistake one word for every fault used to make.
+    PermissionDenied,
+    /// The storage underneath failed mid-call — the read or the write did not
+    /// finish, and the contents are unknown rather than known-bad. The errand
+    /// is the device, not the file.
+    StorageFailed,
+    /// Something is at the table's path, and it is not a thing worth
+    /// following: a symlink, a junction, or any other redirection an
+    /// implementor refuses to chase. The errand is who put it there — a
+    /// question about the path, not about any table's contents.
+    PathNotTrusted,
+}
+
+impl TableFault {
+    /// The operator-facing word. A closed vocabulary, like every other name
+    /// this kernel answers with.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            TableFault::NeverCreated => "never_created",
+            TableFault::NotWritten => "not_written",
+            TableFault::LeaseLost => "lease_lost",
+            TableFault::UnsupportedOnPlatform => "unsupported_on_platform",
+            TableFault::Damaged => "damaged",
+            TableFault::PermissionDenied => "permission_denied",
+            TableFault::StorageFailed => "storage_failed",
+            TableFault::PathNotTrusted => "path_not_trusted",
+        }
+    }
+}
+
+/// Why an admission could not record its claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmitFault {
+    /// Another attempt holds these claims. The claims are named; the holder is
+    /// not, because naming it tells one harness about another's run.
+    Taken(Vec<String>),
+    /// The table could not be read or written at all.
+    Table(TableFault),
+    /// The attempt's own id is not a label, so the table refused to record
+    /// it. A malformed **request**, not a fault of the table: the storage is
+    /// fine and accusing it sends an operator to the wrong place. The kernel
+    /// checks this before ever calling a table, so an implementor answering
+    /// it is a second line of defence, not the first.
+    IdNotALabel,
+}
+
+/// Who holds which claim, as one read of the table.
+pub type Claims = BTreeMap<String, String>;
+
+/// What liveness says about a holder. The kernel owns no clock and no
+/// heartbeat: expiry is somebody else's observation, presented here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liveness {
+    /// Nobody looked. Never an expiry.
+    NotObserved,
+    /// Observed running.
+    Alive,
+    /// The liveness owner declares this holder gone. The only word that
+    /// expires a claim.
+    DeadDeclaredByLivenessOwner,
+}
+
+/// What an expiry attempt did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiry {
+    /// The holder's claims were dropped.
+    Expired,
+    /// Nobody stated whether the holder is alive. Nothing was dropped.
+    RefusedLivenessNotStated,
+    /// The holder is alive. Nothing was dropped.
+    RefusedHolderIsAlive,
+    /// Declared dead, and holding nothing.
+    NoSuchHolder,
+    /// The table dropped the claims but did not say what it recorded against
+    /// them. Refused rather than reported: an expiry nobody can account for
+    /// afterwards is indistinguishable from a theft.
+    RefusedReasonNotRecorded,
+    /// The authority presented belongs to an adoption this table has
+    /// superseded — the name is held again, by a later grant. Nothing was
+    /// dropped.
+    RefusedGrantSuperseded,
+}
+
+/// Why a sweep says this holder's claims may be dropped.
+///
+/// A closed vocabulary, and recorded by the table: an expiry nobody can
+/// account for afterwards is the one an operator cannot tell from a theft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SweepReason {
+    /// The liveness owner declared the holder gone. The only word [`expire`]
+    /// accepts, and the only one it mints a warrant from.
+    DeclaredDeadByLivenessOwner,
+}
+
+/// On whose authority a holder's claims are dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpiryBasis {
+    /// The holder handed back its own receipt. Nobody else's word is needed:
+    /// it is giving up what it holds.
+    HolderReceipt,
+    /// The engine swept it, on the liveness owner's declaration, for this
+    /// stated reason.
+    LivenessSweep { reason: SweepReason },
+}
+
+/// What a table did with a warrant, in its own words.
+///
+/// An expiry that reports nothing is an expiry nobody can account for
+/// afterwards, which is indistinguishable from a theft. So the table says
+/// which of the three happened, and when it dropped claims it hands back the
+/// reason it **recorded** — not the reason it was given. The caller compares
+/// the two, which is the only way a doc comment's "must record" becomes
+/// something an implementor cannot quietly skip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expired {
+    /// The claims were dropped, and this is the reason written down with
+    /// them.
+    Recorded { reason: String },
+    /// That holder holds nothing. Nothing was dropped and nothing recorded.
+    NoSuchHolder,
+    /// The warrant names an adoption this table has already superseded: the
+    /// name is held again, by a later grant. Nothing was dropped.
+    GrantSuperseded,
+}
+
+/// Permission to drop one holder's claims, and the record of who gave it.
+///
+/// `expire_holder` used to take a bare `test_id`: a name any caller can write, so anyone holding a
+/// `&mut dyn ClaimTable` — the admission boundary included — could clear
+/// somebody else's claims and then be adopted legitimately. That is the h7f
+/// hole again, on the other method.
+///
+/// A warrant has private fields and **no public constructor**. The only two
+/// places that mint one are [`expire`], after the liveness owner's word has
+/// been checked, and [`expire_holding`], which takes the holder's own receipt.
+/// An implementor receives one and may read it — it has to, to record the
+/// reason — but cannot write one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiryWarrant {
+    holder: String,
+    grant: u64,
+    basis: ExpiryBasis,
+}
+
+impl ExpiryWarrant {
+    /// Whose claims this drops.
+    #[must_use]
+    pub fn holder(&self) -> &str {
+        &self.holder
+    }
+
+    /// **Which adoption** of that holder it drops. Authority over a name
+    /// alone never expires: a warrant minted while `t-1` held a claim must
+    /// drop nothing once `t-1` has been admitted again, because the claims it
+    /// would drop belong to a different run by then. An implementor compares
+    /// this against the grant it currently records, exactly as
+    /// [`ClaimTable::release`] compares a holding's.
+    #[must_use]
+    pub fn grant(&self) -> u64 {
+        self.grant
+    }
+
+    /// On whose authority.
+    #[must_use]
+    pub fn basis(&self) -> &ExpiryBasis {
+        &self.basis
+    }
+
+    /// The word the table records next to the expiry.
+    #[must_use]
+    pub fn reason_name(&self) -> &'static str {
+        match self.basis {
+            ExpiryBasis::HolderReceipt => "holder_receipt",
+            ExpiryBasis::LivenessSweep {
+                reason: SweepReason::DeclaredDeadByLivenessOwner,
+            } => "declared_dead_by_liveness_owner",
+        }
+    }
+}
+
+/// The durable table the ledger is a tenant of.
+///
+/// Small on purpose: four questions, no transactions to compose, nothing about
+/// files, paths or formats. The kernel does no IO of its own; an implementor
+/// owns the storage, and the only in-tree implementation is
+/// [`MemoryClaimTable`], which keeps everything in memory.
+pub trait ClaimTable {
+    /// Every current claim and its holder, as one consistent read. An
+    /// implementor that cannot answer must fault, never return an empty map.
+    ///
+    /// # Errors
+    /// The [`TableFault`] that happened — never an empty map.
+    fn claims(&self) -> Result<Claims, TableFault>;
+
+    /// Decide nothing — take `attempt`'s claims and mint its grant, in **one
+    /// window**, refusing if any claim is held by another attempt. An
+    /// implementor must make the check and the write atomic against other
+    /// tenants; two windows is how both attempts get adopted.
+    ///
+    /// Returns **the grant this table durably published** for the attempt, and
+    /// only after the write returned: `Ok` is the statement "these claims are
+    /// recorded". The receipt is not built here. [`admit_in`] mints the
+    /// [`Holding`] from this number, which is why an implementor outside this
+    /// module needs no way to construct one — and has none: minting is
+    /// private to this module, so no module in the crate can forge a
+    /// receipt.
+    ///
+    /// The number must come from a counter that does not restart across
+    /// recoveries; a repeat makes an old receipt a key again.
+    ///
+    /// # Errors
+    /// [`AdmitFault::Taken`] with the claims another attempt holds, or
+    /// [`AdmitFault::Table`] with the fault that stopped the write.
+    fn admit_and_record(&mut self, attempt: &Attempt) -> Result<u64, AdmitFault>;
+
+    /// Release everything the holder of `holding` holds. The grant is the key:
+    /// a stale or superseded one releases nothing and answers `false`.
+    ///
+    /// # Errors
+    /// The [`TableFault`] that stopped the read or the write.
+    fn release(&mut self, holding: &Holding) -> Result<bool, TableFault>;
+
+    /// The grant this table currently records for `holder`, if it holds
+    /// anything. Read-only, and not a way to mint: a number alone opens
+    /// nothing, and the receipt it belongs to cannot be built outside this
+    /// module. [`expire`] needs it to mint a warrant against the adoption
+    /// that is live *now* rather than against a name.
+    ///
+    /// # Errors
+    /// The [`TableFault`] that stopped the read.
+    fn grant_of(&self, holder: &str) -> Result<Option<u64>, TableFault>;
+
+    /// Drop what [`ExpiryWarrant::holder`] holds, on the authority the warrant
+    /// carries. **Not a bare id**: a name is not proof, and this method is
+    /// reachable by anything holding a `&mut dyn ClaimTable`. A warrant can
+    /// only have come from [`expire`], where the liveness owner's word was
+    /// checked, or from [`expire_holding`], where the holder handed back its
+    /// own receipt.
+    ///
+    /// Two things an implementor must do, and both are **checked by the
+    /// caller** rather than asked for in prose:
+    ///
+    /// * Drop nothing unless [`ExpiryWarrant::grant`] is the grant it records
+    ///   for that holder now; otherwise answer [`Expired::GrantSuperseded`].
+    /// * Record [`ExpiryWarrant::reason_name`] with the expiry, and hand back
+    ///   what it recorded in [`Expired::Recorded`].
+    ///
+    /// # Errors
+    /// The [`TableFault`] that stopped the read or the write.
+    fn expire_holder(&mut self, warrant: &ExpiryWarrant) -> Result<Expired, TableFault>;
+}
+
 /// Which live attempt holds which service or store.
 ///
 /// This is how "two attempts may never share one service or store" is
@@ -623,7 +921,7 @@ pub struct Ledger {
 /// holds.
 ///
 /// h7e made `assign` crate-visible so no caller could record a claim it was
-/// not granted. Wave23Review found the other direction still open:
+/// not granted. The other direction was open for a while:
 /// `Ledger::release(&mut self, test_id: &str)` was public and took any id, so a
 /// refused attempt could clear the holder's claims and then be adopted
 /// legitimately — the ledger's rule enforced on the taking and not on the
@@ -640,6 +938,17 @@ pub struct Holding {
 }
 
 impl Holding {
+    /// The one place a receipt is built. **Private to this module** — not
+    /// `pub(crate)`, which would let any module in the crate forge one. The two callers are [`Ledger::assign`] and
+    /// [`admit_in`], and `admit_in` calls it only with a grant a table
+    /// returned, which it returns only after its write came back.
+    fn mint(test_id: &str, grant: u64) -> Self {
+        Self {
+            test_id: test_id.to_string(),
+            grant,
+        }
+    }
+
     /// Whose adoption this is. Readable because a harness logs it; it is not a
     /// way to build one.
     #[must_use]
@@ -652,6 +961,15 @@ impl Ledger {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A read-only view of the claims as a table reported them, for deciding
+    /// against. It carries no grants, so nothing can be released through it.
+    pub(crate) fn view_of(claims: &Claims) -> Self {
+        Self {
+            held: claims.clone(),
+            ..Self::default()
+        }
     }
 
     /// The attempt currently holding `claim`, if any.
@@ -690,17 +1008,14 @@ impl Ledger {
         self.next_grant += 1;
         let grant = self.next_grant;
         self.grants.insert(attempt.test_id.clone(), grant);
-        Ok(Holding {
-            test_id: attempt.test_id.clone(),
-            grant,
-        })
+        Ok(Holding::mint(&attempt.test_id, grant))
     }
 
     /// Release everything the holder of `holding` holds.
     ///
     /// Takes the [`Holding`] the adoption returned, not a test id: a name is
     /// something any caller can write, so taking one let a refused attempt
-    /// clear the holder's claims and then be adopted (Wave23Review). A grant
+    /// clear the holder's claims and then be adopted. A grant
     /// that is not the current one for its test id — already released, or
     /// superseded by a later adoption — releases nothing, and the answer says
     /// which it was rather than being silent.
@@ -711,6 +1026,196 @@ impl Ledger {
         self.grants.remove(&holding.test_id);
         self.held.retain(|_, who| who != &holding.test_id);
         true
+    }
+}
+
+/// An in-memory [`ClaimTable`], for the cases and for an embedder with one
+/// process. **No file IO**: this type owns a map, and nothing here opens,
+/// reads or writes anything on disk.
+///
+/// `watermark` is the grant counter. [`MemoryClaimTable::recovered`] takes it
+/// from the store, which is what "the counter never restarts" means: a table
+/// read back from durable storage continues past every grant it ever issued,
+/// so a key minted before a restart matches nothing afterwards.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryClaimTable {
+    held: Claims,
+    grants: BTreeMap<String, u64>,
+    watermark: u64,
+    /// The fault every call answers with, when this table is standing in for
+    /// one. `None` is a table that works.
+    fault: Option<TableFault>,
+    expiries: Vec<(String, String)>,
+    warrants: Vec<ExpiryWarrant>,
+}
+
+impl MemoryClaimTable {
+    /// An empty table that reads.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A table as the store read it back: the grants already issued, and who
+    /// holds what. Nothing is adopted here and no grant is minted.
+    #[must_use]
+    pub fn recovered<'a>(
+        issued_grants: u64,
+        held: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Self {
+        Self {
+            held: held
+                .into_iter()
+                .map(|(claim, who)| (claim.to_string(), who.to_string()))
+                .collect(),
+            watermark: issued_grants,
+            ..Self::default()
+        }
+    }
+
+    /// A table that cannot be read. Kept as the name the earlier cases use;
+    /// it is [`TableFault::Damaged`] — a table that is there and does not
+    /// read back.
+    #[must_use]
+    pub fn unreadable() -> Self {
+        Self::faulting(TableFault::Damaged)
+    }
+
+    /// A table standing in for one that faults this way, for the cases that
+    /// show each fault is its own answer.
+    #[must_use]
+    pub fn faulting(fault: TableFault) -> Self {
+        Self {
+            fault: Some(fault),
+            ..Self::default()
+        }
+    }
+
+    /// Every expiry this table recorded, as (holder, reason). Readable so a
+    /// case can show the reason was written down; it authorises nothing.
+    #[must_use]
+    pub fn expiries(&self) -> Vec<(String, String)> {
+        self.expiries.clone()
+    }
+
+    /// The warrants those expiries were done on, in order.
+    #[must_use]
+    pub fn warrants(&self) -> Vec<ExpiryWarrant> {
+        self.warrants.clone()
+    }
+
+    /// The highest grant issued so far. Readable so a case can show the
+    /// counter did not restart; it is not a way to mint one.
+    #[must_use]
+    pub fn next_grant(&self) -> u64 {
+        self.watermark
+    }
+
+    fn checked(&self) -> Result<(), TableFault> {
+        match self.fault {
+            None => Ok(()),
+            Some(fault) => Err(fault),
+        }
+    }
+}
+
+impl ClaimTable for MemoryClaimTable {
+    fn claims(&self) -> Result<Claims, TableFault> {
+        self.checked()?;
+        Ok(self.held.clone())
+    }
+
+    fn admit_and_record(&mut self, attempt: &Attempt) -> Result<u64, AdmitFault> {
+        self.checked().map_err(AdmitFault::Table)?;
+        let taken: Vec<String> = attempt
+            .claims
+            .iter()
+            .filter(|c| self.held.get(*c).is_some_and(|who| who != &attempt.test_id))
+            .cloned()
+            .collect();
+        if !taken.is_empty() {
+            return Err(AdmitFault::Taken(taken));
+        }
+        for claim in &attempt.claims {
+            self.held.insert(claim.clone(), attempt.test_id.clone());
+        }
+        self.watermark += 1;
+        let grant = self.watermark;
+        self.grants.insert(attempt.test_id.clone(), grant);
+        // The grant this table published, not a receipt: in-memory or on
+        // disk, an implementor hands back the number and the kernel mints.
+        Ok(grant)
+    }
+
+    fn release(&mut self, holding: &Holding) -> Result<bool, TableFault> {
+        self.checked()?;
+        if self.grants.get(&holding.test_id) != Some(&holding.grant) {
+            return Ok(false);
+        }
+        self.grants.remove(&holding.test_id);
+        self.held.retain(|_, who| who != &holding.test_id);
+        Ok(true)
+    }
+
+    fn grant_of(&self, holder: &str) -> Result<Option<u64>, TableFault> {
+        self.checked()?;
+        Ok(self.grants.get(holder).copied())
+    }
+
+    fn expire_holder(&mut self, warrant: &ExpiryWarrant) -> Result<Expired, TableFault> {
+        self.checked()?;
+        let test_id = warrant.holder();
+        let Some(current) = self.grants.get(test_id).copied() else {
+            return Ok(Expired::NoSuchHolder);
+        };
+        // The warrant is authority over one adoption. A later grant for the
+        // same name is a different run, and this warrant has nothing to say
+        // about it.
+        if current != warrant.grant() {
+            return Ok(Expired::GrantSuperseded);
+        }
+        self.grants.remove(test_id);
+        self.held.retain(|_, who| who != test_id);
+        let reason = warrant.reason_name().to_string();
+        self.expiries.push((test_id.to_string(), reason.clone()));
+        self.warrants.push(warrant.clone());
+        Ok(Expired::Recorded { reason })
+    }
+}
+
+/// Drop what a holder holds, on the liveness owner's word and nobody else's.
+///
+/// The kernel has no clock: an expiry is never "it has been long enough", it
+/// is somebody having observed that the holder is gone. Anything short of that
+/// drops nothing and says which word was missing.
+///
+/// # Errors
+/// The [`TableFault`] that stopped the read or the write.
+pub fn expire(
+    table: &mut dyn ClaimTable,
+    test_id: &str,
+    liveness: Liveness,
+) -> Result<Expiry, TableFault> {
+    match liveness {
+        Liveness::NotObserved => Ok(Expiry::RefusedLivenessNotStated),
+        Liveness::Alive => Ok(Expiry::RefusedHolderIsAlive),
+        Liveness::DeadDeclaredByLivenessOwner => {
+            // The one place a sweep warrant is minted: after the liveness
+            // owner's word, and never from a caller-supplied token. The grant
+            // comes from the table, so the warrant is authority over the
+            // adoption that is live now and not over the name.
+            let Some(grant) = table.grant_of(test_id)? else {
+                return Ok(Expiry::NoSuchHolder);
+            };
+            let warrant = ExpiryWarrant {
+                holder: test_id.to_string(),
+                grant,
+                basis: ExpiryBasis::LivenessSweep {
+                    reason: SweepReason::DeclaredDeadByLivenessOwner,
+                },
+            };
+            settle(table.expire_holder(&warrant)?, &warrant)
+        }
     }
 }
 
@@ -748,6 +1253,104 @@ impl Admitted {
     #[must_use]
     pub fn into_holding(self) -> Option<Holding> {
         self.holding
+    }
+}
+
+/// Judge one attempt against a [`ClaimTable`] and record it in the same step.
+///
+/// The durable counterpart of [`admit`]: the claims come from the table rather
+/// than from one process's memory, so "two attempts never share one service"
+/// holds across calls and across restarts. An unreadable table refuses — it is
+/// never read as a table with nothing in it.
+/// Give up what you hold, on your own receipt.
+///
+/// The other half of [`expire`]: no liveness owner is involved, because the
+/// holder is the one asking. It differs from [`ClaimTable::release`] only in
+/// what the table records — this is written down as an expiry, with
+/// `holder_receipt` as its reason, so a swept table and a tidy one can be told
+/// apart afterwards.
+///
+/// # Errors
+/// The [`TableFault`] that stopped the read or the write.
+pub fn expire_holding(table: &mut dyn ClaimTable, holding: &Holding) -> Result<Expiry, TableFault> {
+    let warrant = ExpiryWarrant {
+        holder: holding.test_id().to_string(),
+        // The receipt's own grant: handing back a superseded one releases
+        // nothing, the same rule `release` applies.
+        grant: holding.grant,
+        basis: ExpiryBasis::HolderReceipt,
+    };
+    settle(table.expire_holder(&warrant)?, &warrant)
+}
+
+/// Read the table's answer against the warrant it was given.
+///
+/// The reason is compared rather than trusted: a table that drops claims
+/// without writing down why has done something nobody can account for
+/// afterwards, and that is refused, not reported.
+fn settle(outcome: Expired, warrant: &ExpiryWarrant) -> Result<Expiry, TableFault> {
+    Ok(match outcome {
+        Expired::Recorded { reason } if reason == warrant.reason_name() => Expiry::Expired,
+        Expired::Recorded { .. } => Expiry::RefusedReasonNotRecorded,
+        Expired::NoSuchHolder => Expiry::NoSuchHolder,
+        Expired::GrantSuperseded => Expiry::RefusedGrantSuperseded,
+    })
+}
+
+pub fn admit_in(attempt: &Attempt, table: &mut dyn ClaimTable) -> Admitted {
+    let claims = match table.claims() {
+        Ok(claims) => claims,
+        Err(fault) => {
+            return Admitted {
+                decision: Decision::Refused {
+                    reasons: vec![Reason::ClaimTableFault(fault)],
+                },
+                holding: None,
+            }
+        }
+    };
+    let decision = decide_with(attempt, &Ledger::view_of(&claims));
+    if !decision.is_adopt() {
+        return Admitted {
+            decision,
+            holding: None,
+        };
+    }
+    // The table is the authority on whether the claims were taken, and its
+    // answer is returned rather than asserted. Same rule as `admit`: if the
+    // judgement and the recording ever disagree, the refusal wins.
+    match table.admit_and_record(attempt) {
+        // The table published the grant; the receipt is minted here and
+        // nowhere else, from a number that only came back after the write
+        // did.
+        Ok(grant) => Admitted {
+            decision: Decision::Adopt,
+            holding: Some(Holding::mint(&attempt.test_id, grant)),
+        },
+        // The table said which claims are taken; say so. These are names the
+        // table already holds, not anything the caller stated, and the holder
+        // is still not named — that would tell one harness about another's
+        // run.
+        Err(AdmitFault::Taken(claims)) => Admitted {
+            decision: Decision::Refused {
+                reasons: vec![Reason::ClaimsTakenByAnother(claims)],
+            },
+            holding: None,
+        },
+        // The table's own report of a malformed request: answered as the
+        // refusal the request earns, never as a fault of the storage.
+        Err(AdmitFault::IdNotALabel) => Admitted {
+            decision: Decision::Refused {
+                reasons: vec![Reason::LabelNotPermitted(LabelField::TestId)],
+            },
+            holding: None,
+        },
+        Err(AdmitFault::Table(fault)) => Admitted {
+            decision: Decision::Refused {
+                reasons: vec![Reason::ClaimTableFault(fault)],
+            },
+            holding: None,
+        },
     }
 }
 

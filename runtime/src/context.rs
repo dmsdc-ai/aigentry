@@ -13,8 +13,9 @@
 //!   "project": "alpha",            // required, non-empty
 //!   "owner": "u1",                 // required, non-empty
 //!   "task": "alpha decision repo split",
-//!   "current_generation": 2,       // default 0
-//!   "request_generation": 2,       // optional; mismatch => Err("stale_request")
+//!   "current_generation": 2,       // no default; absent => nothing is current
+//!   "request_generation": 2,       // optional; mismatch => Err("stale_request"),
+//!                                  //   compared only against a recorded current
 //!   "budget_tokens": 1000,         // optional; absent => status budget_unknown
 //!   "items": [
 //!     { "id": "a1", "project": "alpha", "owner": "u1", "kind": "decision",
@@ -36,6 +37,14 @@
 //! Exclusion reasons: `other_project`, `invalid_project_id`, `not_owned`,
 //! `not_permitted`, `revoked`, `stale_generation`, `duplicate_of:<id>`,
 //! `over_budget`, `budget_unknown`.
+//!
+//! A fact nobody recorded has its own reason and never borrows one of those:
+//! `owner_unstated`, `visibility_not_observed`, `revocation_not_observed`,
+//! `generation_not_observed`, `current_generation_not_observed`. These say
+//! only that nothing recorded the fact — not that the item is forbidden, and
+//! not that the input is malformed. The last names the *request's* side of
+//! the generation comparison: a comparison has two sides, and an unrecorded
+//! one is not satisfied by whichever items state the placeholder value.
 //!
 //! # Errors
 //! `unknown_op`, `payload_must_be_object`, `project_required`, `owner_required`,
@@ -127,13 +136,17 @@ fn select_context(payload: &Value) -> Result<Value, &'static str> {
         .and_then(Value::as_array)
         .ok_or("items_must_be_array")?;
 
-    let current_generation = obj
-        .get("current_generation")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    // The side every item's generation is compared *against*. Observed only
+    // when present and an integer: a request that never recorded its own
+    // generation has no generation to compare against, and inventing one
+    // would make whichever items happen to state that value current.
+    let current_generation = obj.get("current_generation").and_then(Value::as_i64);
     // A late completion of a superseded request must not feed the new context.
-    if let Some(rg) = obj.get("request_generation") {
-        if rg.as_i64().ok_or("stale_request")? != current_generation {
+    // Only a recorded current generation can call a request stale; without one
+    // the comparison is not available, and every item is excluded by name
+    // below rather than refused here.
+    if let (Some(rg), Some(current)) = (obj.get("request_generation"), current_generation) {
+        if rg.as_i64().ok_or("stale_request")? != current {
             return Err("stale_request");
         }
     }
@@ -162,8 +175,8 @@ fn select_context(payload: &Value) -> Result<Value, &'static str> {
         }
         let id = id.to_string();
         let item_project = str_field(raw, "project");
-        // Wave33bReview, `context` ACCEPT_WITH_FIXES — **an absent fact is
-        // never the permissive answer.** Each of these three used to read an
+        // **An absent fact is never the permissive answer.** Each of these
+        // three access fields used to read an
         // unstated field as the permissive one: no `visibility` skipped the
         // permission check entirely, no `revoked` meant not revoked, no
         // `generation` meant current. E06's input is the *allow-list* of
@@ -179,6 +192,13 @@ fn select_context(payload: &Value) -> Result<Value, &'static str> {
         // said no", and a caller that cannot tell them apart cannot fix the
         // first by stating the fact.
         let stated = |key: &str| !matches!(it.get(key), None | Some(Value::Null));
+        // A fact is observed only when it is present **and of its own type**:
+        // a word is not a boolean, and a number that is not an integer is not
+        // a generation. Absent, null and wrong-typed are one situation — the
+        // fact was never recorded — and they answer by naming the field.
+        let visibility = it.get("visibility").and_then(Value::as_str);
+        let revoked = it.get("revoked").and_then(Value::as_bool);
+        let generation = it.get("generation").and_then(Value::as_i64);
         let reason = if item_project.is_empty() {
             Some("invalid_project_id")
         } else if item_project != project {
@@ -187,17 +207,19 @@ fn select_context(payload: &Value) -> Result<Value, &'static str> {
             Some("owner_unstated")
         } else if str_field(raw, "owner") != owner {
             Some("not_owned")
-        } else if !stated("visibility") {
-            Some("visibility_unstated")
-        } else if str_field(raw, "visibility") != "permitted" {
+        } else if visibility.is_none() {
+            Some("visibility_not_observed")
+        } else if visibility != Some("permitted") {
             Some("not_permitted")
-        } else if !stated("revoked") {
-            Some("revocation_unstated")
-        } else if raw.get("revoked").and_then(Value::as_bool).unwrap_or(true) {
+        } else if revoked.is_none() {
+            Some("revocation_not_observed")
+        } else if revoked == Some(true) {
             Some("revoked")
-        } else if !stated("generation") {
-            Some("generation_unstated")
-        } else if raw.get("generation").and_then(Value::as_i64) != Some(current_generation) {
+        } else if generation.is_none() {
+            Some("generation_not_observed")
+        } else if current_generation.is_none() {
+            Some("current_generation_not_observed")
+        } else if generation != current_generation {
             Some("stale_generation")
         } else {
             None
@@ -433,11 +455,11 @@ mod tests {
         it
     }
 
-    /// Wave33bReview, `context` ACCEPT_WITH_FIXES — **an absent fact is never
-    /// the permissive answer.** The review found the permission check running
-    /// only when `visibility` was stated, so an item carrying none was packed
-    /// while `visibility: "withheld"` was excluded. The same shape held for
-    /// `revoked` (absent → not revoked) and `generation` (absent → current).
+    /// **An absent fact is never the permissive answer.** The permission
+    /// check once ran only when `visibility` was stated, so an item carrying
+    /// none was packed while `visibility: "withheld"` was excluded. The same
+    /// shape held for `revoked` (absent → not revoked) and `generation`
+    /// (absent → current).
     ///
     /// E06's input is an allow-list — `E.md:101` 허용한 요약·변경 이력, the
     /// *permitted* summaries and change history — so a summary nobody marked
@@ -448,9 +470,9 @@ mod tests {
     #[test]
     fn cc03b_an_absent_access_fact_excludes_under_its_own_reason() {
         for (field, reason) in [
-            ("visibility", "visibility_unstated"),
-            ("revoked", "revocation_unstated"),
-            ("generation", "generation_unstated"),
+            ("visibility", "visibility_not_observed"),
+            ("revoked", "revocation_not_observed"),
+            ("generation", "generation_not_observed"),
             ("owner", "owner_unstated"),
         ] {
             let p = base(vec![
@@ -706,10 +728,13 @@ mod tests {
             Err("owner_required")
         );
         // Same assertion as before — a *live* item with no estimate is
-        // refused — with the access facts now stated. Without them the item is
-        // excluded in stage 1 (`visibility_unstated`) and never reaches the
-        // estimate at all, so the case would pass for the wrong reason.
+        // refused — with the access facts now stated, on the request as well
+        // as on the item. Without them the item is excluded in stage 1
+        // (`visibility_not_observed`, `current_generation_not_observed`) and
+        // never reaches the estimate, so the case would pass for the wrong
+        // reason.
         let noest = json!({"project":"a","owner":"u1","budget_tokens":10,
+            "current_generation":0,
             "items":[{"id":"i1","project":"a","owner":"u1","text":"t",
                       "visibility":"permitted","revoked":false,"generation":0}]});
         assert_eq!(dispatch("context", &noest), Err("item_estimate_required"));
@@ -740,5 +765,195 @@ mod tests {
                 "split": Value::Null, "external_requests": 0
             })
         );
+    }
+
+    // --- an access fact that was never observed ---------------------------
+    //
+    // Three fields decide whether an item is shown. A field that is **absent,
+    // null, or not of its own type** was never observed, and an unobserved
+    // fact is not the permissive answer and not the adverse one either: the
+    // item is excluded, under a word that names the field and says nobody
+    // recorded it. A field that is present and says no keeps its own word.
+    // The two must never share a word — a caller that cannot tell them apart
+    // cannot fix the first by recording the fact.
+    //
+    // The answer claims only that nothing said the item was allowed. It does
+    // not claim the item is forbidden, and an absent optional field is a
+    // normal input, never an error.
+
+    /// An item whose approval nobody recorded is not shown, and the answer
+    /// says it was never recorded rather than that it was refused.
+    #[test]
+    fn an_unobserved_access_fact_names_the_field_and_excludes() {
+        for (field, reason) in [
+            ("visibility", "visibility_not_observed"),
+            ("revoked", "revocation_not_observed"),
+            ("generation", "generation_not_observed"),
+        ] {
+            for absence in [None, Some(Value::Null)] {
+                let mut x = item("x1", "alpha", "u1", "alpha decision", 10);
+                match absence {
+                    None => {
+                        x.as_object_mut().expect("object").remove(field);
+                    }
+                    Some(null) => x[field] = null,
+                }
+                let p = base(vec![item("a1", "alpha", "u1", "alpha decision", 10), x]);
+                let r = dispatch("context", &p).unwrap();
+                assert_eq!(
+                    ids(&r, "included"),
+                    vec!["a1"],
+                    "an unobserved {field} was read as permission"
+                );
+                assert_eq!(reason_of(&r, "excluded", "x1"), reason, "{field}");
+            }
+        }
+    }
+
+    /// A value of the wrong type is not the fact. `"false"` is a word, not a
+    /// boolean, and a generation that is not an integer is not a generation —
+    /// neither was observed, and neither may borrow the word a recorded
+    /// refusal uses.
+    #[test]
+    fn a_value_of_the_wrong_type_was_not_observed_either() {
+        for (field, bad, reason) in [
+            ("revoked", json!("false"), "revocation_not_observed"),
+            ("revoked", json!(0), "revocation_not_observed"),
+            ("visibility", json!(1), "visibility_not_observed"),
+            ("generation", json!("2"), "generation_not_observed"),
+            ("generation", json!(2.5), "generation_not_observed"),
+            ("generation", json!(u64::MAX), "generation_not_observed"),
+        ] {
+            let mut x = item("x1", "alpha", "u1", "alpha decision", 10);
+            x[field] = bad.clone();
+            let p = base(vec![item("a1", "alpha", "u1", "alpha decision", 10), x]);
+            let r = dispatch("context", &p).unwrap();
+            assert_eq!(
+                ids(&r, "included"),
+                vec!["a1"],
+                "{field} = {bad} was read as permission"
+            );
+            assert_eq!(
+                reason_of(&r, "excluded", "x1"),
+                reason,
+                "{field} = {bad} borrowed a recorded answer's word"
+            );
+        }
+    }
+
+    /// A recorded refusal and an unobserved fact are two different answers,
+    /// told apart in the output. `visibility: ""` is present and is not
+    /// `"permitted"`, so it is a refusal and keeps `not_permitted`.
+    #[test]
+    fn a_recorded_refusal_is_distinguishable_from_an_unobserved_fact() {
+        let mut empty = item("s1", "alpha", "u1", "alpha empty", 10);
+        empty["visibility"] = json!("");
+        let mut denied = item("s2", "alpha", "u1", "alpha denied", 10);
+        denied["visibility"] = json!("denied");
+        let mut revoked = item("s3", "alpha", "u1", "alpha revoked", 10);
+        revoked["revoked"] = json!(true);
+        let mut stale = item("s4", "alpha", "u1", "alpha stale", 10);
+        stale["generation"] = json!(1);
+        let p = base(vec![
+            empty,
+            denied,
+            revoked,
+            stale,
+            without("n1", "visibility"),
+            without("n2", "revoked"),
+            without("n3", "generation"),
+        ]);
+        let r = dispatch("context", &p).unwrap();
+        assert_eq!(ids(&r, "included"), Vec::<String>::new());
+
+        let recorded = [
+            "not_permitted",
+            "not_permitted",
+            "revoked",
+            "stale_generation",
+        ];
+        for (id, want) in ["s1", "s2", "s3", "s4"].iter().zip(recorded) {
+            assert_eq!(reason_of(&r, "excluded", id), want, "{id}");
+        }
+        for (id, want) in [
+            ("n1", "visibility_not_observed"),
+            ("n2", "revocation_not_observed"),
+            ("n3", "generation_not_observed"),
+        ] {
+            assert_eq!(reason_of(&r, "excluded", id), want, "{id}");
+            for taken in recorded {
+                assert_ne!(
+                    reason_of(&r, "excluded", id),
+                    taken,
+                    "{id}: an unobserved fact borrowed a recorded answer's word"
+                );
+            }
+        }
+    }
+
+    /// The reach of it: scoping to one project is not by itself permission.
+    /// When the surviving project's items record no approval, nothing is
+    /// shown, and the answer says why for each.
+    #[test]
+    fn scoping_to_one_project_is_not_permission() {
+        let p = base(vec![
+            item("b1", "beta", "u1", "beta decision add cache", 10),
+            without("a1", "visibility"),
+            without("a2", "visibility"),
+        ]);
+        let r = dispatch("context", &p).unwrap();
+        assert_eq!(
+            ids(&r, "included"),
+            Vec::<String>::new(),
+            "items nobody approved survived the project scope"
+        );
+        assert_eq!(reason_of(&r, "excluded", "b1"), "other_project");
+        for id in ["a1", "a2"] {
+            assert_eq!(reason_of(&r, "excluded", id), "visibility_not_observed");
+        }
+    }
+
+    /// A comparison has two sides. An item's generation is checked against the
+    /// request's, so a request that never recorded its own generation has
+    /// nothing to check against — and the item that happens to state the
+    /// placeholder is not thereby current. Unobserved on either side excludes,
+    /// under a name that says which side was not recorded.
+    #[test]
+    fn an_unobserved_current_generation_is_not_a_generation_to_compare_against() {
+        for (label, req) in [
+            ("absent", None),
+            ("null", Some(Value::Null)),
+            ("a word", Some(json!("2"))),
+            ("not an integer", Some(json!(2.5))),
+        ] {
+            let mut p = base(vec![
+                item("a1", "alpha", "u1", "alpha decision", 10),
+                item("a2", "alpha", "u1", "alpha decision two", 10),
+            ]);
+            // The item states the value the old default would have invented.
+            p["items"][0]["generation"] = json!(0);
+            let o = p.as_object_mut().expect("object");
+            match req {
+                None => {
+                    o.remove("current_generation");
+                }
+                Some(v) => {
+                    o.insert("current_generation".into(), v);
+                }
+            }
+            let r = dispatch("context", &p).unwrap();
+            assert_eq!(
+                ids(&r, "included"),
+                Vec::<String>::new(),
+                "{label}: an item was packed against a generation nobody recorded"
+            );
+            for id in ["a1", "a2"] {
+                assert_eq!(
+                    reason_of(&r, "excluded", id),
+                    "current_generation_not_observed",
+                    "{label}: {id}"
+                );
+            }
+        }
     }
 }

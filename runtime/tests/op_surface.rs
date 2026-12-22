@@ -125,10 +125,16 @@ const PINNED_OPS: &[&str] = &[
     // The wind-down slice (detach, release, stop, confirm_stop). Also never
     // on the generic route.
     "session-wind-down",
-    // `session-deliver` and `session-observe` are gone from this list,
-    // because they are gone from the route. Not "not allow-listed" —
-    // not arms at all, until the slice is re-cut. The case that says so is
-    // `the_delivery_slice_is_not_reachable_under_either_of_its_names`.
+    // The third session slice is back, engine-only: the defects that took it
+    // off the surface are closed and the re-cut is accepted. Reachable from
+    // the engine, never from the generic route.
+    "session-deliver",
+    "session-observe",
+    // Two pure kernels with their boundary ops. Neither reads a file, a
+    // clock or the network, and neither is on the generic route: a boundary
+    // whose vocabulary is still provisional must not become a public name.
+    "resume-plan",
+    "failure",
 ];
 
 /// The arm count itself, pinned separately from the names. A second name added
@@ -141,7 +147,7 @@ const PINNED_OPS: &[&str] = &[
 /// merged total is the base plus the number of arms, not the largest of the
 /// expectations. This constant is the merged total, and it is allowed to go
 /// down: an arm withdrawn until its slice is re-cut lowers it.
-const PINNED_ARM_COUNT: usize = 40;
+const PINNED_ARM_COUNT: usize = 44;
 
 fn lib_source() -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
@@ -291,28 +297,35 @@ fn every_pinned_op_is_answered_and_anything_else_is_unknown() {
     }
 }
 
-/// The delivery slice leaves the reachable surface.
+/// The delivery slice is reachable again, and only from the engine.
 ///
-/// Four open defects stand against `session_deliver_op.rs`: a delivery into a
-/// session no receipt names, a row completed from a caller-stated field, a
-/// missing arm for the ending it records (so `identity_differs` records
-/// unresolved and then refuses every later attempt), and one more. The module
-/// is unchanged from the tree those were found on, so they rode along
-/// unchanged while the two arms stayed routed. Until the
-/// slice is re-cut, **neither name is reachable at all**: not on the generic
-/// route, not through an engine-only arm. `unknown_op` is the whole answer.
+/// It was withdrawn entirely — not merely kept off the allow-list — while
+/// four defects stood against it: a delivery adjudicated against a session
+/// no receipt named, a row settled from a caller-stated field, no arm for
+/// the ending it was meant to record, and a delivery that timed out reading
+/// as one that never left. The re-cut closes them and was accepted, so the
+/// two names are arms again. **Reachable is not allow-listed**: the slice
+/// writes durable rows, and the set-equality case below is what keeps it off
+/// the generic route.
 ///
-/// This is deliberately *not* in the stranger list above: those names were
-/// never arms. These two were, and this case is what says they stopped being
-/// arms by decision rather than by drift.
+/// Written against the route rather than the module, because that is where
+/// the question is: a caller asking by name must get past `unknown_op`.
 #[test]
-fn the_delivery_slice_is_not_reachable_under_either_of_its_names() {
-    for withdrawn in ["session-deliver", "session-observe"] {
-        assert_eq!(
-            aigentry_runtime::route(withdrawn, &json!({})).err(),
+fn the_delivery_slice_is_reachable_from_the_engine_and_not_from_the_route() {
+    for name in ["session-deliver", "session-observe"] {
+        assert_ne!(
+            aigentry_runtime::route(name, &json!({})).err(),
             Some("unknown_op"),
-            "{withdrawn:?} is withdrawn until the deliver slice is re-cut \
-             (Wave29b F8/F9/F10) and must answer unknown_op"
+            "{name:?} is an engine arm again: answering unknown_op would mean \
+             the arm was dropped"
+        );
+        assert!(
+            ENGINE_ONLY_OPS.contains(&name),
+            "{name:?} must stay engine-only: it writes durable rows"
+        );
+        assert!(
+            !ROUTE_OPS.contains(&name),
+            "{name:?} must not be on the generic route"
         );
     }
 }
@@ -778,6 +791,15 @@ const ENGINE_ONLY_OPS: &[&str] = &[
     "session-departure",
     "participant-select",
     "http-request",
+    // The delivery slice, engine-only. It writes durable rows, which is the
+    // rule that keeps a name off the generic route whatever its review says.
+    "session-deliver",
+    "session-observe",
+    // Accepted kernels whose boundary words are their own and provisional.
+    // The generic route is the route reviewer's ruling and is not taken
+    // here; until then the engine reaches them and nothing else does.
+    "resume-plan",
+    "failure",
     // Three accepted units, arms only. Each is engine-only by its own
     // request: the arm now, the generic-route name later and only after the
     // engine reviewer accepts the module. None of them joined `ALLOWED_OPS`.
@@ -1034,6 +1056,8 @@ fn the_unix_only_names_answer_the_platform_word_and_not_unknown_op() {
         "session-plan",
         "session-wind-down",
         "participant-select",
+        "session-deliver",
+        "session-observe",
     ] {
         assert_eq!(
             aigentry_runtime::route(name, &json!({})).err(),

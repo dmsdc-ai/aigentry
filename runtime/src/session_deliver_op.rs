@@ -173,7 +173,7 @@ fn hex32(bytes: &[u8; 32]) -> String {
 // ===========================================================================
 
 /// Phase 1 names the delivery; phase 2 hands back what the adapter observed.
-pub(crate) fn dispatch(payload: &Value) -> Result<Value, &'static str> {
+pub fn dispatch(payload: &Value) -> Result<Value, &'static str> {
     let root = exact_object(payload, DELIVER_FIELDS)?;
     let identity = Identity::parse(root.get("identity").ok_or(INVALID)?)?;
     let _ledger = decision_for(root.get("approvals").ok_or(INVALID)?, &identity)?;
@@ -203,9 +203,19 @@ pub(crate) fn dispatch(payload: &Value) -> Result<Value, &'static str> {
     // a send whose answer was lost, and a lost answer is never a licence to
     // send again (D03-R).
     use crate::attempt_store::Stage;
-    let stage = journal
-        .status_slot(&identity.task, &identity.attempt, KIND, &slot)
-        .map_err(|_| INVALID)?;
+    // A record this op cannot read is damage, and damage is neither a bad
+    // request nor an empty gate: the caller is told what was actually found,
+    // because "nothing was sent" about an unreadable row would be a guess.
+    let Ok(stage) = journal.status_slot(&identity.task, &identity.attempt, KIND, &slot) else {
+        return Ok(json!({
+            "phase": "refused",
+            // Provisional verb name.
+            "verb": "deliver",
+            "reason": "row_damaged",
+            "gate": { "kind": KIND, "slot": slot },
+            "attempt": attempt_json(&identity),
+        }));
+    };
     if stage != Stage::Absent {
         return Ok(json!({
             "phase": "already_sent",
@@ -219,9 +229,16 @@ pub(crate) fn dispatch(payload: &Value) -> Result<Value, &'static str> {
         }));
     }
 
+    // ---- check 1a: does this attempt own the session it is naming? Asked
+    // before the typing gate, because a caller that does not own the session
+    // has no typing question to put.
+    if let Some(refused) = delivery_ownership_gate(&identity, &journal)? {
+        return Ok(refused);
+    }
+
     // ---- check 2: the typing gate, **decided here in phase 1** and before any
     // row is taken, so a delivery the kernel will not permit reserves nothing.
-    if let Err(refusal) = typing_plan(&identity, &seen) {
+    if let Err(refusal) = typing_plan(&identity, &seen, true) {
         return Ok(json!({
             "phase": "refused",
             "verb": "deliver",
@@ -234,6 +251,12 @@ pub(crate) fn dispatch(payload: &Value) -> Result<Value, &'static str> {
     // call (store12 fix (d)), then the departure mark immediately before the
     // action is handed back. That order is what makes `NotSent` mean what it
     // says for a fresh reader (see `attempt_store::Dispatch`).
+    // **The mark is not written here.** It is the record that an action was
+    // performed, and at this moment none has been: the adapter has not yet
+    // been handed the action. Written now, every later reader of a row nobody
+    // acted on is told the delivery may have left. Phase 2's `delivered` arm
+    // writes it, immediately before the row is completed, and a promise with
+    // no mark is what makes `dispatch_slot` answer `NotSent` with evidence.
     if journal
         .reserve_write_ahead_slot(
             &identity.task,
@@ -242,7 +265,6 @@ pub(crate) fn dispatch(payload: &Value) -> Result<Value, &'static str> {
             &slot,
             Some(&binding),
         )
-        .and_then(|()| journal.mark_dispatched_slot(&identity.task, &identity.attempt, KIND, &slot))
         .is_err()
     {
         return Ok(json!({
@@ -268,7 +290,7 @@ pub(crate) fn dispatch(payload: &Value) -> Result<Value, &'static str> {
             "delivery": { "id": delivery.id, "text": delivery.text },
         },
         "settlement": "awaits_service",
-        "gate": { "kind": KIND, "slot": slot, "reserved": true, "departed": true },
+        "gate": { "kind": KIND, "slot": slot, "reserved": true },
         "binding": hex32(&binding),
         "attempt": attempt_json(&identity),
     }))
@@ -284,6 +306,55 @@ fn stage_name(stage: crate::attempt_store::Stage) -> &'static str {
     }
 }
 
+/// Whether this attempt owns the session it is naming, answered from the one
+/// record it cannot write about somebody else: the durable create receipt.
+///
+/// Modelled line for line on the wind-down op's `ownership_gate`
+/// (`session_wind_down_op.rs:526-581`), and run **before** the typing gate, so
+/// a caller that does not own the session never reaches it. No receipt is a
+/// refusal, not a pass: a session nobody recorded creating is not this
+/// attempt's to type into. A receipt that differs names **the field only and
+/// neither value**, the care `attempt_store::ReceiptDiffers` already takes.
+fn delivery_ownership_gate(
+    identity: &Identity,
+    journal: &crate::attempt_store::Journal,
+) -> Result<Option<Value>, &'static str> {
+    let refused = |reason: &str, field: Option<&str>| {
+        let mut answer = json!({
+            "phase": "refused",
+            // Provisional verb name.
+            "verb": "deliver",
+            "reason": reason,
+            "attempt": attempt_json(identity),
+        });
+        if let Some(field) = field {
+            answer["field"] = json!(field);
+        }
+        Some(answer)
+    };
+    let receipt = journal
+        .receipt(&identity.task, &identity.attempt)
+        .map_err(|_| INVALID)?;
+    let Some(receipt) = receipt else {
+        return Ok(refused("no_create_receipt", None));
+    };
+    let differing = if receipt.host != identity.host {
+        Some("host")
+    } else if receipt.machine != identity.machine {
+        Some("machine")
+    } else if receipt.session != identity.session_id {
+        Some("session")
+    } else if receipt.generation != identity.generation {
+        Some("generation")
+    } else {
+        None
+    };
+    if let Some(field) = differing {
+        return Ok(refused("receipt_differs", Some(field)));
+    }
+    Ok(None)
+}
+
 /// The kernel's own answer on whether this attempt may type into this link.
 ///
 /// The gate is the kernel's, asked under `Typing::Deliver`, and a refusal is
@@ -293,6 +364,7 @@ fn stage_name(stage: crate::attempt_store::Stage) -> &'static str {
 fn typing_plan(
     identity: &Identity,
     seen: &[crate::session_link::Observation],
+    receipt_vouched: bool,
 ) -> Result<(), &'static str> {
     use crate::session_link::{AttemptRef, Intent, LinkRequest, Ownership, Target, Typing};
 
@@ -310,10 +382,20 @@ fn typing_plan(
         asker: asker.clone(),
         approved_host: identity.machine.clone(),
         current: target.clone(),
-        ownership: if seen.is_empty() {
-            Ownership::Unstated
+        // **Never from the `link` array.** A caller-supplied entry is the
+        // caller's own word, and stating ownership from it made the kernel's
+        // own check true by construction. `OwnedBy` is stated here only
+        // because `receipt_vouched` says the durable create receipt named
+        // this exact session, machine, host and generation — which is the
+        // record `session_link` requires this variant to rest on. Without it
+        // the kernel holds, and holding is correct.
+        ownership: if receipt_vouched {
+            Ownership::OwnedBy {
+                attempt: asker,
+                identity: target.clone(),
+            }
         } else {
-            Ownership::OwnedBy(asker)
+            Ownership::Unstated
         },
         observations: seen.to_vec(),
     };
@@ -351,6 +433,24 @@ fn settle_delivery(
         // The adapter saw the text land. The only observation that completes a
         // delivery row, and only the adapter can make it.
         Some(Some("delivered")) => {
+            // **The departure mark first, and checked on its own.** It records
+            // that the adapter went ahead; the completion records what came of
+            // it. A completed row whose departure was never written would say
+            // an action happened that nothing attests to, so a mark that does
+            // not land refuses and settles nothing — never `let _ =`.
+            if journal
+                .mark_dispatched_slot(&identity.task, &identity.attempt, KIND, slot)
+                .is_err()
+            {
+                return Ok(json!({
+                    "phase": "refused",
+                    // Provisional verb name.
+                    "verb": "deliver",
+                    "reason": "mark_not_written",
+                    "gate": { "kind": KIND, "slot": slot, "stage": "pending" },
+                    "attempt": attempt_json(identity),
+                }));
+            }
             journal
                 .complete_slot(&identity.task, &identity.attempt, KIND, slot)
                 .map_err(|_| INVALID)?;
@@ -362,10 +462,60 @@ fn settle_delivery(
                 "attempt": attempt_json(identity),
             }))
         }
+        // **The adapter re-queried and declined.** It was handed the expected
+        // identity, asked the backend immediately before writing, found the
+        // session was not the one named, and sent nothing. That is an
+        // observation, not a silence: the delivery provably never left. No
+        // departure mark is written, so the row keeps its promise without one
+        // and `dispatch_slot` answers `NotSent` to every later reader.
+        Some(Some("identity_differs")) => {
+            journal
+                .record_unresolved_slot(&identity.task, &identity.attempt, KIND, slot)
+                .map_err(|_| INVALID)?;
+            Ok(json!({
+                "phase": "not_sent",
+                // Provisional verb name.
+                "verb": "deliver",
+                "gate": { "kind": KIND, "slot": slot, "stage": "unresolved" },
+                "not_sent": { "reason": "identity_differs", "durable": true },
+                // **Re-sending is a store question, not a verb question.** The
+                // row is adjudicated here, and the store's re-open refuses an
+                // adjudicated row, so this delivery cannot be re-opened from
+                // this op today. Said plainly rather than by naming a verb
+                // (`restart_not_sent`, a provisional name) that would refuse.
+                "re_send": {
+                    "available": false,
+                    "verb": "restart_not_sent",
+                    "verb_is_provisional": true,
+                    "reason": "row_recorded_unresolved",
+                },
+                "attempt": attempt_json(identity),
+            }))
+        }
         // No observation at all: adapter absent, or a timeout. The row becomes
         // unresolved rather than staying Pending, and the delivery is **not**
         // re-sendable — `session-observe` is how it is resolved.
         _ => {
+            // **The departure is recorded first here too.** The action was
+            // handed over and nothing came back, so whether the text landed is
+            // unknown — and unknown is not "nothing happened". A promise with
+            // no mark is read as a durable not-sent, which about this row
+            // would be a statement nobody is entitled to make. Marking first
+            // keeps the two readings apart, and a mark that cannot be written
+            // refuses rather than adjudicating on a record that is not there.
+            if journal
+                .mark_dispatched_slot(&identity.task, &identity.attempt, KIND, slot)
+                .is_err()
+            {
+                return Ok(json!({
+                    "phase": "refused",
+                    // Provisional verb name.
+                    "verb": "deliver",
+                    "reason": "mark_not_written",
+                    "gate": { "kind": KIND, "slot": slot, "stage": "pending" },
+                    "attempt": attempt_json(identity),
+                }));
+            }
             journal
                 .record_unresolved_slot(&identity.task, &identity.attempt, KIND, slot)
                 .map_err(|_| INVALID)?;
@@ -389,7 +539,6 @@ fn binding_refusal(
     binding: &[u8; 32],
     journal: &crate::attempt_store::Journal,
 ) -> Result<Option<Value>, &'static str> {
-    use crate::attempt_store::Binding;
     let refusal = |reason: &str| {
         Some(json!({
             "phase": "refused",
@@ -403,6 +552,30 @@ fn binding_refusal(
         Ok(_) => return Ok(refusal("binding_mismatch")),
         Err(_) => return Ok(refusal("binding_missing")),
     }
+    row_binding_refusal(identity, slot, binding, journal)
+}
+
+/// The row half of that check, on its own, because the read path has it too.
+///
+/// A settlement is the word of the adapter **holding this row's binding**, and
+/// that is what this establishes: the digest the row was reserved for, asked
+/// of the journal and never recomputed from what the caller stated.
+fn row_binding_refusal(
+    identity: &Identity,
+    slot: &str,
+    binding: &[u8; 32],
+    journal: &crate::attempt_store::Journal,
+) -> Result<Option<Value>, &'static str> {
+    use crate::attempt_store::Binding;
+    let refusal = |reason: &str| {
+        Some(json!({
+            "phase": "refused",
+            // Provisional verb name.
+            "verb": "deliver",
+            "reason": reason,
+            "attempt": attempt_json(identity),
+        }))
+    };
     match journal.binding_slot(&identity.task, &identity.attempt, KIND, slot, binding) {
         Ok(Binding::Matches) => Ok(None),
         Ok(Binding::Differs) => Ok(refusal("binding_differs_on_the_row")),
@@ -411,6 +584,20 @@ fn binding_refusal(
         Ok(_) => Ok(refusal("row_carries_no_binding")),
         Err(_) => Err(INVALID),
     }
+}
+
+/// Thirty-two bytes from sixty-four lowercase hex characters, or nothing.
+fn binding_from_hex(stated: &str) -> Option<[u8; 32]> {
+    if stated.len() != 64 {
+        return None;
+    }
+    let bytes = stated.as_bytes();
+    let mut out = [0u8; 32];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let pair = std::str::from_utf8(&bytes[index * 2..index * 2 + 2]).ok()?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
 }
 
 // ===========================================================================
@@ -430,13 +617,16 @@ fn binding_refusal(
 /// settlement that has already happened is not re-applied as if new. That is
 /// why the slot's stage is read first and `complete_slot` is called only on a
 /// row that is not already completed.
-pub(crate) fn observe(payload: &Value) -> Result<Value, &'static str> {
+pub fn observe(payload: &Value) -> Result<Value, &'static str> {
     use crate::attempt_store::Stage;
 
     let root = exact_object(payload, OBSERVE_FIELDS)?;
     let identity = Identity::parse(root.get("identity").ok_or(INVALID)?)?;
     let _ledger = decision_for(root.get("approvals").ok_or(INVALID)?, &identity)?;
-    let observe = exact_object(root.get("observe").ok_or(INVALID)?, &["slot", "observed"])?;
+    let observe = exact_object(
+        root.get("observe").ok_or(INVALID)?,
+        &["slot", "observed", "binding"],
+    )?;
     let slot = text(observe, "slot")?.to_string();
     let journal_root = Path::new(text(root, "journal_root")?);
 
@@ -459,11 +649,47 @@ pub(crate) fn observe(payload: &Value) -> Result<Value, &'static str> {
         }));
     }
 
+    // **The binding, before any write.** A read settles a row only on the word
+    // of whoever holds that row's binding: without it, any caller of this
+    // attempt could complete any row of it as delivered, which is the one
+    // thing a settlement may never be. The same check the settle path makes,
+    // made from the row rather than recomputed — this path has no delivery
+    // text to recompute from, and a digest a caller restates is not evidence
+    // on its own anyway.
+    let refuse = |reason: &str| {
+        Ok(json!({
+            "phase": "refused",
+            "op": "session-observe",
+            "reason": reason,
+            "settles": { "kind": KIND, "slot": slot },
+            "attempt": attempt_json(&identity),
+        }))
+    };
+    let Ok(stated) = text(observe, "binding") else {
+        return refuse("binding_missing");
+    };
+    let Some(stated) = binding_from_hex(stated) else {
+        return refuse("binding_malformed");
+    };
+    if let Some(refused) = row_binding_refusal(&identity, &slot, &stated, &journal)? {
+        let reason = refused["reason"].as_str().unwrap_or("binding_refused");
+        return refuse(reason);
+    }
+
     let settles = json!({ "kind": KIND, "slot": slot });
     match observe.get("observed").map(Value::as_str) {
         Some(Some("delivered")) => {
             // Idempotent on purpose: reading twice is reading, not acting.
             if stage != Stage::Completed {
+                // The departure first, as everywhere a row is settled: a
+                // completed row whose departure was never recorded is read
+                // as never sent by whoever arrives next.
+                if journal
+                    .mark_dispatched_slot(&identity.task, &identity.attempt, KIND, &slot)
+                    .is_err()
+                {
+                    return refuse("mark_not_written");
+                }
                 journal
                     .complete_slot(&identity.task, &identity.attempt, KIND, &slot)
                     .map_err(|_| INVALID)?;
@@ -480,7 +706,21 @@ pub(crate) fn observe(payload: &Value) -> Result<Value, &'static str> {
             // Nothing resolved. The row is recorded unresolved rather than left
             // Pending (amendment 8) — and a later read may still settle it,
             // which is exactly why a read is repeatable.
+            //
+            // **The departure is recorded first**, as both settlement arms do.
+            // The action was handed over and nothing came back about it, so
+            // whether it landed is unknown; a promised row with no mark is
+            // read as a durable not-send, which about this row would be a
+            // statement nobody is entitled to make. A mark that cannot be
+            // written refuses, and nothing is adjudicated on a record that is
+            // not there.
             if stage == Stage::Pending {
+                if journal
+                    .mark_dispatched_slot(&identity.task, &identity.attempt, KIND, &slot)
+                    .is_err()
+                {
+                    return refuse("mark_not_written");
+                }
                 journal
                     .record_unresolved_slot(&identity.task, &identity.attempt, KIND, &slot)
                     .map_err(|_| INVALID)?;

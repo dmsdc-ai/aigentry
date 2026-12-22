@@ -159,34 +159,27 @@ fn target_slot(identity: &Identity) -> String {
 /// identity but no answer from phase 1, and reading the row for a target is how
 /// it finds out whether the action left. It is a key, not a permission — it
 /// authorises nothing, and the row it names is still gated by the binding.
+///
+/// **The whole digest, and a cryptographic one.** `session_id` is caller
+/// data, and this key selects the row a wind-down reads and writes. Sixteen
+/// hex characters of one FNV-1a pass is sixty-four bits a caller can aim at:
+/// a second id landing on another target's row is findable, and then that
+/// target is answered about a session nobody touched. The four fields and
+/// their length prefixes are unchanged — the prefixes are why `("ab","c")`
+/// and `("a","bc")` stay apart — only the function and the width change.
+///
+/// A key that cannot be aimed is still only a key: it is not a permission,
+/// and whether the row it names really belongs to this target is a question
+/// the row itself must answer, by carrying these four strings. It does not
+/// yet, which is a store shape and is requested, not assumed, here.
 pub fn wind_down_slot(host: &str, machine: &str, session_id: &str, generation: u64) -> String {
     let generation = generation.to_string();
-    fnv_chain(&[host, machine, session_id, &generation])[..16].to_string()
-}
-
-/// A plain FNV-1a chain over length-prefixed fields, widened to 32 bytes by
-/// four independently-seeded passes, as 64 lowercase hex characters. Length
-/// prefixes matter: without them `("ab","c")` and `("a","bc")` would collide,
-/// and session ids are caller data.
-fn fnv_chain(parts: &[&str]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(64);
-    for seed in [
-        0xcbf2_9ce4_8422_2325_u64,
-        0x9e37_79b9_7f4a_7c15,
-        0x517c_c1b7_2722_0a95,
-        0xff51_afd7_ed55_8ccd,
-    ] {
-        let mut hash = seed;
-        for part in parts {
-            for byte in part.len().to_le_bytes().iter().chain(part.as_bytes()) {
-                hash ^= u64::from(*byte);
-                hash = hash.wrapping_mul(0x100_0000_01b3);
-            }
-        }
-        let _ = write!(out, "{hash:016x}");
+    let mut message = Vec::new();
+    for part in [host, machine, session_id, generation.as_str()] {
+        message.extend_from_slice(&part.len().to_le_bytes());
+        message.extend_from_slice(part.as_bytes());
     }
-    out
+    crate::snapshot::sha256(&message)
 }
 
 // ===========================================================================

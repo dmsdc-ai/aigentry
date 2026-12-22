@@ -21,11 +21,11 @@
 # would agree today but is not required to (a count may legitimately differ per OS), and
 # windows-latest certainly differs — a unix_only crate is not built there at all. The other
 # legs are gated on the ROWS by rust-report.mjs, not on the file's bytes.
-# targets: 62 (8 unix-only), 1603 #[test] attributes in the tree
-# measured total: 1596 passed, 0 failed over 62 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
-# floor: 1436 (0.9 of the measured total; rust-report.mjs reads this line)
+# targets: 64 (8 unix-only), 1628 #[test] attributes in the tree
+# measured total: 1621 passed, 0 failed over 64 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
+# floor: 1458 (0.9 of the measured total; rust-report.mjs reads this line)
 target	kind	unix_only	min_passed	win_min_passed	note
-unittests src/lib.rs	lib	no	560	1	560 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
+unittests src/lib.rs	lib	no	565	1	565 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 unittests src/main.rs	bin	no	0	0	0 #[test]
 tests/attempt_routes.rs	test	no	17	17	17 #[test]
 tests/backup_restore.rs	test	no	13	13	13 #[test]
@@ -40,6 +40,7 @@ tests/convert_progress.rs	test	yes	12	0	12 #[test]; crate-level #![cfg(unix)]: a
 tests/credential_gate_op.rs	test	no	10	10	10 #[test]
 tests/departure_op.rs	test	yes	9	0	9 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/downgrade_plan.rs	test	no	25	25	25 #[test]
+tests/failure_op.rs	test	no	10	10	10 #[test]
 tests/guard_boundaries.rs	test	no	15	1	15 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 tests/handoff.rs	test	no	7	7	7 #[test]
 tests/host_attempt.rs	test	yes	109	0	109 #[test]; crate-level #![cfg(unix)]: absent on Windows
@@ -71,6 +72,7 @@ tests/reconcile_op.rs	test	no	6	6	6 #[test]
 tests/records.rs	test	no	16	16	16 #[test]
 tests/restart_acceptance.rs	test	yes	16	0	16 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/resume_plan.rs	test	no	17	17	17 #[test]
+tests/resume_plan_op.rs	test	no	10	10	10 #[test]
 tests/role_delivery.rs	test	no	24	24	24 #[test]
 tests/roots_op.rs	test	no	8	8	8 #[test]
 tests/route_reach.rs	test	no	1	1	1 #[test]

@@ -35,6 +35,11 @@ pub mod credential_gate_op;
 pub mod diagnostics;
 pub mod downgrade_plan;
 pub mod events;
+// A pure kernel and its JSON boundary: what a failed attempt was, told apart
+// from what merely did not finish. Nothing is read — no file, no clock, no
+// network — so neither is gated to a platform.
+pub mod failure;
+pub mod failure_op;
 pub mod gates;
 pub mod init_diagnosis;
 pub mod init_diagnosis_op;
@@ -113,14 +118,22 @@ pub mod reconcile;
 pub mod reconcile_op;
 pub mod records;
 pub mod resume_plan;
+// The resume kernel's JSON boundary. An unread fact answers blocked; it is
+// never defaulted into a resume.
+pub mod resume_plan_op;
 pub mod roots;
 pub mod roots_op;
-// `session_deliver_op` is not declared, so it is not compiled. The file
-// stays in the tree as the source the re-cut starts from; it has no tests of
-// its own, so `pub(crate)` would only trade reachability for dead code, and
-// `pub` would leave its three open defects reachable by any caller of this
-// crate. Restoring this line is the first line of the re-cut.
-// pub mod session_deliver_op;
+// The delivery slice, re-cut and accepted: a delivery is adjudicated only
+// against the receipt that names the session, a row is settled only by the
+// holder of its binding, and the departure is marked before either arm
+// settles anything, so a delivery that was handed over never reads as one
+// that never left.
+//
+// Unix-only for the same reason as the rest of the seam: it rests on the
+// journal, and an ungated declaration of a module that reaches it fails the
+// whole crate on a target without one.
+#[cfg(unix)]
+pub mod session_deliver_op;
 pub mod session_link;
 // Unix-only, and gated here rather than at its call sites: it rests on the
 // journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
@@ -260,13 +273,23 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // Off the generic route, like every session op.
         #[cfg(unix)]
         "session-wind-down" => session_wind_down_op::dispatch(payload),
-        // The third session slice (deliver and observe) has no arm. Three
-        // open defects stand against its module: a delivery into a session no
-        // receipt names, a row completed from a caller-stated field, and a
-        // missing arm for the ending it is meant to record. Leaving the two
-        // arms routed is what carried those defects forward unchanged, so
-        // both names answer `unknown_op` until the slice is re-cut; see
-        // `tests/op_surface.rs`.
+        // The third session slice, back after its re-cut and engine-only.
+        // The defects that took it off the surface are closed: the create
+        // receipt is compared field by field, only the holder of a row's
+        // binding settles it, and the departure is marked before either arm
+        // adjudicates. It writes durable rows, so it stays off the generic
+        // route whatever a later review says about it.
+        #[cfg(unix)]
+        "session-deliver" => session_deliver_op::dispatch(payload),
+        #[cfg(unix)]
+        "session-observe" => session_deliver_op::observe(payload),
+        // Two pure kernels, each reached through its own boundary. Both
+        // decide over facts the caller states and reach nothing: no file, no
+        // clock, no network. Off the generic route — the words these
+        // boundaries answer in are still their own and provisional, and a
+        // provisional vocabulary must not become a public name.
+        "resume-plan" => resume_plan_op::dispatch(op, payload),
+        "failure" => failure_op::dispatch(op, payload),
         // The platform answer. These four names exist in this engine and are
         // routed on Unix; on a target without the journal they are not
         // available. Saying that is not the same as `unknown_op`, which a
@@ -285,6 +308,10 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "session-wind-down" => Err("op_not_available_on_platform"),
         #[cfg(not(unix))]
         "participant-select" => Err("op_not_available_on_platform"),
+        #[cfg(not(unix))]
+        "session-deliver" => Err("op_not_available_on_platform"),
+        #[cfg(not(unix))]
+        "session-observe" => Err("op_not_available_on_platform"),
         _ => Err("unknown_op"),
     }
 }

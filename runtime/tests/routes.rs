@@ -186,9 +186,13 @@ fn e06_an_absent_access_fact_is_excluded_with_its_own_reason() {
     assert_eq!(
         out["excluded"],
         json!([
-            {"id": "nov", "reason": "visibility_unstated"},
-            {"id": "nor", "reason": "revocation_unstated"},
-            {"id": "nog", "reason": "generation_unstated"},
+            // The kernel's words for these three changed with the absent-fact
+            // cut: "nobody said" is now named as not observed, and only the
+            // owner keeps `unstated`. The rule the case pins is unchanged —
+            // an unobserved fact excludes the item by its own name.
+            {"id": "nov", "reason": "visibility_not_observed"},
+            {"id": "nor", "reason": "revocation_not_observed"},
+            {"id": "nog", "reason": "generation_not_observed"},
             {"id": "noo", "reason": "owner_unstated"}
         ]),
         "{out}"

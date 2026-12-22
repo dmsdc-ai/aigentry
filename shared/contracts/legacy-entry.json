@@ -1,0 +1,111 @@
+{
+  "schema": "aigentry.legacy-entry/v1",
+  "manifestVersion": "0.1.0-provisional",
+  "generated": {
+    "basis": "the staged older/other package manifests under runtime/compat/fixtures (pty 0.11.4, ptymcp 0.11.4, hub 0.2.0, work 0.1.2-dev.0, logger 0.2.0) joined to shared/contracts/entrypoints.json by bin name; this tree is @dmsdc-ai/aigentry 0.2.0",
+    "note": "This file carries the TRANSITION only. The difference table — original consumer, install location, replaceable, alias_of, is_installer, registration_command — is shared/contracts/entrypoints.json and is not restated here; `entrypoints_row` is the join key. No row declares a verb (that is vocabulary.json) and nothing here replaces, migrates, deletes or registers anything."
+  },
+  "provisional": {
+    "note": "The single place this unit's provisional names live. Public names, including this file's own name, are the user's decision before any release; the wording and whether a deprecation date is stated are still open.",
+    "file": "shared/contracts/legacy-entry.json",
+    "notice_ids": ["notice.old_name.same_answer", "notice.old_name.successor_unknown"],
+    "notices": {
+      "notice.old_name.same_answer": "This name still works and answers exactly as before. It is an older name for the same thing; the current name is {equivalent_path}. Nothing has been changed, replaced or removed.",
+      "notice.old_name.successor_unknown": "This name still works and answers exactly as before. Which current name replaces it has not been decided yet, so nothing has been changed, replaced or removed."
+    },
+    "deprecation_date": "undecided"
+  },
+  "policy": {
+    "auto_replace": "never",
+    "cycle": "one delegation hop; an old name never calls a new wrapper that calls it back",
+    "deletion_without_confirmed_callers": "refused",
+    "unclear_revision_mix": "keep_previous",
+    "registration_change": "separately_consented_only"
+  },
+  "legacy_entries": [
+    {
+      "old_bin": "aigentry",
+      "entrypoints_row": "aigentry",
+      "entrypoints_row_state": "declared",
+      "old_basis": "runtime/compat/fixtures/work/package.json (@dmsdc-ai/aigentry 0.1.2-dev.0)",
+      "equivalent_path": "bin/aigentry.js",
+      "equivalent_state": "measured",
+      "notice_id": "notice.old_name.same_answer",
+      "location_evidence": "declared",
+      "callers": "unconfirmed",
+      "deletion": "refused",
+      "revision_mix": "unclear",
+      "registration_change": "none"
+    },
+    {
+      "old_bin": "telepty",
+      "entrypoints_row": "telepty",
+      "entrypoints_row_state": "declared",
+      "old_basis": "runtime/compat/fixtures/pty/package.json (@dmsdc-ai/aigentry-telepty 0.11.4)",
+      "equivalent_path": "unknown",
+      "equivalent_state": "awaiting_entry_table",
+      "notice_id": "notice.old_name.successor_unknown",
+      "location_evidence": "declared",
+      "callers": "unconfirmed",
+      "deletion": "refused",
+      "revision_mix": "clear",
+      "registration_change": "none"
+    },
+    {
+      "old_bin": "telepty-install",
+      "entrypoints_row": "telepty-install",
+      "entrypoints_row_state": "declared",
+      "old_basis": "runtime/compat/fixtures/pty/package.json (@dmsdc-ai/aigentry-telepty 0.11.4)",
+      "equivalent_path": "unknown",
+      "equivalent_state": "awaiting_entry_table",
+      "notice_id": "notice.old_name.successor_unknown",
+      "location_evidence": "declared",
+      "callers": "unconfirmed",
+      "deletion": "refused",
+      "revision_mix": "clear",
+      "registration_change": "none"
+    },
+    {
+      "old_bin": "aigentry-telepty",
+      "entrypoints_row": "aigentry-telepty",
+      "entrypoints_row_state": "declared",
+      "old_basis": "runtime/compat/fixtures/pty/package.json (@dmsdc-ai/aigentry-telepty 0.11.4)",
+      "equivalent_path": "unknown",
+      "equivalent_state": "awaiting_entry_table",
+      "notice_id": "notice.old_name.successor_unknown",
+      "location_evidence": "declared",
+      "callers": "unconfirmed",
+      "deletion": "refused",
+      "revision_mix": "clear",
+      "registration_change": "none"
+    },
+    {
+      "old_bin": "telepty-mcp",
+      "entrypoints_row": "telepty-mcp",
+      "entrypoints_row_state": "declared",
+      "old_basis": "runtime/compat/fixtures/ptymcp/package.json (@dmsdc-ai/aigentry-telepty 0.11.4)",
+      "equivalent_path": "unknown",
+      "equivalent_state": "awaiting_entry_table",
+      "notice_id": "notice.old_name.successor_unknown",
+      "location_evidence": "declared",
+      "callers": "unconfirmed",
+      "deletion": "refused",
+      "revision_mix": "clear",
+      "registration_change": "none"
+    },
+    {
+      "old_bin": "aigentry-logger",
+      "entrypoints_row": "aigentry-logger",
+      "entrypoints_row_state": "declared",
+      "old_basis": "runtime/compat/fixtures/logger/package.json (@dmsdc-ai/aigentry-logger 0.2.0)",
+      "equivalent_path": "unknown",
+      "equivalent_state": "awaiting_entry_table",
+      "notice_id": "notice.old_name.successor_unknown",
+      "location_evidence": "declared",
+      "callers": "unconfirmed",
+      "deletion": "refused",
+      "revision_mix": "clear",
+      "registration_change": "none"
+    }
+  ]
+}

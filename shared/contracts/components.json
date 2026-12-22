@@ -1,0 +1,115 @@
+{
+  "schema": "aigentry.components/v1",
+  "manifestVersion": "1.0.0",
+  "generated": {
+    "task": "1369",
+    "track": "r4-1369-catalog219",
+    "basis": "Unpublished @dmsdc-ai/aigentry 0.1.2-dev.0 package.json",
+    "note": "Four dependencies retain their 0.1.1 ranges. The archived aterm range is historical. No range in this file may be raised without an explicit dependency bump decision outside this task."
+  },
+  "packageNote": "The package name, version and engines.node are read from package.json beside this file ; they are not declared twice here.",
+  "networkNote": "Per component, what that component's installer step needs — required | not_required | unknown. The five bundled components are dependencies of the released package and are already on disk when the step runs, so their step needs no network. The two optional ones are not dependencies of this package and are installed separately, so fetching them does. A component with no value here reads `unknown` in the plan, which stops the plan before its step: `unknown` is not `not_required`. Provisional names, the user's decision before release.",
+  "policy": {
+    "readOnly": true,
+    "network": false,
+    "spawn": false,
+    "lifecycle": false,
+    "mutatesDependencies": false,
+    "claims": "A resolved package.json version is a declaration of what is on disk. It is never evidence that an install, update or restart succeeded, and never evidence that the component works.",
+    "blockOn": ["missing", "incompatible"],
+    "inconclusiveOn": ["unknown", "unobserved"]
+  },
+  "components": [
+    {
+      "name": "aterm",
+      "pkg": "@dmsdc-ai/aterm",
+      "bin": "aterm",
+      "role": "Terminal launcher (detection only)",
+      "kind": "bundled",
+      "required": true,
+      "network": "not_required",
+      "declared": "^0.2.14",
+      "gate": { "accepts": "^0.2.14", "blocking": false },
+      "platforms": ["darwin-arm64"],
+      "note": "Declared by the bundle and a dependency of the released package, so it is declared here with the same range. It has no native build on every platform, which is a per-platform support fact (A06-B) and not an absence from the declaration: the gate is therefore non-blocking, and detection does not verify operation."
+    },
+    {
+      "name": "telepty",
+      "pkg": "@dmsdc-ai/aigentry-telepty",
+      "bin": "telepty",
+      "role": "Session transport + IPC daemon",
+      "kind": "bundled",
+      "required": true,
+      "network": "not_required",
+      "declared": "^0.8.5",
+      "gate": { "accepts": "^0.8.5", "blocking": true },
+      "independent": {
+        "label": "independent telepty (separately installed copy, e.g. on PATH or a sibling workspace)",
+        "accepts": "^0.8.5",
+        "blocking": true,
+        "note": "An independently installed telepty is reported side by side with the bundled one. Both are gated against the same declared range. This preflight never installs, updates, starts or restarts telepty, and makes no source change to Telepty."
+      },
+      "note": null
+    },
+    {
+      "name": "devkit",
+      "pkg": "@dmsdc-ai/aigentry-devkit",
+      "bin": "aigentry-devkit",
+      "role": "Installer + scaffold",
+      "kind": "bundled",
+      "required": true,
+      "network": "not_required",
+      "declared": "^0.1.14",
+      "gate": { "accepts": "^0.1.14", "blocking": true },
+      "note": "devkit with no arguments runs setup; this preflight never calls it"
+    },
+    {
+      "name": "brain",
+      "pkg": "@dmsdc-ai/aigentry-brain",
+      "bin": null,
+      "role": "Memory persistence (MCP)",
+      "kind": "bundled",
+      "required": true,
+      "network": "not_required",
+      "declared": "^0.3.1",
+      "gate": { "accepts": "^0.3.1", "blocking": true },
+      "note": "brain commands may check for and install their own updates; this preflight does not run them"
+    },
+    {
+      "name": "deliberation",
+      "pkg": "@dmsdc-ai/aigentry-deliberation",
+      "bin": null,
+      "role": "Multi-AI debate (MCP)",
+      "kind": "bundled",
+      "required": true,
+      "network": "not_required",
+      "declared": "^0.0.47",
+      "gate": { "accepts": "^0.0.47", "blocking": true },
+      "note": "the server itself is started by the AI client over stdio"
+    },
+    {
+      "name": "orchestrator",
+      "pkg": "@dmsdc-ai/aigentry-orchestrator",
+      "bin": "aigentry-orchestrator",
+      "role": "Control tower (optional, installed separately)",
+      "kind": "optional",
+      "required": false,
+      "network": "required",
+      "declared": null,
+      "gate": { "accepts": "*", "blocking": false },
+      "note": "not a dependency of this package; absence is reported as unavailable, never as a failure"
+    },
+    {
+      "name": "logger",
+      "pkg": "@dmsdc-ai/aigentry-logger",
+      "bin": "aigentry-logger",
+      "role": "Telemetry logger (optional, installed separately)",
+      "kind": "optional",
+      "required": false,
+      "network": "required",
+      "declared": null,
+      "gate": { "accepts": "*", "blocking": false },
+      "note": "used when aigentry-logger is present; not a dependency of this package"
+    }
+  ]
+}

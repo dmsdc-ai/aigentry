@@ -937,7 +937,7 @@ fn a_recovery_plan_hands_back_no_unlabelled_child() {
 // --- The ledger as a tenant of a durable claim table. ------------------
 
 use aigentry_runtime::isolation::{
-    admit_in, expire, ClaimTable, Expiry, Holding, Liveness, MemoryClaimTable, TableFault,
+    admit_in, expire, ClaimTable, Contents, Expiry, Holding, Liveness, MemoryClaimTable, TableFault,
 };
 
 /// An attempt that claims one service and is otherwise sound.
@@ -1398,4 +1398,69 @@ fn a_table_reporting_a_malformed_request_does_not_accuse_the_table() {
         other => panic!("a malformed id must refuse, not {other:?}"),
     }
     assert!(answer.into_holding().is_none());
+}
+
+/// What a fault says about the table's *contents* is the question a caller
+/// acts on, and one word used to answer it for every fault. A table that
+/// could not be read is not a table known to be wrong: offering repair for a
+/// permission denial sends somebody to recover a file that is intact.
+#[test]
+fn a_table_that_could_not_be_read_is_not_offered_repair() {
+    for fault in [
+        TableFault::PermissionDenied,
+        TableFault::StorageFailed,
+        TableFault::PathNotTrusted,
+        TableFault::LeaseLost,
+        TableFault::NotWritten,
+    ] {
+        assert_eq!(
+            fault.contents(),
+            Contents::NotRead,
+            "{} was read as a statement about the contents",
+            fault.name()
+        );
+        assert!(
+            !fault.offers_repair(),
+            "{} offered a recovery errand on a table nobody read",
+            fault.name()
+        );
+    }
+
+    // Only bytes that were read and are not a table are a recovery errand.
+    assert_eq!(TableFault::Damaged.contents(), Contents::KnownWrong);
+    assert!(TableFault::Damaged.offers_repair());
+
+    // Absent and impossible are their own answers: neither is repair.
+    assert_eq!(TableFault::NeverCreated.contents(), Contents::Absent);
+    assert_eq!(
+        TableFault::UnsupportedOnPlatform.contents(),
+        Contents::NotPossible
+    );
+    assert!(!TableFault::NeverCreated.offers_repair());
+    assert!(!TableFault::UnsupportedOnPlatform.offers_repair());
+}
+
+/// Every fault answers, and the four answers are distinct: a caller that
+/// matches on the grouping never falls through to a default.
+#[test]
+fn each_contents_answer_is_reached_and_they_are_four() {
+    let all = [
+        TableFault::NeverCreated,
+        TableFault::NotWritten,
+        TableFault::LeaseLost,
+        TableFault::UnsupportedOnPlatform,
+        TableFault::Damaged,
+        TableFault::PermissionDenied,
+        TableFault::StorageFailed,
+        TableFault::PathNotTrusted,
+    ];
+    let mut seen: Vec<Contents> = Vec::new();
+    for fault in all {
+        let c = fault.contents();
+        if !seen.contains(&c) {
+            seen.push(c);
+        }
+    }
+    assert_eq!(seen.len(), 4, "a grouping nothing reaches is not a fact");
+    assert_eq!(all.len(), 8, "every fault must answer");
 }

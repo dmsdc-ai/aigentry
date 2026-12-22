@@ -267,6 +267,24 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // arms routed is what carried those defects forward unchanged, so
         // both names answer `unknown_op` until the slice is re-cut; see
         // `tests/op_surface.rs`.
+        // The platform answer. These four names exist in this engine and are
+        // routed on Unix; on a target without the journal they are not
+        // available. Saying that is not the same as `unknown_op`, which a
+        // caller reads as a typo and retries or reports as a client bug. A
+        // name the engine owns and cannot serve here says so, so the caller
+        // can tell "wrong word" from "right word, wrong platform" without
+        // guessing. The two withdrawn delivery names are deliberately absent:
+        // they have no arm on any target, so `unknown_op` is honest for them.
+        #[cfg(not(unix))]
+        "convert-progress" => Err("op_not_available_on_platform"),
+        #[cfg(not(unix))]
+        "session-departure" => Err("op_not_available_on_platform"),
+        #[cfg(not(unix))]
+        "session-plan" => Err("op_not_available_on_platform"),
+        #[cfg(not(unix))]
+        "session-wind-down" => Err("op_not_available_on_platform"),
+        #[cfg(not(unix))]
+        "participant-select" => Err("op_not_available_on_platform"),
         _ => Err("unknown_op"),
     }
 }
@@ -331,6 +349,12 @@ pub mod writer;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod attempt_store;
+
+/// The answer `attempt_store` records, apart from the store that records it.
+/// Plain data with no platform in it, so a module that only reads the answer
+/// is not taken off Windows by the store's `0700`/`O_EXCL`/`fsync`
+/// requirements.
+pub mod attempt_dispatch;
 
 /// The `cli-route` op: hand the words and the terminal flag to the B02 route
 /// kernel and return **its** decision, rendered field for field.

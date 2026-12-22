@@ -661,7 +661,66 @@ pub enum TableFault {
     PathNotTrusted,
 }
 
+/// What a fault says about the table's **contents**.
+///
+/// Every fault names its own errand, but a caller acts on a coarser question
+/// first: is there a table, was it read, and is what came back wrong? One
+/// word for all of them answers that question falsely — a read that was
+/// refused is not a table known to be bad, and an implementor that flattens
+/// the two sends every caller to recover a file that is intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contents {
+    /// No table is there. Nothing to read and nothing to repair; create one.
+    Absent,
+    /// Read, and what came back is not a table. Recovery is the errand.
+    KnownWrong,
+    /// Not read, so the contents are **unknown** — not known to be wrong.
+    /// The errand is whatever stopped the read, never the file's contents.
+    NotRead,
+    /// No table can exist here at all.
+    NotPossible,
+}
+
+impl Contents {
+    /// The operator-facing word.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Contents::Absent => "absent",
+            Contents::KnownWrong => "known_wrong",
+            Contents::NotRead => "not_read",
+            Contents::NotPossible => "not_possible",
+        }
+    }
+}
+
 impl TableFault {
+    /// What this fault says about the table's contents.
+    ///
+    /// Only bytes that were **read** and are not a table are `KnownWrong`. A
+    /// permission denial, a device failure, a lost lease, an unfollowed path
+    /// and an unfinished write all leave the contents unknown.
+    #[must_use]
+    pub fn contents(self) -> Contents {
+        match self {
+            TableFault::NeverCreated => Contents::Absent,
+            TableFault::Damaged => Contents::KnownWrong,
+            TableFault::NotWritten
+            | TableFault::LeaseLost
+            | TableFault::PermissionDenied
+            | TableFault::StorageFailed
+            | TableFault::PathNotTrusted => Contents::NotRead,
+            TableFault::UnsupportedOnPlatform => Contents::NotPossible,
+        }
+    }
+
+    /// Whether recovering the table is the errand this fault sets. True of
+    /// exactly one fault, and false of everything nobody managed to read.
+    #[must_use]
+    pub fn offers_repair(self) -> bool {
+        matches!(self.contents(), Contents::KnownWrong)
+    }
+
     /// The operator-facing word. A closed vocabulary, like every other name
     /// this kernel answers with.
     #[must_use]

@@ -844,7 +844,7 @@ impl<B: SessionBackend> crate::session_client::Transport for SessionAdapter<B> {
         }
     }
 
-    // D03 is wired to the embedder's port as of Host5. `submit` is a separate
+    // D03 is wired to the embedder's port. `submit` is a separate
     // port method from `deliver`, and this adapter never passes a submitting
     // delivery: a no_enter write cannot become a submission by any argument.
     fn deliver(
@@ -867,7 +867,7 @@ impl<B: SessionBackend> crate::session_client::Transport for SessionAdapter<B> {
         ) {
             Some(true) => Outcome::Done(()),
             Some(false) => Outcome::Refused(Refusal::ReadinessUnknown),
-            // A *delivery*'s lost answer, under its own name since Host16 (b).
+            // A *delivery*'s lost answer, under its own name.
             None => Outcome::Unknown(Unknown::DeliverAck),
         }
     }
@@ -917,7 +917,7 @@ impl<B: SessionBackend> crate::session_client::Transport for SessionAdapter<B> {
         }
     }
 
-    // D04 is wired to the embedder's port as of Host6. Detach and stop are
+    // D04 is wired to the embedder's port. Detach and stop are
     // separate port methods and this adapter never substitutes one for the
     // other: a detach cannot reach `stop_owned` and a stop cannot be served by
     // a detach.
@@ -965,7 +965,8 @@ impl<B: SessionBackend> crate::session_client::Transport for SessionAdapter<B> {
 }
 
 /// Are these the same actor? **`policy::same_actor` itself** — the mirror this
-/// file carried in Host7 is gone (pol5 made the policy function `pub(crate)`).
+/// mirror this file used to carry is gone: the policy function is
+/// `pub(crate)`, so there is one answer and no copy of it.
 ///
 /// One rule, one place: trim Unicode whitespace, fold **ASCII case only**, and
 /// a blank name is nobody rather than everybody. Keeping a copy here was a
@@ -1053,7 +1054,7 @@ fn usable_decision_for(
         });
     };
     // Compared after trimming Unicode whitespace and case-folding both sides
-    // (Host4Review (a) fix 1). A byte-exact comparison was defeated by a
+    //. A byte-exact comparison was defeated by a
     // trailing space or a different case, which is not a different person.
     //
     // This only ever refuses *more*: the comparison is widened, no identity is
@@ -1245,7 +1246,7 @@ impl ApprovalRecord {
         Some(Self {
             change: change.to_string(),
             revision,
-            // **J5QA F3 / J6QA F3.** The *consent* target, not `target()`.
+            // The *consent* target, not `target()`.
             // `consent_target()` carries pol4's `deliver:` and pol6/pol8's
             // `<verb>:` prefixes, and every consumer compares against those
             // (`usable_decision_for`'s `expected_target`, and the wind-down
@@ -1274,7 +1275,7 @@ impl ApprovalRecord {
     /// decision and is not found here, which is exactly the laundering pol5
     /// closed.
     ///
-    /// **Wave15Review (a) fix 2.** This used to say that
+    /// This used to say that
     /// [`ApprovalRecord::read`] "stays the reader for the pre-existing acts,
     /// where the fallback still answers". pol7 removed the fallback for every
     /// capability, so no act-blind read answers for any act: `read` is a
@@ -1387,8 +1388,7 @@ pub struct TrustedBootstrap<'a> {
     pub journal_root: &'a std::path::Path,
     /// The plan board current at bootstrap. See [`PlanBoard`].
     ///
-    /// Two things this field cannot enforce, stated exactly (Host4Review (a)
-    /// fixes 2 and 3):
+    /// Two things this field cannot enforce, stated exactly:
     ///
     /// * **A careless embedder restores the inert gate.** Passing
     ///   `PlanBoard { plan: allowance.plan, revision: allowance.revision }`
@@ -1605,7 +1605,7 @@ fn engine_for(
                 // refuses that act — dropping it would silently permit the very
                 // act that was refused, because a wind-down needs no consent to
                 // proceed.
-                // Wave14Review: the act was required here, so a refusal recorded
+                // The act was required here, so a refusal recorded
                 // at the wind-down's own target but **without** naming an act
                 // was dropped — and because a wind-down needs no consent to
                 // proceed, dropping it turned somebody's "no" into a "yes". A
@@ -1646,8 +1646,9 @@ fn engine_for(
 /// probed (QA w5b9).
 ///
 /// A decision whose approver is whitespace is nobody's decision, and that is
-/// knowable from the arguments alone. Host2 refused it here; Host4 moved the
-/// only approver check into `usable_decision`, which runs after the journal is
+/// knowable from the arguments alone. It used to be refused here; the only
+/// approver check now lives in `usable_decision`, which runs after the
+/// journal is
 /// open, so the answer became `JournalUnavailable` whenever the journal was
 /// unopenable. The order is restored: the field is named first, and the
 /// identity rule is the same one `usable_decision` applies (`same_actor`:
@@ -1939,8 +1940,8 @@ impl<B: SessionBackend> SessionHost<B> {
     /// starting authority is gone can still put down what it owns, without the
     /// entry avoiding `withdraw` to arrange it.
     ///
-    /// Host11 arranged that avoidance here, recording revocations *instead of*
-    /// withdrawing. Wave14Review asked for both, and both is what this is: the
+    /// Recording revocations *instead of* withdrawing was the earlier
+    /// arrangement; review asked for both, and both is what this is: the
     /// engine's `withdraw`, **and** a revocation recorded against each starting
     /// act, so the ledger says which decisions were taken back rather than
     /// leaving that to be inferred from an emptied scope.
@@ -2019,7 +2020,7 @@ impl<B: SessionBackend> SessionHost<B> {
     ///
     /// It stands across `withdraw`, which is the point: pulling the starting
     /// authority must not be what strands a live session.
-    /// **pol10 / Wave23Review group 2.** The witness is *derived from the
+    /// The witness is *derived from the
     /// creation identity the transport observed*, never chosen here. If the
     /// backend supplied one, the witnessed form is called; if it supplied none,
     /// the unwitnessed form is, and the hole that leaves is the one
@@ -2063,7 +2064,7 @@ impl<B: SessionBackend> SessionHost<B> {
 
     /// How many deliveries to this allowance's session were **re-sends** —
     /// permitted only because a screen read found the previous delivery absent
-    /// (Host16 (b)). A report, not a control: nothing reads it to decide
+    ///. A report, not a control: nothing reads it to decide
     /// anything, and it exists so that a re-send is recorded as one.
     pub fn delivery_resends(&self) -> u64 {
         self.client.delivery_resends(&self.own_target())
@@ -2076,7 +2077,7 @@ impl<B: SessionBackend> SessionHost<B> {
     /// itself: there is no argument here that submits, and `submit` is a
     /// separate verb.
     pub fn deliver(&mut self, text: &str) -> IoReport {
-        // **The C06 typing gate** (Host16 (c)). Asked before the policy and
+        // **The C06 typing gate**. Asked before the policy and
         // before anything is sent, for the same reason the close asks it:
         // typing into a link this entry has let go is not a thing that can
         // happen, and the kernel's own reason is reported unchanged. The two
@@ -2117,7 +2118,7 @@ impl<B: SessionBackend> SessionHost<B> {
     /// marker appeared — not that the work finished.
     pub fn submit(&mut self) -> IoReport {
         // The C06 typing gate under the **commit** part, not the delivery's
-        // (Host16 (c)): the kernel distinguishes them, so the entry asks under
+        //: the kernel distinguishes them, so the entry asks under
         // the part it is actually performing.
         if let Some(refusal) = self.typing_allowed(crate::session_link::Typing::Submit) {
             return refusal;
@@ -2345,7 +2346,7 @@ impl<B: SessionBackend> SessionHost<B> {
         self.link_plan(intent).err()
     }
 
-    /// The C06 typing gate for one part (Host16 (c)), asked **only of a link
+    /// The C06 typing gate for one part, asked **only of a link
     /// this entry has observed**.
     ///
     /// Why the condition. The kernel's typing decision runs ownership first,
@@ -2371,7 +2372,7 @@ impl<B: SessionBackend> SessionHost<B> {
 
     /// The kernel's **plan**, not merely its yes or no.
     ///
-    /// **Wave22Review (ii) / Host16 (f).** `link_allows` used to be
+    /// `link_allows` used to be
     /// `Ok(_) => None` — it threw the plan away, and with it the `Condition`
     /// the kernel attaches to it. A stop planned after a release carries
     /// `ConfirmHostAndGeneration`, meaning the caller must re-identify both
@@ -2389,7 +2390,7 @@ impl<B: SessionBackend> SessionHost<B> {
     }
 
     /// Discharge the condition the kernel attached to a plan, against a
-    /// re-identification taken **after** that plan (Host16 (f)).
+    /// re-identification taken **after** that plan.
     ///
     /// `cleared` is the only admissible evidence: it is minted solely by
     /// `stop_precheck`, which re-queries the backend and has
@@ -2559,8 +2560,8 @@ impl<B: SessionBackend> SessionHost<B> {
         // this, and leaves delivery exactly as it was.
         //
         // A **release** (pol8): enforceability is not consulted for it at all,
-        // so a lost or expired proof no longer refuses this. That was Host10's
-        // stricter reading, chosen while the engine could not tell a release
+        // so a lost or expired proof no longer refuses this. The stricter
+        // reading was chosen while the engine could not tell a release
         // from a stop; the engine makes the distinction itself now, and the
         // open question in `host10-detach-question.md` is answered and closed.
         let scope = self.allowance.scope();
@@ -2612,14 +2613,14 @@ impl<B: SessionBackend> SessionHost<B> {
     ///
     /// Journaled on its own record: intent first, effect once, outcome last, so
     /// settling a create or a submission never settles a stop. **One journaled
-    /// stop per attempt** in this cut — the gate is keyed
+    /// stop per attempt** — the gate is keyed
     /// `(task, attempt, "stop")`, so a second stop has no gate to take and is
     /// refused rather than queued. Once the gate is taken the stop is on its
     /// way and cannot be cancelled; a lost answer leaves it open for
     /// [`SessionHost::confirm_stop`] (D04-R).
     pub fn stop(&mut self) -> IoReport {
         // **What this authority rests on now** — see `SessionHost::detach` for
-        // the whole of it. The order is the one Host8 fixed, with the policy
+        // the whole of it. The order is the corrected one, with the policy
         // decision joining the pre-send half of it:
         //
         //   1. every check that can refuse without sending — the wind-down
@@ -2661,7 +2662,7 @@ impl<B: SessionBackend> SessionHost<B> {
                 reason: link_refusal_code(crate::session_link::Refusal::AlreadyEnded),
             };
         }
-        // **Host16 (f).** The kernel's plan for this stop, and the condition it
+        // The kernel's plan for this stop, and the condition it
         // attaches to it, taken *now* — before the re-query below, so that the
         // re-query is genuinely "after the plan" as the condition requires.
         // `None` when the kernel plans no stop for these observations, which
@@ -2692,7 +2693,7 @@ impl<B: SessionBackend> SessionHost<B> {
             }
         };
         // The condition the kernel attached, discharged against the re-query
-        // that has just happened. Before Host16 (f) this plan was discarded and
+        // that has just happened. This plan used to be discarded and
         // the condition bound nobody.
         if let Some(condition) = condition {
             if let Some(refusal) = self.discharge_condition(condition, &cleared) {
@@ -2706,7 +2707,7 @@ impl<B: SessionBackend> SessionHost<B> {
         // — that *is* the observation that the live session is reachable, and
         // it is the only one the entry has. The engine supplies the other half.
         //
-        // Wave17Review Fix 2: the fact is read **off the witness** rather than
+        // The fact is read **off the witness** rather than
         // written here as `Fact::ObservedTrue`. `cleared` is the proof the
         // backend answered, so moving this call above the precheck no longer
         // leaves a literal claiming an observation nobody made — it fails to
@@ -2722,7 +2723,7 @@ impl<B: SessionBackend> SessionHost<B> {
         // before the answer, because that is the fact — this attempt sent it.
         // Without this line a caller stating only `StopConfirmed` settles a
         // stop nobody asked for, a confirmation standing in for the act it is
-        // meant to be about (Wave23Review); the kernel now refuses that with
+        // meant to be about; the kernel now refuses that with
         // `StopNotRequested`. It is recorded even when the answer is lost,
         // which is exactly the case `confirm_stop` exists for.
         self.link_seen

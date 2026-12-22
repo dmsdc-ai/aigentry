@@ -21,9 +21,9 @@
 # would agree today but is not required to (a count may legitimately differ per OS), and
 # windows-latest certainly differs — a unix_only crate is not built there at all. The other
 # legs are gated on the ROWS by rust-report.mjs, not on the file's bytes.
-# targets: 61 (8 unix-only), 1587 #[test] attributes in the tree
-# measured total: 1581 passed, 0 failed over 61 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
-# floor: 1422 (0.9 of the measured total; rust-report.mjs reads this line)
+# targets: 62 (8 unix-only), 1603 #[test] attributes in the tree
+# measured total: 1596 passed, 0 failed over 62 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
+# floor: 1436 (0.9 of the measured total; rust-report.mjs reads this line)
 target	kind	unix_only	min_passed	win_min_passed	note
 unittests src/lib.rs	lib	no	560	1	560 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 unittests src/main.rs	bin	no	0	0	0 #[test]
@@ -31,6 +31,7 @@ tests/attempt_routes.rs	test	no	17	17	17 #[test]
 tests/backup_restore.rs	test	no	13	13	13 #[test]
 tests/candidate_verdict.rs	test	no	12	12	12 #[test]
 tests/candidate_verdict_op.rs	test	no	6	6	6 #[test]
+tests/candidate_verdict_pin.rs	test	no	11	11	11 #[test]
 tests/capture_store_op.rs	test	no	25	25	25 #[test]
 tests/cli_route.rs	test	no	34	34	34 #[test]
 tests/consent_plan.rs	test	no	8	8	8 #[test]
@@ -52,11 +53,11 @@ tests/integrity_op.rs	test	no	18	18	18 #[test]
 tests/integrity_scope.rs	test	no	6	6	6 #[test]
 tests/isolation_admit_op.rs	test	no	8	8	8 #[test]
 tests/isolation_admit_surface.rs	test	no	2	2	2 #[test]
-tests/isolation_env.rs	test	no	50	50	50 #[test]
+tests/isolation_env.rs	test	no	52	52	52 #[test]
 tests/isolation_op.rs	test	no	8	8	8 #[test]
 tests/journal_recovery.rs	test	yes	76	0	76 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/observation_record.rs	test	yes	14	0	14 #[test]; crate-level #![cfg(unix)]: absent on Windows
-tests/op_surface.rs	test	no	14	14	14 #[test]
+tests/op_surface.rs	test	no	14	1	15 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 tests/ownership_op.rs	test	no	16	16	16 #[test]
 tests/participant_confirmation.rs	test	no	8	8	14 #[test]
 tests/participant_selection_op.rs	test	no	8	8	8 #[test]
@@ -83,6 +84,6 @@ tests/status_checks.rs	test	no	24	24	24 #[test]
 tests/status_checks_op.rs	test	no	8	8	8 #[test]
 tests/strict_proof.rs	test	no	19	19	19 #[test]
 tests/sync_state.rs	test	no	15	15	15 #[test]
-tests/unix_only_gates.rs	test	no	1	1	1 #[test]
+tests/unix_only_gates.rs	test	no	3	3	3 #[test]
 tests/usage_aggregate_op.rs	test	no	15	15	15 #[test]
 tests/wire.rs	test	no	18	18	18 #[test]

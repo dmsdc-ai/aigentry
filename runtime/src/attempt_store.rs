@@ -206,45 +206,11 @@ pub struct Receipt {
     pub generation: u64,
 }
 
-/// Whether this gate's action can have left this machine at all (store9,
-/// fixed in store12).
-///
-/// A separate question from [`Stage`], and deliberately not a fifth stage: a
-/// stage is what the gate *is*, and every existing reader matches on it
-/// exhaustively. Asking this one is additive — a caller that does not ask sees
-/// exactly what it saw before.
-///
-/// **The guarantee, stated as it is.** `NotSent` is answered only for a row
-/// that carries the write-ahead promise and no departure mark. It is **true**
-/// only for a caller that marks the departure *before* it performs the IO. A
-/// caller that marks it after will, if it is stopped in between, leave a row
-/// that answers `NotSent` for something that was in fact sent. That is a
-/// misuse of this API and not a case it can detect: the records cannot tell
-/// the two orders apart, and this type does not pretend otherwise. The misuse
-/// is pinned by name in `journal_recovery.rs`
-/// (`store12_b_marking_after_the_io_is_a_named_misuse…`) so that no reader
-/// takes the shorter sentence on trust.
-///
-/// Under split-phase the engine has no departure moment of its own, so rows
-/// reserved for an action a product adapter performs carry no promise and are
-/// covered by amendment 8 (unresolved), not by `NotSent`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dispatch {
-    /// Provably nothing left, *within the guarantee above*: either the gate
-    /// was never taken, or it was taken with the promise and no departure is
-    /// recorded.
-    NotSent,
-    /// A departure is recorded. The action may have been performed and its
-    /// answer lost; only evidence settles that, and nothing here ever does.
-    Sent,
-    /// The row carries no promise — a caller that does not make one, a row
-    /// reserved through [`reserve`](Journal::reserve),
-    /// [`reserve_slot`](Journal::reserve_slot) or
-    /// [`reserve_bound`](Journal::reserve_bound), or a row from before this
-    /// record existed. Possibly sent: never reported as `NotSent`, because
-    /// the absence of a record nobody promised to write proves nothing.
-    Unknown,
-}
+/// Whether this gate’s action can have left this machine at all (store9,
+/// fixed in store12). Defined in [`crate::attempt_dispatch`] and re-exported
+/// here, because the answer is plain data with no platform in it while this
+/// store is Unix-only; the full guarantee is stated on the type.
+pub use crate::attempt_dispatch::Dispatch;
 
 /// How far one gate has got. `Absent` is only ever reported when the record is
 /// *known* not to be there.

@@ -1,8 +1,8 @@
 //! `session-wind-down` — the second slice of the session seam: **detach,
 //! release, stop, confirm_stop**.
 //!
-//! Decided in `../in/SessionOps-decision.md` and its addendum 2 (amendments 7
-//! to 12). Stop comes before delivery in this seam for one reason: **a wrong
+//! Decided in the session-seam decision note and its addendum. Stop comes
+//! before delivery in this seam for one reason: **a wrong
 //! target does the most harm here.** A delivery to the wrong session is noise;
 //! a stop to the wrong session destroys somebody else's work.
 //!
@@ -113,7 +113,7 @@ impl Verb {
     /// A **release** does: it tells the service to give up the link, and the
     /// action leaves this op's hands the moment phase 1 answers. A **stop**
     /// does not — its departure is the adapter's, and phase 2 is where this op
-    /// learns whether it happened, which is exactly what F2 turns on. A detach
+    /// learns whether it happened, which is exactly what matters here. A detach
     /// closes a viewer on this side only.
     fn departs_at_handback(self) -> bool {
         matches!(self, Verb::Release)
@@ -122,8 +122,8 @@ impl Verb {
     /// The journal kind this verb's row is written under.
     ///
     /// **store12 adds `confirm_stop`, `detach` and `release`** to the
-    /// allow-list (`attempt_store.rs:381`), which is what JoinLib16 asked for
-    /// in `out/host17-store-request.md`. Every verb has its own row now; none
+    /// allow-list (`attempt_store.rs:381`), which is what the store request
+    /// asked for. Every verb has its own row now; none
     /// borrows another's name, and `Verb::kind` no longer answers `None`.
     fn kind(self) -> &'static str {
         match self {
@@ -137,7 +137,7 @@ impl Verb {
 
 /// The slot a verb's row lives in: **the target it is about**.
 ///
-/// Wave26b F3. The row used to be keyed `(task, attempt, kind)` with no target,
+/// The row used to be keyed `(task, attempt, kind)` with no target,
 /// so one attempt's completed stop of session A answered `already_completed`
 /// for session B — a session nobody had stopped. Amendment 9's binding already
 /// separated the two requests; nothing keyed by it was ever read. The slot is
@@ -410,7 +410,7 @@ fn plan_phase(
     journal: &crate::attempt_store::Journal,
 ) -> Result<Value, &'static str> {
     // ---- check 1: the stop row **for this target**, read before anything
-    // else (D04-R, am. 8, and Wave26b F3 for the slot).
+    // else: the row is read for this target's own slot.
     let slot = target_slot(identity);
     let stop_stage = journal
         .status_slot(&identity.task, &identity.attempt, "stop", &slot)
@@ -460,14 +460,14 @@ fn plan_phase(
 fn row_gate(identity: &Identity, verb: Verb, stage: crate::attempt_store::Stage) -> Option<Value> {
     use crate::attempt_store::Stage;
     // **An open row for this target still answers `confirm_only`, even when the
-    // journal says NotSent.** My first cut of F2 exempted NotSent here, on the
+    // journal says NotSent.** An earlier cut exempted NotSent here, on the
     // reasoning that nothing left so naming the action again sends no second
     // stop. Measured, that was wrong twice over: the store cannot re-open a
     // reserved row (`reserve_write_ahead_slot` answers `AlreadyCompleted` /
     // `gate_unavailable`), so the exemption turned an informative
     // `confirm_only` into a bare `gate_unavailable`; and for *this* target
     // nothing has changed, so `confirm_stop` really is the verb that can move
-    // it. F2 is answered by the keying and the durable record instead — a
+    // it. The question is answered by the keying and the durable record — a
     // not-sent row no longer locks the attempt for **other** targets, and
     // `dispatch_slot` tells not-sent from a lost answer. Re-opening a
     // demonstrably not-sent row needs a store call that does not exist; it is
@@ -515,7 +515,7 @@ fn row_gate(identity: &Identity, verb: Verb, stage: crate::attempt_store::Stage)
 ///
 /// store12 supplies the receipt (`write_receipt` / `receipt`,
 /// `attempt_store.rs:1030`, `:1064`), carrying host, machine, session and
-/// generation. That closes the gap JoinLib16 had to state: the journal row
+/// generation. That closes the gap this op had to state: the journal row
 /// alone said *that* this attempt created a session, not *which* one, so an
 /// attempt could name an id it never created and a matching re-query would
 /// wave it through. The receipt is compared field by field now, and the three
@@ -540,7 +540,7 @@ fn ownership_gate(
     // The receipt names a session. If it is not the one being named here, this
     // attempt is winding down something it did not create — the case the row
     // alone could never see.
-    // **The field, never the value (Wave26b).** My JoinLib17 cut printed the
+    // **The field, never the value.** An earlier cut printed the
     // receipt back — host, machine, session and generation — which hands a
     // caller asking about a session it does not own the identity of one it
     // does. The store itself is careful about exactly this
@@ -599,7 +599,7 @@ fn not_owned(identity: &Identity, verb: Verb, reason: &str, field: Option<&str>)
 
 /// Ask C06 what this verb would plan, and return **the Condition it attached**
 /// rather than merely its yes or no. A plan whose condition is thrown away is
-/// a condition nobody enforces — the defect Host16 (f) fixed in the entry, and
+/// a condition nobody enforces — the defect already fixed in the entry, and
 /// this slice does not reintroduce it.
 /// The ownership evidence the kernel is given, read from the store's create
 /// receipt (store12) and from nothing else.
@@ -705,13 +705,12 @@ fn link_refusal_name(refusal: crate::session_link::Refusal) -> &'static str {
 /// premise of asking. Here it is the answer, and the whole point of the check
 /// — a row must not complete on the strength of a bare string when nothing
 /// observed says the session stopped.
-/// **Wave28b F7: the engine supplies `StopRequested` itself.**
+///
 ///
 /// `confirmable` used to pass only the caller's `seen`, so an honest adapter
 /// reporting `observed: "stopped"` with `link: [{"kind": "stop_confirmed"}]` was
 /// refused `stop_not_requested` and a **correct stop settled as a refusal**.
-/// Measured on joinlib18 + sessionops4 before this change
-/// (`joinlib19-logs/010-f7-red.log`): the fix in JoinLib17 taught
+/// Measured on the predecessor tree before this change: the earlier fix taught
 /// `host.rs::stop` to record the request, which is the in-process path; the
 /// split-phase op had no equivalent, because here the *adapter* never requests
 /// anything — **this engine did**, in phase 1.
@@ -877,12 +876,12 @@ fn reserve_and_name(
     //
     // **Every** row carries store12's write-ahead promise now, which is what
     // makes `NotSent` readable at all (`attempt_store.rs:490-497`: a row
-    // without it answers Unknown, never NotSent). JoinLib17 gave the promise
+    // without it answers Unknown, never NotSent). The promise was given
     // only to the release, reasoning that the engine has no departure moment
     // for a stop — true, but it is the *adapter's* departure the row records,
-    // and phase 2 is where this op learns of it. That reasoning cost F2: a
+    // and phase 2 is where this op learns of it. That reasoning cost us: a
     // known not-sent had nowhere durable to be written. The promise is written
-    // **with** the reservation in one call (Wave26b F2) — it is what makes `NotSent` readable later. The
+    // **with** the reservation in one call — it is what makes `NotSent` readable later. The
     // departure is marked here only for a verb whose action leaves at the
     // hand-back; a stop's departure is the adapter's, and phase 2 marks it on
     // the evidence.
@@ -990,7 +989,7 @@ fn settle_rows(
 
 /// Record the departure of this verb's action on its own row.
 ///
-/// **Wave30b (b).** Both phase-2 sites used to discard this error with
+/// Both phase-2 sites used to discard this error with
 /// `let _ =`. A refused mark is not a detail: the row would then settle with a
 /// promise and no mark, which the journal reads as `NotSent` — "it never left"
 /// stated about an action that may well have left, which is the one reading
@@ -1121,7 +1120,7 @@ fn settle_phase(
             }
             // It was performed: mark the departure before completing, so a
             // reader of this row never sees a completed stop that reads
-            // `NotSent`. **Wave30b (b): the mark is checked.** It used to be
+            // `NotSent`. It used to be
             // `let _ =`, and a refused mark then completed the row anyway —
             // leaving exactly the reading the sentence above forbids.
             if let Err(refusal) = mark_departure(journal, identity, verb) {
@@ -1140,7 +1139,7 @@ fn settle_phase(
         // it performed nothing. The row is settled as not sent and the answer
         // names what it saw instead.
         Some(Some("identity_differs")) => {
-            // **Wave26b F2: a KNOWN not-sent, recorded as one.** The adapter
+            // The adapter
             // re-queried, saw another identity and performed nothing. The
             // departure is therefore **not** marked, and because phase 1 wrote
             // the promise the journal now answers `NotSent` for this row — a
@@ -1164,8 +1163,8 @@ fn settle_phase(
             // No observation at all: adapter absent, or a timeout. **The
             // departure is marked here**, before the row is settled, because
             // "we do not know" must read as *possibly sent* and never as not
-            // sent — the opposite of the case above, and the distinction F2
-            // exists to make durable. **Wave30b (b): the mark is checked**, for
+            // sent — the opposite of the case above, and the distinction
+            // this record exists to make durable. The departure is marked for
             // the same reason and with more force here — settling an
             // unmarked row makes "we do not know" read as "it never left".
             if let Err(refusal) = mark_departure(journal, identity, verb) {

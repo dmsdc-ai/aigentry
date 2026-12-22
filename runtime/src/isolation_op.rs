@@ -315,10 +315,15 @@ fn reason_json(reason: &Reason) -> Value {
         Reason::ClaimsTakenByAnother(claims) => json!({
             "reason": "claims_taken_by_another", "claims": claims}),
         // The fault is named: the operator reading this has a different
-        // errand for each of them.
-        Reason::ClaimTableFault(fault) => {
-            json!({"reason": "claim_table_fault", "fault": fault.name()})
-        }
+        // errand for each of them. `contents` answers the question they act
+        // on before the errand — whether anything is known about the table's
+        // contents at all — so a read that was refused is never read as a
+        // table that needs recovering.
+        Reason::ClaimTableFault(fault) => json!({
+            "reason": "claim_table_fault",
+            "fault": fault.name(),
+            "contents": fault.contents().name(),
+        }),
         Reason::PlatformUnstated => json!({"reason": "platform_unstated"}),
     }
 }

@@ -1,6 +1,6 @@
 //! `session-plan` — the first slice of the session seam (**provisional**).
 //!
-//! Proposed in `out/SessionOps.md`; not a decision already taken.
+//! Proposed in the session-seam design note; not a decision already taken.
 //!
 //! Until this, **no op reached `host`** — the module carrying C05 and D02–D04
 //! was compiled and unreachable from any user command. This op makes one path

@@ -24,16 +24,6 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(src_dir().join(format!("{name}.rs"))).expect("module is readable")
 }
 
-/// Strip comments, so a module *named in prose* is not read as a use of it.
-fn code_only(source: &str) -> String {
-    source
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| !line.starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// `(gated, ungated)` module names, as `lib.rs` declares them.
 fn declarations() -> (BTreeSet<String>, BTreeSet<String>) {
     let lib = read("lib");
@@ -63,59 +53,282 @@ fn declarations() -> (BTreeSet<String>, BTreeSet<String>) {
     (gated, ungated)
 }
 
-#[test]
-fn no_ungated_module_reaches_into_a_unix_only_one() {
+/// Where one line of a module sits, for the only two questions that matter:
+/// does it reach Windows at all, and is it already excused by a gate of its
+/// own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Region {
+    /// Compiled into the library on every target. A Unix-only reach here is a
+    /// build failure for the whole crate.
+    Always,
+    /// Inside a `#[cfg(unix)]` or `#[cfg(not(unix))]` item: the compiler has
+    /// already been told, so nothing is owed.
+    PlatformGated,
+    /// Inside `#[cfg(test)]`. Does not break `cargo build` on Windows, but
+    /// does break `cargo test` there, which is a different and smaller debt.
+    TestOnly,
+}
+
+/// Classify every line of a module by the innermost item gate around it.
+///
+/// Brace depth, not indentation: an attribute applies to the item that opens
+/// next, and that item ends when its own brace closes. Counting indentation,
+/// or ending a region at the first line starting with `}`, would mis-scope a
+/// nested block and silently excuse a line that is not excused.
+fn regions(source: &str) -> Vec<Region> {
+    let mut out = Vec::new();
+    // (depth at which the region was opened, region)
+    let mut stack: Vec<(i32, Region)> = Vec::new();
+    let mut depth = 0i32;
+    let mut pending: Option<Region> = None;
+    for line in source.lines() {
+        let text = line.trim();
+        // A pending gate covers the item's own opening line too, not just its
+        // body: `#[cfg(unix)]` on the line above `impl … for Journal {` excuses
+        // the `impl` line, which is where the Unix-only type is named.
+        let here = pending
+            .or_else(|| stack.last().map(|(_, r)| *r))
+            .unwrap_or(Region::Always);
+        out.push(here);
+        if text.starts_with("//") {
+            continue;
+        }
+        if let Some(region) = gate_of(text) {
+            // A line may carry both, e.g. `cfg(all(test, unix))`; the stronger
+            // excuse wins, because the compiler applies both.
+            pending = Some(match (pending, region) {
+                (Some(Region::PlatformGated), _) | (_, Region::PlatformGated) => {
+                    Region::PlatformGated
+                }
+                _ => region,
+            });
+            continue;
+        }
+        let opens = text.matches('{').count() as i32 - text.matches('}').count() as i32;
+        if let Some(region) = pending.take() {
+            if opens > 0 {
+                stack.push((depth, region));
+            }
+            // An attribute on a one-line item (`#[cfg(unix)] use x;`) needs no
+            // region: that single line was already classified above.
+        }
+        depth += opens;
+        while let Some((opened_at, _)) = stack.last() {
+            if depth <= *opened_at {
+                stack.pop();
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The region an attribute line opens, if it opens one.
+fn gate_of(text: &str) -> Option<Region> {
+    if !text.starts_with("#[cfg") && !text.starts_with("#![cfg") {
+        return None;
+    }
+    // `not(unix)` counts as platform-gated: it is the Windows half, and the
+    // crate has one already (`roots.rs`'s second `to_stat`).
+    if text.contains("unix") || text.contains("windows") {
+        return Some(Region::PlatformGated);
+    }
+    if text.contains("test") {
+        return Some(Region::TestOnly);
+    }
+    None
+}
+
+/// The Unix-only surface, by name. Each entry is a thing that does not exist
+/// or does not mean the same on Windows, so a use of it in [`Region::Always`]
+/// code is a build failure for the whole crate.
+const UNIX_ONLY_API: &[&str] = &[
+    "std::os::unix",
+    "libc::",
+    "O_NOFOLLOW",
+    "from_mode(",
+    "set_mode(",
+    "PermissionsExt",
+    "MetadataExt",
+    "OpenOptionsExt",
+    "/dev/null",
+];
+
+/// One finding: what was reached, from where, and in which region.
+struct Reach {
+    module: String,
+    line: usize,
+    what: String,
+    region: Region,
+}
+
+fn scan(module: &str, source: &str, gated_modules: &BTreeSet<String>) -> Vec<Reach> {
+    let regions = regions(source);
+    let mut found = Vec::new();
+    for (index, raw) in source.lines().enumerate() {
+        let text = raw.trim_start();
+        if text.starts_with("//") {
+            continue; // a thing named in prose is not a use of it
+        }
+        let region = regions[index];
+        let mut hit = |what: String| {
+            found.push(Reach {
+                module: module.to_string(),
+                line: index + 1,
+                what,
+                region,
+            });
+        };
+        for unix_only in gated_modules {
+            if text.contains(&format!("crate::{unix_only}::")) {
+                hit(format!("crate::{unix_only}"));
+            }
+        }
+        for api in UNIX_ONLY_API {
+            if text.contains(api) {
+                hit((*api).to_string());
+            }
+        }
+    }
+    found
+}
+
+fn all_reaches() -> Vec<Reach> {
     let (gated, ungated) = declarations();
     assert!(
         gated.contains("attempt_store"),
         "the gated set is read from lib.rs and must include the journal: {gated:?}"
     );
-
-    // **Two known exceptions, named rather than hidden.** Both are the port
-    // layer, not ops: `provider` declares the journal port and names
-    // `attempt_store::Dispatch` in a non-Unix stub (`:769-770`), and
-    // `session_client` reads the same enum when deciding whether an action
-    // may have left (`:1460-1462`). Gating either would take the port and the
-    // session client off Windows with them, which is a wider decision than a
-    // gate and belongs with the platform work. Until that lands the crate
-    // still does not build on Windows — this list is the remaining distance,
-    // and it may only ever shrink.
-    const PORT_LAYER_STILL_UNGATED: &[&str] = &[
-        "provider uses attempt_store",
-        "session_client uses attempt_store",
-    ];
-
-    let mut offences = Vec::new();
+    let mut found = Vec::new();
     for module in &ungated {
         let path = src_dir().join(format!("{module}.rs"));
         if !path.exists() {
             continue; // a directory module; none today
         }
-        let body = code_only(&read(module));
-        for unix_only in &gated {
-            if body.contains(&format!("crate::{unix_only}::"))
-                || body.contains(&format!("use crate::{unix_only}"))
-            {
-                offences.push(format!("{module} uses {unix_only}"));
-            }
+        found.extend(scan(module, &read(module), &gated));
+    }
+    found
+}
+
+#[test]
+fn no_always_compiled_line_reaches_a_unix_only_thing() {
+    // The build rule, and it has no exception list: one such line and a
+    // Windows job gets no library, no test binary and no answer at all —
+    // not for the few names that need a journal, but for everything.
+    let offences: Vec<String> = all_reaches()
+        .iter()
+        .filter(|r| r.region == Region::Always)
+        .map(|r| format!("{}:{} reaches {}", r.module, r.line, r.what))
+        .collect();
+    assert!(
+        offences.is_empty(),
+        "each of these fails the whole crate on Windows, not just itself. Gate the \
+         item, or split the type so the platform-neutral part is always compiled \
+         (`attempt_dispatch` is the worked example): {offences:#?}"
+    );
+}
+
+#[test]
+fn the_test_only_debt_is_named_and_only_shrinks() {
+    // A smaller debt than the one above and a real one: these compile for
+    // `cargo build` on Windows but not for `cargo test`, so the hosted leg
+    // gets a library it cannot exercise. Listed by name so the distance left
+    // is always the real one — an entry that stops being true must go.
+    const TEST_ONLY_UNIX_REACHES: &[&str] = &[
+        "provider reaches crate::attempt_store",
+        "provider reaches std::os::unix",
+        "provider reaches PermissionsExt",
+        "provider reaches from_mode(",
+        "roots reaches std::os::unix",
+        "session_client reaches crate::attempt_store",
+        "session_client reaches std::os::unix",
+        "session_client reaches PermissionsExt",
+        "session_client reaches from_mode(",
+    ];
+
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for reach in all_reaches() {
+        if reach.region == Region::TestOnly {
+            seen.insert(format!("{} reaches {}", reach.module, reach.what));
         }
     }
-    let unexpected: Vec<_> = offences
+    let unexpected: Vec<_> = seen
         .iter()
-        .filter(|o| !PORT_LAYER_STILL_UNGATED.contains(&o.as_str()))
+        .filter(|s| !TEST_ONLY_UNIX_REACHES.contains(&s.as_str()))
         .collect();
     assert!(
         unexpected.is_empty(),
-        "each of these is a Windows build failure for the whole crate, not for \
-         itself: {unexpected:?}"
+        "new Unix-only reaches in test code — gate the item `#[cfg(unix)]` rather \
+         than adding it here: {unexpected:#?}"
     );
-    // And the exception list is not a place to park new ones: an entry that
-    // stops being true must go, so the distance left is always the real one.
-    for known in PORT_LAYER_STILL_UNGATED {
+    for known in TEST_ONLY_UNIX_REACHES {
         assert!(
-            offences.iter().any(|o| o == known),
-            "{known} is fixed — delete it from the list rather than leaving a \
+            seen.contains(*known),
+            "`{known}` is fixed — delete it from the list rather than leaving a \
              stale exception standing"
         );
     }
+}
+
+#[test]
+fn every_unix_only_op_name_has_a_platform_answer() {
+    // On a target without the journal the gated names fall through to
+    // `unknown_op`, which reads as a typo: the caller cannot tell "no such op"
+    // from "this op, not here", and the two need different handling — one is a
+    // client bug, the other is a platform fact. Every name that is routed under
+    // a gate must therefore also be answered under `not(unix)`.
+    //
+    // Source-level, because the answer itself cannot be observed without a
+    // Windows build: this checks that the arm exists and covers every name.
+    let (gated_names, answered) = arm_names(&read("lib"));
+    assert!(
+        !gated_names.is_empty(),
+        "no gated op arm found; this case is reading lib.rs wrongly"
+    );
+    let unanswered: Vec<_> = gated_names.difference(&answered).collect();
+    assert!(
+        unanswered.is_empty(),
+        "these op names are routed on Unix and answer `unknown_op` elsewhere, which \
+         reads as a typo. Add them to the `not(unix)` arm: {unanswered:#?}"
+    );
+}
+
+/// The op names of each platform-gated match arm, as `(routed_on_unix,
+/// answered_off_unix)`.
+///
+/// Read arm by arm rather than line by line: a pattern may be wrapped over
+/// several lines, and the gate belongs to the whole arm, not to the line that
+/// happens to carry the first name.
+fn arm_names(lib: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut routed, mut answered) = (BTreeSet::new(), BTreeSet::new());
+    let mut gate: Option<&str> = None;
+    let mut arm = String::new();
+    for raw in lib.lines() {
+        let text = raw.trim();
+        if text.starts_with("//") {
+            continue;
+        }
+        if text == "#[cfg(unix)]" || text == "#[cfg(not(unix))]" {
+            gate = Some(if text.contains("not") { "off" } else { "on" });
+            arm.clear();
+            continue;
+        }
+        let Some(which) = gate else { continue };
+        arm.push_str(text);
+        arm.push(' ');
+        // The arm ends at its `=>`; everything before it is the pattern.
+        let Some((pattern, body)) = arm.split_once("=>") else {
+            continue;
+        };
+        let names = pattern.split('"').skip(1).step_by(2).map(str::to_string);
+        if which == "on" && body.contains("_op::dispatch(") {
+            routed.extend(names);
+        } else if which == "off" && body.contains("op_not_available_on_platform") {
+            answered.extend(names);
+        }
+        gate = None;
+        arm.clear();
+    }
+    (routed, answered)
 }

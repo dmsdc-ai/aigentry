@@ -170,6 +170,12 @@ fn ops_in_route() -> Vec<String> {
         if line.starts_with("//") || !head.contains('"') {
             continue;
         }
+        // A platform-refusal arm adds no surface: it serves no op, it says that
+        // a name this engine owns is not available on this target. The names
+        // are already pinned from the arms that do route them.
+        if line.contains("op_not_available_on_platform") {
+            continue;
+        }
         for piece in head.split('|') {
             let piece = piece.trim();
             if let Some(name) = piece.strip_prefix('"').and_then(|p| p.strip_suffix('"')) {
@@ -195,6 +201,7 @@ fn arms_in_route() -> usize {
     body.lines()
         .map(str::trim)
         .filter(|line| !line.starts_with("//"))
+        .filter(|line| !line.contains("op_not_available_on_platform"))
         .filter(|line| match line.split_once("=>") {
             Some((head, _)) => head.contains('"'),
             None => false,
@@ -736,7 +743,9 @@ const ROUTE_OPS: &[&str] = &[
     // make anything happen by being reachable. `integrity-check` joins only
     // now that the per-target-kind scope table is in the tree: without it an
     // unread kind permitted everything, and that was the condition on its
-    // name. The allow-list is 19 names with these two.
+    // name. How long the allow-list is after these two is not written here:
+    // a number in a comment drifts silently. The case below counts the names
+    // it parses out of the adapter and asserts the figure.
     "integrity-check",
     "usage-aggregate",
 ];
@@ -790,6 +799,21 @@ const ENGINE_ONLY_OPS: &[&str] = &[
 fn the_two_allowed_ops_sets_are_exactly_as_the_review_decided() {
     let allowed = allowed_op_names();
     let arms = ops_in_route();
+
+    // ---- (0) how many names the generic route carries, counted and not
+    // narrated. The two lists are compared for equality below, so one figure
+    // is enough; it is here so that a report quoting a length has a case
+    // behind it instead of a comment.
+    assert_eq!(
+        allowed.len(),
+        20,
+        "the generic route's allow-list changed length: {allowed:?}"
+    );
+    assert_eq!(
+        ROUTE_OPS.len(),
+        allowed.len(),
+        "ROUTE_OPS and the adapter's allow-list must be the same length"
+    );
 
     // ---- (1) every reviewed name is on the route, and has an arm to be
     // routed to.
@@ -992,4 +1016,30 @@ fn every_kernel_intent_is_readable_through_the_plan_op_with_its_settlement() {
     );
     assert_eq!(answer["plan"]["action"], json!("stop_settled"));
     assert_eq!(answer["plan"]["settlement"], json!("nothing_to_send"));
+}
+
+// ------------------------- the platform answer, on the platform that gives it
+
+/// The five names routed only where the journal is: on any other target the
+/// engine still owns them and cannot serve them, and it must say which of the
+/// two it is. Compiled out here on purpose — it is the hosted leg that runs
+/// it. Without it the refusal arms could be dropped or misspelled and every
+/// case on this machine would stay green.
+#[cfg(not(unix))]
+#[test]
+fn the_unix_only_names_answer_the_platform_word_and_not_unknown_op() {
+    for name in [
+        "convert-progress",
+        "session-departure",
+        "session-plan",
+        "session-wind-down",
+        "participant-select",
+    ] {
+        assert_eq!(
+            aigentry_runtime::route(name, &json!({})).err(),
+            Some("op_not_available_on_platform"),
+            "{name:?} is this engine's own op and is unavailable here: \
+             `unknown_op` would read as a typo"
+        );
+    }
 }

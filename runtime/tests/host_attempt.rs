@@ -261,7 +261,7 @@ fn verb_decision(verb: WindDownVerb, state: ConsentState) -> &'static ApprovalRe
 
 /// The **same decision about the same act**, read through the other spelling:
 /// the act-named general reader `ApprovalRecord::read_for`, which pol7 calls
-/// "the only read whose answer can authorise anything". J6QA F3: a refusal read
+/// "the only read whose answer can authorise anything". A refusal read
 /// this way must refuse the wind-down exactly as `read_wind_down` does.
 fn verb_decision_read_for(verb: WindDownVerb, state: ConsentState) -> &'static ApprovalRecord {
     let action = Action::WindDown {
@@ -1527,7 +1527,7 @@ fn a_blank_session_identity_is_refused_before_the_journal_is_opened() {
 }
 
 // =========================================================================
-// Host2Review fix 1 — expiry, on a clock the test owns
+// Expiry, on a clock the test owns
 // =========================================================================
 
 /// A monotonic clock the test advances by hand. Monotonic because it only ever
@@ -2349,7 +2349,7 @@ fn no_screen_text_reaches_the_journal_or_a_diagnostic() {
 }
 
 // =========================================================================
-// Host4Review (a) fix 1 — self-approval is not defeated by spacing or case
+// Self-approval is not defeated by spacing or case
 // =========================================================================
 
 /// The decision, recorded with an arbitrary approver string. Used to try the
@@ -2974,7 +2974,7 @@ fn d04_a_submission_and_a_stop_settle_on_separate_records() {
     assert_eq!(f.host.stop(), IoReport::Done);
     assert_eq!(f.stops.load(Ordering::Relaxed), 1);
 
-    // **Host16 (c) supersedes the reason here, not the fact.** This assertion
+    // This assertion
     // read `submission_in_flight` after the stop; typing is now asked of the
     // C06 kernel first, and the kernel answers about a session this entry
     // watched end. That answer is the more accurate one — there is nothing
@@ -3062,7 +3062,7 @@ fn w5b9_a_blank_approver_is_refused_before_the_journal_on_the_provider_entry_too
 }
 
 // =========================================================================
-// Part 3 — one self-approval rule for both layers (Host5bReview)
+// Part 3 — one self-approval rule for both layers
 // =========================================================================
 
 /// The session id with its `k` replaced by U+212A KELVIN SIGN. Unicode case
@@ -3138,7 +3138,7 @@ fn ascii_case_and_padding_around_the_self_are_still_the_same_actor() {
 }
 
 // =========================================================================
-// Part 2 — delivering input is its own act (Host5Review fix 1)
+// Part 2 — delivering input is its own act
 // =========================================================================
 
 /// A handle whose approval names the **spawn target only**: it may create the
@@ -3447,8 +3447,7 @@ fn a_delivery_decision_does_not_answer_the_create() {
 // =========================================================================
 
 /// A stop refused **before anything was sent** leaves no stop row, so the
-/// attempt can still stop its session once the cause is gone (Wave8Review (a)
-/// fix 1).
+/// attempt can still stop its session once the cause is gone.
 ///
 /// The gate exists to make a *sent* stop un-repeatable. A refusal that sent
 /// nothing is not a sent stop, and recording it as "maybe sent" burns the
@@ -3661,7 +3660,7 @@ fn a_delivery_refused_for_its_own_act_leaves_the_wind_down_standing() {
 /// can still be enforced. Without it the entry asks for nothing.
 ///
 /// The other reading — that a detach, destroying nothing, could be allowed on a
-/// lost proof — is recorded as an open question in `out/Host10.md`.
+/// lost proof — is recorded as an open question for the entry's owner.
 #[test]
 fn a_release_is_never_refused_for_enforceability() {
     let root = journal_root();
@@ -3689,7 +3688,7 @@ fn a_release_is_never_refused_for_enforceability() {
     clock.advance(51);
 
     // **Changed expectation (pol8).** Old: `Refused { wind_down_unenforceable }`
-    // with `detaches == 0` — Host10's stricter reading, which the entry chose
+    // with `detaches == 0` — the stricter reading, which the entry chose
     // while the engine could not tell a release from a stop.
     //
     // pol8 makes the distinction itself: a release consults enforceability not
@@ -3747,7 +3746,7 @@ fn a_rejected_declaration_is_refused_at_declaration_time_and_arms_nothing() {
 /// The delivery approval the policy owner calls out as "silent since pol4".
 ///
 /// In this tree it is **not** silent: the entry has recorded delivery decisions
-/// with `record_for` since Host8, so a delivery really is authorised. What is
+/// with `record_for`, so a delivery really is authorised. What is
 /// silent is the act-blind spelling of the same target — recorded the old way it
 /// authorises nothing, which is the finding, demonstrated rather than assumed.
 #[test]
@@ -3782,7 +3781,7 @@ fn a_delivery_approval_works_act_named_and_is_silent_act_blind() {
 
 // ============================================================ pol8 adoption
 
-/// Wave14Review: a refusal recorded **at the wind-down target** but without
+/// A refusal recorded **at the wind-down target** but without
 /// naming an act was dropped on the way into the engine, and the wind-down was
 /// then permitted — a refusal that refused nothing. Somebody said no to the
 /// cleanup and the cleanup happened.
@@ -4020,7 +4019,7 @@ fn a_stop_after_the_link_was_released_still_proceeds() {
 }
 
 // ---------------------------------------------------------------------------
-// J6QA F3 / J5QA F3 — one approval seam for every act.
+// One approval seam for every act.
 //
 // `read_for` is documented as the act-named reader for every capability, and
 // `read_wind_down` as pol6's special case for one act. Both must answer the
@@ -4030,7 +4029,7 @@ fn a_stop_after_the_link_was_released_still_proceeds() {
 // findings are the two halves of that one mismatch.
 // ---------------------------------------------------------------------------
 
-/// **J6QA F3 — the fail-open half.** A revocation of the stop act, read through
+/// A revocation of the stop act, read through
 /// `read_for`, must refuse the stop. A wind-down needs no consent to *proceed*,
 /// so a dropped refusal is not a missing approval — it is somebody's "no"
 /// turned into a "yes", with the session actually ended.
@@ -4082,7 +4081,7 @@ fn delivery_approval_read_for(approver: &str) -> &'static ApprovalRecord {
     ))
 }
 
-/// **J5QA F3 — the fail-closed half, on delivery.** The same approval for the
+/// The same approval for the
 /// same delivery act, read through `read_for`, must deliver exactly as
 /// `read_delivery` does. Today it is refused for naming "another target"
 /// although it names precisely this one.
@@ -4173,7 +4172,7 @@ fn pol10_unwitnessed_is_not_reported_as_undeclared() {
 
 /// The witness is **derived, not chosen**: two different observed creation
 /// identities give two different witnesses, and the same one gives the same.
-/// Wave23Review asked for the derivation to be named; this is it measured
+/// The review asked for the derivation to be named; this is it measured
 /// through the entry rather than asserted in prose.
 #[test]
 fn pol10_the_witness_follows_the_observed_creation_identity() {
@@ -4212,18 +4211,18 @@ fn pol10_the_witness_follows_the_observed_creation_identity() {
 }
 
 // ===========================================================================
-// Host16 (b) — a delivery whose answer was lost
+// A delivery whose answer was lost
 // ===========================================================================
 
 /// **The Red, stated as what today's code does before anything changes.**
 ///
-/// Wave23Review (iii): `deliver_no_enter` records into `delivered` only on
+/// `deliver_no_enter` used to record into `delivered` only on
 /// `Outcome::Done`, so after an `Unknown` answer a second `deliver` passes both
 /// gates and fires the transport again. The text is then on the line twice and
 /// the one gated keystroke submits doubled text — `10-journeys.md:40` requires
 /// "정확한 대상만 1회 수신".
 ///
-/// The controller's decision for this cut: after a delivery whose answer was
+/// The controller's decision: after a delivery whose answer was
 /// lost, the same target refuses a further delivery **until the screen has been
 /// read**. This case pins the refusal and the send count.
 #[test]
@@ -4410,10 +4409,10 @@ fn d04_host_delivering(root: &std::path::Path, deliver_answer: Option<bool>, lan
 }
 
 // ===========================================================================
-// Host16 (f) — the condition the kernel attaches to a planned stop
+// The condition the kernel attaches to a planned stop
 // ===========================================================================
 
-/// **Wave22Review (ii).** `link_allows` was `Ok(_) => None`: it threw away the
+/// `link_allows` was `Ok(_) => None`: it threw away the
 /// kernel's plan, and with it the `Condition`. A stop planned after a release
 /// carries `ConfirmHostAndGeneration` — re-identify host and generation
 /// immediately before acting — and nothing read it, so nothing enforced it.
@@ -4488,9 +4487,9 @@ fn host16_the_entry_reads_the_plans_condition_instead_of_dropping_it() {
 }
 
 // ---------------------------------------------------------------------------
-// Host16 (c) — typing behind the C06 live-link gate.
+// Typing behind the C06 live-link gate.
 //
-// JoinLib15 did not do this: `link_allows` had exactly one call site, the
+// This was not always so: `link_allows` had exactly one call site, the
 // `Close` in `detach`, so no typing path ever consulted the kernel and
 // `Refusal::LinkReleasedForTyping` was unreachable from the entry. The kernel
 // names the two parts separately (`Typing::Deliver`, `Typing::Submit`)
@@ -4558,10 +4557,10 @@ fn host16_a_live_link_still_types() {
     );
 }
 
-// ------------------------- the durable send-attempt fact, re-homed (Host16)
+// ------------------------- the durable send-attempt fact, re-homed
 //
-// These two were written into store8's `tests/journal_recovery.rs` in Host16,
-// which store10 rightly replaced in this join. They are the entry's questions,
+// These two were written into the store's own recovery file, which its
+// owner rightly replaced. They are the entry's questions,
 // not the store's, so they live in the entry's own file now. The store9 calls
 // they rest on all survive in store10 (`reserve_write_ahead`,
 // `mark_dispatched`, `dispatch` at `attempt_store.rs:766`, `:786`, `:821`).

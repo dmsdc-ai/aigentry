@@ -1,7 +1,7 @@
 //! `session-plan` — the first slice of the session seam.
 //!
-//! **Provisional work.** The shape is proposed in `out/SessionOps.md` and is
-//! not a decision already taken.
+//! **Provisional work.** The shape is proposed in the session-seam design
+//! note and is not a decision already taken.
 //!
 //! What this op is for: until now **no op reached `host`**, the module that
 //! carries C05 and D02–D04 — `grep 'host::' runtime/src/*.rs` outside
@@ -317,7 +317,7 @@ fn an_unknown_request_field_is_refused() {
 /// **No caller-supplied verdict, anywhere.** Each of these is a fact the kernel
 /// is supposed to observe or decide; naming one in the request is refused by
 /// the allow-list above, which is what keeps this op from becoming the hole
-/// Wave18–20 rejected in g1, g8b and g7b.
+/// earlier reviews rejected in the decision kernels.
 #[test]
 fn no_request_field_may_carry_a_verdict_a_match_or_a_permission() {
     let root = journal_root("plan-no-verdict");

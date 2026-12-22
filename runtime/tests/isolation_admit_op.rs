@@ -85,8 +85,10 @@ fn a_table_that_cannot_be_read_is_a_refusal_not_an_empty_table() {
     assert_eq!(
         answer.json["reasons"],
         // The fault is named, and `unreadable()` is the damaged one: a
-        // table that is there and does not read back.
-        json!([{"reason": "claim_table_fault", "fault": "damaged"}])
+        // table that is there and does not read back. That one *is* a
+        // statement about the contents, so recovery is its errand.
+        json!([{"reason": "claim_table_fault", "fault": "damaged",
+                "contents": "known_wrong"}])
     );
     assert!(answer.holding.is_none());
 }
@@ -158,19 +160,34 @@ fn a_malformed_attempt_is_a_named_refusal_and_takes_nothing() {
 /// errands stay five errands at the boundary and not only in the kernel.
 #[test]
 fn the_fault_in_the_answer_is_the_fault_that_happened() {
-    for (fault, name) in [
-        (TableFault::NeverCreated, "never_created"),
-        (TableFault::NotWritten, "not_written"),
-        (TableFault::LeaseLost, "lease_lost"),
-        (TableFault::UnsupportedOnPlatform, "unsupported_on_platform"),
+    for (fault, name, contents) in [
+        (TableFault::NeverCreated, "never_created", "absent"),
+        (TableFault::NotWritten, "not_written", "not_read"),
+        (TableFault::LeaseLost, "lease_lost", "not_read"),
+        (
+            TableFault::UnsupportedOnPlatform,
+            "unsupported_on_platform",
+            "not_possible",
+        ),
+        (TableFault::Damaged, "damaged", "known_wrong"),
+        (
+            TableFault::PermissionDenied,
+            "permission_denied",
+            "not_read",
+        ),
+        (TableFault::StorageFailed, "storage_failed", "not_read"),
+        (TableFault::PathNotTrusted, "path_not_trusted", "not_read"),
     ] {
         let mut table = MemoryClaimTable::faulting(fault);
         let answer = ok(&mut table, &attempt("t-1", &["svc-a"]));
 
         assert_eq!(answer.json["decision"], "refused");
+        // The name alone leaves an operator to know eight words. The grouping
+        // beside it answers the question they act on: is the table's content
+        // in question at all, and is recovery the errand?
         assert_eq!(
             answer.json["reasons"],
-            json!([{"reason": "claim_table_fault", "fault": name}]),
+            json!([{"reason": "claim_table_fault", "fault": name, "contents": contents}]),
             "{fault:?} is not named in the answer: {}",
             answer.json
         );

@@ -96,7 +96,7 @@ fn journal(root: &std::path::Path) -> aigentry_runtime::attempt_store::Journal {
     aigentry_runtime::attempt_store::Journal::open(root).expect("journal opens")
 }
 
-/// The slot every row of this attempt's default target lives in (Wave26b F3).
+/// The slot every row of this attempt's default target lives in.
 fn slot() -> String {
     aigentry_runtime::session_wind_down_op::wind_down_slot("provider.invalid", "m-1", "sess-1", 7)
 }
@@ -175,14 +175,14 @@ fn d04x_a_stop_whose_requery_shows_another_host_names_no_action() {
 }
 
 // ===========================================================================
-// Wave26b Group 1 (c): the three rejections, each the reviewer's own input
+// The three rejections, each the reviewer's own input
 // ===========================================================================
 
-/// **F2 — a KNOWN not-sent must settle as not sent, never as Unresolved.**
+/// **A known not-sent must settle as not sent, never as Unresolved.**
 ///
 /// The reviewer's input, verbatim: a stop reserved at generation 7; the adapter
 /// re-queries, sees another identity and performs **nothing**; phase 2 states
-/// `observed: "identity_differs"`. Before this cut that wrote the *same* record
+/// `observed: "identity_differs"`. That used to write the *same* record
 /// as the no-observation case, so every later phase 1 `stop` for the attempt —
 /// including the correct one — was answered `confirm_only` forever, and the
 /// distinction survived only in a JSON string.
@@ -261,10 +261,10 @@ fn f2_a_known_not_sent_does_not_block_the_correct_stop() {
     assert_eq!(refused["reason"], "not_owned", "{refused}");
 }
 
-/// **F3 — the stop row must be keyed to the target it stopped.**
+/// **The stop row must be keyed to the target it stopped.**
 ///
 /// The reviewer's input: `(t1,a1)` stops session A and settles it; the same
-/// attempt asks to stop session **B** with a valid receipt. Before this cut the
+/// attempt asks to stop session **B** with a valid receipt. The
 /// row was keyed `(task, attempt, "stop")` with no target, so B was answered
 /// `already_completed` for a session nobody ever stopped — while amendment 9's
 /// digest already separated the two requests and nothing keyed by it was read.
@@ -363,7 +363,7 @@ fn sessad1_confirm_stop_phase_one_names_the_stop_rows_binding() {
     assert_eq!(stop_row(&root), Stage::Completed);
 }
 
-// -------------------------------------------- Wave26b F4: the kind, both ends
+// ---------------------------------------------------- the kind, both ends
 //
 // The reviewer's integration finding, pinned end to end: once c6g lands,
 // `confirmable()` can never satisfy `session_link.rs:994` unless the
@@ -434,17 +434,16 @@ fn f4_the_link_routes_reader_also_takes_the_kind() {
     );
 }
 
-/// **Wave28b F7, the reviewer's input run verbatim.** An honest adapter reports
+/// An honest adapter reports
 /// `observed: "stopped"` with `link: [{"kind":"stop_confirmed"}]` and **no**
 /// `stop_requested` — because the adapter never requested the stop; this engine
 /// did, in phase 1, and recorded it in a row of its own.
 ///
-/// Run on joinlib18 + sessionops4 **before** any change, to answer the question
+/// Run on the predecessor tree **before** any change, to answer the question
 /// as asked: it was **still Red** — `refused` / `stop_not_requested`, the stop
-/// row left `Unresolved`, a correct stop settling as a refusal
-/// (`joinlib19-logs/010-f7-red.log`). SessionOps4 did not close it; JoinLib17's
-/// fix was in `host.rs::stop`, the in-process path, and the split-phase op had
-/// no equivalent.
+/// row left `Unresolved`, a correct stop settling as a refusal. The earlier
+/// fix was in `host.rs::stop`, the in-process path, and the split-phase op
+/// had no equivalent.
 #[test]
 fn f7_a_confirmation_from_an_adapter_that_did_not_itself_request_the_stop() {
     let root = journal_root("f7-adapter-honest");
@@ -578,7 +577,7 @@ fn a_receipt_for_another_generation_owns_nothing() {
 /// (`session_link.rs:950`), so `Intent::Close` is refused too, and the
 /// boundary may not invent ownership to get past it.
 ///
-/// **Open with the policy owner** (named in `JoinLib20.md`): whether `Close`
+/// **Open with the policy owner**: whether `Close`
 /// should be reachable without a create receipt, so a viewer can let go of a
 /// session it never made. Nothing here is weakened in the meantime — the
 /// answer is a refusal either way, and this is which refusal.
@@ -779,7 +778,7 @@ fn confirm_stop_asks_a_question_and_takes_a_row_for_having_asked() {
     assert_eq!(answer["phase"], "action", "{answer}");
     assert_eq!(answer["verb"], "confirm_stop");
     assert_eq!(answer["action"]["verb"], "confirm_stop");
-    // **Changed in JoinLib17.** This used to assert `reserved: false`, because
+    // **Changed.** This used to assert `reserved: false`, because
     // store10 had no `confirm_stop` kind to reserve under. store12 adds one,
     // and the question being asked is a fact worth a row: without it a second
     // process cannot tell a confirmation in flight from one never sent. The
@@ -874,7 +873,7 @@ fn a_confirmed_stop_completes_the_row() {
 /// root — so a probe against a fresh root yields the same digest the row under
 /// test carries, which is exactly amendment 9's claim about what the digest
 /// covers.
-/// **Changed in JoinLib17**: this used to take the *stop's* binding and hand it
+/// **Changed**: this used to take the *stop's* binding and hand it
 /// to a confirmation, because a confirmation had no row and restated the
 /// stop's digest. Now that `confirm_stop` reserves under its own kind, a
 /// settlement restates its own binding — so the probe is per verb, and a
@@ -907,7 +906,7 @@ fn hex_binding_for(verb: &str) -> String {
 
 /// A confirmation restates **its own** binding, not the stop's.
 ///
-/// Before JoinLib17 a confirmation had no row and restated the stop's digest,
+/// A confirmation used to have no row and restated the stop's digest,
 /// so the stop's digest was the right answer here. Now it is the wrong one, and
 /// being wrong by one reservation is refused like any other mismatch — the
 /// digest is never taken from the caller as a value to be trusted.
@@ -943,7 +942,7 @@ fn detach_names_its_action_and_writes_its_own_row() {
     // the action named and the row written — is unchanged.
     own_the_session(&root);
     let answer = ask(&request(&root, "detach"));
-    // **Changed in JoinLib17.** This used to assert `unjournalled_action` and a
+    // **Changed.** This used to assert `unjournalled_action` and a
     // `waiting_for.journal_kind` — store10 had no `detach` kind, so the op said
     // so rather than pretend. store12 adds it, so a detach now names its action
     // *and* leaves a row saying it was named. A detach closes a viewer on this
@@ -972,7 +971,7 @@ fn release_of_an_owned_link_names_its_action_and_departs_under_a_promise() {
     let root = journal_root("release-owned");
     own_the_session(&root);
     let answer = ask(&request(&root, "release"));
-    // **Changed in JoinLib17**, as for the detach. A release is the one verb
+    // **Changed**, as for the detach. A release is the one verb
     // whose action leaves this process, so its row carries store9's write-ahead
     // promise — restored and fixed in store12 — and the departure is marked at
     // the hand-back. A reader who was not there therefore answers `Sent`, which
@@ -1083,16 +1082,16 @@ fn the_reservation_carries_the_binding_on_the_row() {
     );
 }
 
-/// **c6g, re-pointed by Wave28b F7.** The rule still holds — a confirmation
+/// **The confirmation rule, re-pointed.** It still holds — a confirmation
 /// must be about a stop that was actually asked for — but **this attempt's own
 /// journalled row is now the proof that it was**. So the case that used to pin
 /// it cannot exist any more: its fixture called `lose_a_stop`, which reserves a
-/// stop row, and under F7 the engine supplies `StopRequested` from exactly that
+/// stop row, and the engine now supplies `StopRequested` from exactly that
 /// row. Refusing there was the defect, not the rule.
 ///
 /// Where c6g still bites is where it should: a confirmation about a session
 /// **this attempt never asked to stop**. The row is keyed to the target
-/// (Wave26b F3), so a stop row for one session says nothing about another, and
+///, so a stop row for one session says nothing about another, and
 /// the refusal arrives in phase 1, before anything is named.
 #[test]
 fn c6g_a_confirmation_about_a_session_this_attempt_never_stopped_is_refused() {
@@ -1115,7 +1114,7 @@ fn c6g_a_confirmation_about_a_session_this_attempt_never_stopped_is_refused() {
     );
 }
 
-// ------------------------------------------------------- Wave30b (b)
+// ----------------------------------------- the departure, marked first
 //
 // **The departure mark was written as `let _ =` at both phase-2 sites.** A
 // store that refuses the mark left the row settled anyway, and the journal
@@ -1224,9 +1223,9 @@ fn wave30b_a_lost_answer_whose_departure_mark_fails_refuses_and_does_not_settle(
     );
 }
 
-// ------------------------------------------------- Wave32b, the owed case
+// ------------------------------------------------------- the owed case
 //
-// **What the reviewer asked for, and what is reachable.** Wave32b: the
+// **What the reviewer asked for, and what is reachable.** The
 // re-pointed c6g case is refused in phase 1 by `row_gate`
 // (`no_stop_to_confirm`) and never reaches the kernel, so `StopNotRequested`
 // is unreachable from this boundary and a **mis-keyed injection** would fail
@@ -1257,12 +1256,12 @@ fn own_session_b(root: &std::path::Path) {
         .expect("receipt written");
 }
 
-/// **Wave32b's owed case.** `(t-1, a-1)` reserves a real stop row for session
+/// `(t-1, a-1)` reserves a real stop row for session
 /// A. `(t-1, a-2)` then asks to *confirm* a stop of session **B**, which it
 /// owns and has never stopped. A's reserved row must vouch for nothing here:
 /// the answer is `no_stop_to_confirm` and **no row is written for B**.
 ///
-/// This is the pin the F7 injection needs. `observed_with_the_engines_own_request`
+/// This is the pin that injection needs. `observed_with_the_engines_own_request`
 /// reads `status_slot(task, attempt, "stop", slot)`; drop any one of those four
 /// keys and A's row answers for B's confirmation, which is how an engine ends
 /// up confirming a stop nobody asked for — c6g's own refusal, read from the

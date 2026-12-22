@@ -766,8 +766,8 @@ pub(crate) trait AttemptJournal {
         _task: &str,
         _attempt: &str,
         _kind: &str,
-    ) -> Result<crate::attempt_store::Dispatch, JournalRefusal> {
-        Ok(crate::attempt_store::Dispatch::Unknown)
+    ) -> Result<crate::attempt_dispatch::Dispatch, JournalRefusal> {
+        Ok(crate::attempt_dispatch::Dispatch::Unknown)
     }
 }
 

@@ -155,13 +155,13 @@ pub enum Refusal {
     IdentityReissued,
     /// The submission gate is reserved but **no keystroke was ever attempted**
     /// for this target, so there is nothing outstanding to settle
-    /// (Wave19Review finding 1). This is what a submit refused *after* its
+    ///. This is what a submit refused *after* its
     /// reservation leaves behind: `Pending` with nothing sent. Settling reads
     /// the screen, and a screen cannot distinguish an echo of our keystroke
     /// from text that was already there — so without a send attempt a sighting
     /// would record a submission that never left this process.
     SubmissionNotSent,
-    /// **Host16 (b).** A delivery to this target was sent, its answer was lost,
+    /// A delivery to this target was sent, its answer was lost,
     /// and the screen has not been read. A second delivery would put the text
     /// on the line twice; the next step is to read, not to re-send (D03-R).
     DeliveryUnresolved,
@@ -219,7 +219,7 @@ pub enum Outcome<T> {
 /// Proof that the pre-send check for **this exact target** answered "nothing
 /// refuses this" — the only key to `SessionClient::stop_send`.
 ///
-/// Wave11Review (a) fix 1: the send used to be callable by any crate caller
+/// The send used to be callable by any crate caller
 /// with a bare target, so the one destructive verb could be reached with no
 /// probe, no protection check and no ownership check. The field below is
 /// private to this module, there is no constructor, and `Clone` is deliberately
@@ -246,7 +246,7 @@ impl StopCleared {
     /// Leg 3 of the stop rule, **derived from this witness** rather than
     /// restated.
     ///
-    /// **Wave17Review Fix 2.** The entry used to write
+    /// The entry used to write
     /// `Fact::ObservedTrue` inline at the `wind_down_permit` call and justify
     /// it in a comment by a `stop_precheck` that had returned `Ok` earlier in
     /// the same function. The claim was true, but true *by literal*: a future
@@ -265,7 +265,7 @@ impl StopCleared {
     }
 
     /// Does this witness name **exactly** this target — host, machine, id and
-    /// generation (Host16 (f))?
+    /// generation?
     ///
     /// The witness is minted only by `stop_precheck`, after a re-query that
     /// `session_check::check_record` agreed about, so a `true` here is a
@@ -289,10 +289,10 @@ pub enum Unknown {
     ///
     /// The doc here used to read "Text was delivered", and the delivery path
     /// really did answer with this variant — so a lost *delivery* reported the
-    /// *submission's* acknowledgement. Found by Host16 (b)'s Red, which
+    /// *submission's* acknowledgement. Found by a Red which
     /// measured `Unresolved { reason: "submit_ack" }` where no keystroke had
     /// been sent at all. The two are different acts with different recoveries,
-    /// which is the controller's whole point in this cut, so they now have
+    /// which is the controller's whole point, so they now have
     /// different names.
     SubmitAck,
     /// **Text was delivered and the acknowledgement never arrived** (D03-R).
@@ -306,7 +306,7 @@ pub enum Unknown {
 }
 
 /// A delivery that was sent and whose answer was lost, and what a screen read
-/// has since said about it (Host16 (b)).
+/// has since said about it.
 ///
 /// Three-valued by construction rather than by a boolean: *absent* is nothing
 /// outstanding, `Unread` is outstanding and unexamined, `Landed` is outstanding
@@ -372,7 +372,7 @@ pub enum Readiness {
 pub(crate) struct CreateReceipt {
     pub(crate) target: SessionTarget,
     pub(crate) attempt: AttemptRef,
-    /// **D04-R / Wave17Review (b): the creation's own identity**, as the
+    /// **The creation's own identity**, as the
     /// backend returned it at create — an epoch, token or cookie that names
     /// *this* creation rather than the id and generation it was given.
     ///
@@ -474,8 +474,8 @@ pub(crate) trait Transport {
     /// a mismatch (that would make every honest transport unstoppable) and not
     /// treated as a match (nothing was compared). The re-use hole stays open
     /// for such a backend, by necessity, and saying so is the point — see
-    /// `Host14.md`. **Whether the real terminal service supplies one is not
-    /// known here**; this crate has only synthetic transports.
+    /// **Whether the real terminal service supplies one is not known here**;
+    /// this crate has only synthetic transports.
     fn creation_identity(&mut self, _target: &SessionTarget) -> Option<String> {
         None
     }
@@ -509,7 +509,7 @@ pub(crate) struct SessionClient<T: Transport> {
     /// to settle a submission can be checked against what the delivery itself
     /// would already have put on the screen (M5 B1).
     delivered: BTreeMap<SessionTarget, Vec<String>>,
-    /// **Host16 (b).** Per target, a delivery that was *sent* and whose answer
+    /// Per target, a delivery that was *sent* and whose answer
     /// never came back, with the text that was sent.
     ///
     /// Written before the transport call, not after a `Done`: the whole failure
@@ -685,7 +685,7 @@ impl<T: Transport> SessionClient<T> {
     /// Order matters: the preflight and the scope are decided before a request
     /// exists at all, so a refused creation has a creation count of zero rather
     /// than a request that was built and then regretted (D02-X, C07-X).
-    /// Private to this module (Host3Review fix 2, second residual).
+    /// Private to this module.
     ///
     /// The ungated twin of [`DurableSessionClient::create_session_durable`]: it
     /// reaches the transport with no `evaluate`/`consume` behind it, which is
@@ -760,7 +760,7 @@ impl<T: Transport> SessionClient<T> {
     /// provably not happened — and only then may one be sent, exactly once.
     /// That is the whole of D02-R: no replay before evidence, and the evidence
     /// is a read, not a retry.
-    /// Private to this module, and deliberately so (Host2Review fix 2).
+    /// Private to this module, and deliberately so.
     ///
     /// This is the one path that issues `transport.list` *before* its ownership
     /// checks, which is sound here only because the durable wrapper has already
@@ -857,7 +857,7 @@ pub(crate) const KIND_CREATE: &str = "create";
 /// Separate from `KIND_CREATE`: a session's creation and a submission into it
 /// are different acts with different evidence, and settling one says nothing
 /// about the other.
-/// Keyed `(task, attempt, kind)` like every other gate, which sets this cut's
+/// Keyed `(task, attempt, kind)` like every other gate, which sets the
 /// limit: **one journaled submission per attempt**. A second submission into
 /// the same session under the same attempt has no second gate to take and is
 /// refused rather than queued. The store's own `kind` list is the store
@@ -868,7 +868,7 @@ pub(crate) const KIND_SUBMIT: &str = "submit";
 ///
 /// Its own record, separate from `KIND_CREATE` and `KIND_SUBMIT`: settling a
 /// create or a submission never settles a stop, and the reverse. Keyed
-/// `(task, attempt, kind)` like every other gate, which sets this cut's limit:
+/// `(task, attempt, kind)` like every other gate, which sets the limit:
 /// **one journaled stop per attempt**. The store's `kind` list belongs to the
 /// store owner; the one-line addition is proposed as `out/host6-store.patch`.
 pub(crate) const KIND_STOP: &str = "stop";
@@ -925,7 +925,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
         }
     }
 
-    /// The wrapped client. Test-only and module-private (Host2Review fix 2).
+    /// The wrapped client. Test-only and module-private.
     ///
     /// It used to be `pub(crate)`, which handed the whole ungated client — every
     /// verb, including `reconcile_create` — to anything in the crate. No
@@ -1102,7 +1102,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
     }
 
     /// Every pre-send check of a stop, run **before** the policy decision and
-    /// before any journal row (Wave8Review (a) fix 1 order, kept).
+    /// before any journal row.
     pub(crate) fn stop_precheck(&mut self, target: &SessionTarget) -> Result<StopCleared, Refusal> {
         self.client.stop_precheck(target)
     }
@@ -1115,7 +1115,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
     /// The authority a **wind-down** verb passes (D04): detach, stop and the
     /// confirmation of an earlier stop.
     ///
-    /// **Not the authority — one half of it.** Wave15Review (a) fix 2: this
+    /// **Not the authority — one half of it.** This
     /// used to say a wind-down is "deliberately not a permit… the policy has no
     /// stop capability to ask for". It has one. Since pol6 the engine owns
     /// `Capability::ProcessStop` and the entry asks for a permit at
@@ -1257,8 +1257,8 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
     /// needs. Delivery writes bytes onto a screen and nothing runs by itself,
     /// so there is no durable gate here: there is no act to be uncertain about.
     ///
-    /// **Wave19Review finding 2 — why this needs no record, from D03's own
-    /// text** (`../in/D.md:43-57`), rather than from convenience:
+    /// **Why this needs no record, from D03's own text** rather than from
+    /// convenience:
     ///
     /// * 상태와 복구 (`:49`) requires serialization for **제출** — "같은 대상의
     ///   제출은 직렬화한다". It is the *submission* that must be serialized, and
@@ -1323,7 +1323,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
             // durable gate is never read as permission to submit without one.
             Err(_) => return Outcome::Refused(Refusal::IdentityUnconfirmed),
         }
-        // **Host16 (a): reserve *and promise*.** store9's write-ahead record is
+        // **Reserve *and promise*.** The write-ahead record is
         // written before the reservation, so a reservation never exists
         // without the promise, and a later process can therefore read the
         // absence of a departure as proof that nothing left. With plain
@@ -1335,7 +1335,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
         {
             return Outcome::Refused(Refusal::SubmissionInFlight);
         }
-        // **The reservation comes before the permit is spent** (Wave16Review (b)).
+        // **The reservation comes before the permit is spent**.
         // It used to be the other way round, and the reservation — `O_EXCL` plus
         // an fsync — is the one step between authority and effect that does real
         // I/O and can block, so evidence that lapsed during it was not noticed
@@ -1429,7 +1429,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
             Ok(_) => return Outcome::Refused(Refusal::SubmissionInFlight),
             Err(_) => return Outcome::Refused(Refusal::IdentityUnconfirmed),
         }
-        // **Wave19Review finding 1: `Pending` is not enough.** A submit refused
+        // A submit refused
         // *after* its reservation leaves exactly this row with nothing sent, and
         // a sighting would then close it — recording a submission that never
         // left this process, because the screen cannot tell an echo of our
@@ -1442,7 +1442,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
         // two are deliberately not merged into the journal: the row records
         // that the gate is spent — which must stay true, so no second keystroke
         // can follow — while this records whether anything was ever sent.
-        // **Host16 (a): the durable answer to "did anything leave".**
+        //
         //
         // `Sent` — a departure is recorded: possibly performed, and settling is
         // exactly what resolves that. `NotSent` — provably nothing left, which
@@ -1457,9 +1457,9 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
         // neither alone can be forged by a refusal, which records nothing in
         // either place.
         let sent = match self.journal.dispatch(&task, &attempt, KIND_SUBMIT) {
-            Ok(crate::attempt_store::Dispatch::Sent)
-            | Ok(crate::attempt_store::Dispatch::Unknown) => true,
-            Ok(crate::attempt_store::Dispatch::NotSent) => {
+            Ok(crate::attempt_dispatch::Dispatch::Sent)
+            | Ok(crate::attempt_dispatch::Dispatch::Unknown) => true,
+            Ok(crate::attempt_dispatch::Dispatch::NotSent) => {
                 self.client.submission_unresolved(target)
             }
             Err(_) => return Outcome::Refused(Refusal::IdentityUnconfirmed),
@@ -1477,7 +1477,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
 }
 
 // ---------------------------------------------------------------------------
-// Wave17Review Fix 3 — the unwitnessed crate-visible paths, closed.
+// The unwitnessed crate-visible paths, closed.
 //
 // The finding: `deliver_no_enter`, `submit`, `screen_fragment`, `detach` and
 // `confirm_stop` were all `pub(crate)` and reached `self.transport` behind
@@ -1522,8 +1522,8 @@ impl<T: Transport> SessionClient<T> {
         if let Some(r) = self.check_writable(target) {
             return Outcome::Refused(r);
         }
-        // **Host16 (b): the unresolved delivery is checked before anything is
-        // sent.** Wave23Review (iii) measured the hole this closes — the old
+        // **The unresolved delivery is checked before anything is sent.**
+        // The hole this closes was measured: the old
         // code recorded only on `Done`, so after a lost answer a second
         // `deliver` passed every gate and fired the transport again.
         match self.delivery_unresolved.get(target) {
@@ -1624,7 +1624,7 @@ impl<T: Transport> SessionClient<T> {
 
     /// Whether a keystroke was **actually attempted** for this target and its
     /// answer never came back — the only state settling exists to resolve
-    /// (Wave19Review finding 1).
+    ///.
     ///
     /// `in_flight` is written at exactly one place, the `Unknown` arm directly
     /// above, so it means "sent, answer lost" and nothing else: a refusal never
@@ -1634,7 +1634,7 @@ impl<T: Transport> SessionClient<T> {
     /// The creation identity this client's **own receipt** carries for
     /// `target`, as the transport reported it at creation (D04-R).
     ///
-    /// **Wave23Review, group 2: "the witness is caller-chosen".** pol10's
+    /// pol10's
     /// `CreationWitness::new` rejects 0 and nothing else, and neither
     /// `policy.rs` nor the owner's request says where the number comes from, so
     /// the same caller that declares it re-states it — a self-consistency check
@@ -1651,7 +1651,7 @@ impl<T: Transport> SessionClient<T> {
             .and_then(|receipt| receipt.creation_identity.clone())
     }
 
-    /// How many deliveries to this target were re-sends (Host16 (b)). A
+    /// How many deliveries to this target were re-sends. A
     /// re-send is a delivery that only a not-seen screen read permitted; this
     /// is the record the controller's decision asks for, and it is read-only.
     pub(crate) fn delivery_resends(&self, target: &SessionTarget) -> u64 {
@@ -1720,7 +1720,7 @@ impl<T: Transport> SessionClient<T> {
                     return Outcome::Refused(Refusal::NotOwned);
                 }
                 let seen = slice.lines.iter().any(|l| l.contains(needle));
-                // **Host16 (b).** One read, and it is what resolves a delivery
+                // One read, and it is what resolves a delivery
                 // whose answer was lost: seen means the delivery is done, not
                 // seen means nothing landed and a re-send is allowed. Hooked
                 // here, in the single place a screen is actually read, so the
@@ -1750,7 +1750,7 @@ impl<T: Transport> SessionClient<T> {
     /// against it, so the unknown stands. Nothing is cleared by elapsed time or
     /// a retry count, and nothing is re-sent here.
     ///
-    /// **Wave23Review (i).** Private, and carrying its own send-attempt gate.
+    /// Private, and carrying its own send-attempt gate.
     /// Both halves of that: the check below used to sit in
     /// `settle_submission_durable` *around* this call, so any other in-crate
     /// caller settled with no such check at all; and `pub(crate)` was what made
@@ -1768,14 +1768,14 @@ impl<T: Transport> SessionClient<T> {
         if let Some(r) = self.ownership_of(target) {
             return Outcome::Refused(r);
         }
-        // **Wave19Review finding 1, moved in (Wave23Review (i)).** A submit
+        // A submit
         // refused *after* its reservation leaves a `Pending` row with nothing
         // sent, and a sighting would then close it — recording a submission
         // that never left. Settling requires a send attempt left unresolved; a
         // refusal is not one.
         //
         // `sent` is that fact, and it is a **parameter** rather than a read of
-        // `in_flight` (Host16 (a)). `in_flight` is process memory, and the
+        // `in_flight`. `in_flight` is process memory, and the
         // engine is one process per request: on the op surface the settle half
         // always began with an empty map, so it answered `submission_not_sent`
         // for a keystroke that really was sent and whose answer was lost. The
@@ -1850,7 +1850,7 @@ impl<T: Transport> SessionClient<T> {
 
     /// Every check a stop can refuse on **without sending anything**, run on
     /// its own so a caller can take a durable gate between the checks and the
-    /// send (Wave8Review (a) fix 1).
+    /// send.
     ///
     /// `Some(refusal)` means nothing was sent and nothing may be recorded:
     /// burning the attempt's one stop gate on a refusal leaves the session
@@ -1901,7 +1901,7 @@ impl<T: Transport> SessionClient<T> {
     /// The send itself. It checks nothing — and **cannot be called without the
     /// result of the check**: the only way to name a target here is a
     /// [`StopCleared`] witness, whose fields are private to this module and
-    /// which only `stop_precheck` returns (Wave11Review (a) fix 1). The witness
+    /// which only `stop_precheck` returns. The witness
     /// is consumed by value, so one cleared check authorises one send.
     ///
     /// A lost acknowledgement records the stop receipt, which is the only thing
@@ -1924,7 +1924,7 @@ impl<T: Transport> SessionClient<T> {
 
     /// Stop the session named by `id` — but only if `id` names exactly one.
     ///
-    /// **What reaches the send from here** (Wave11Review (a) fix 1): nothing
+    /// **What reaches the send from here**: nothing
     /// directly. This resolves an id to one exact target and then calls
     /// [`SessionClient::stop`], which runs the pre-send check and is the only
     /// producer of the witness `stop_send` requires — so this path cannot send
@@ -2069,7 +2069,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
     /// taken there is no cancel: a second stop is refused and the only move
     /// left is `confirm_stop_durable` (D04-R).
     ///
-    /// **The window between the check and the send** (Wave11Review (a) fix 2).
+    /// **The window between the check and the send**.
     /// The target is re-queried by `stop_precheck`, and protection and
     /// ownership are read from that answer — but "immediately before" was never
     /// quite true and is less true now: between that answer and
@@ -2116,7 +2116,7 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
     /// The enforcement proof is deliberately absent from that list: by the rule,
     /// a stop of the scope's own declared session does not rest on it, so a
     /// proof lapsing inside this window changes nothing. That is why the window
-    /// closed for `submit_durable` (Wave16Review (b)) is not closed here —
+    /// closed for `submit_durable` is not closed here —
     /// there is nothing left in it that a stop depends on.
     pub(crate) fn stop_durable(
         &mut self,
@@ -2134,14 +2134,14 @@ impl<T: Transport, J: crate::provider::AttemptJournal> DurableSessionClient<T, J
         match self.journal.status(&task, &attempt, KIND_STOP) {
             Ok(crate::provider::Stage::Absent) => {}
             // Pending, Completed or Unresolved: this attempt already stopped
-            // once. One journaled stop per attempt is this cut's limit.
+            // once. One journaled stop per attempt is the limit.
             Ok(_) => return Outcome::Refused(Refusal::StopInFlight),
             // An unavailable gate is never read as permission to stop without
             // one. Nothing is sent.
             Err(_) => return Outcome::Refused(Refusal::IdentityUnconfirmed),
         }
         // **Every check that can refuse without sending runs before the
-        // reservation** (Wave8Review (a) fix 1), and as of pol6 so does the
+        // reservation**, and as of pol6 so does the
         // policy decision: the caller runs `stop_precheck` and takes the
         // wind-down permit *before* calling this, so a refusal from either
         // leaves no stop row at all. The gate exists to make a *sent* stop
@@ -3049,7 +3049,7 @@ mod tests {
         );
     }
 
-    // ───────────────────── Host2Review fix 2: nothing is read before authority
+    // ───────────────────────────── nothing is read before authority
     //
     // `reconcile_create` lists before its own ownership checks, which is why it
     // is now private to this module. These cases pin the property that matters
@@ -3796,7 +3796,7 @@ mod tests {
 
     // ------------------------------------- the window between check and send
 
-    /// Wave11Review (a) fix 2: the gap between the last re-query and the send
+    /// The gap between the last re-query and the send
     /// is real, and the journal reservation widened it. What happens when the
     /// world changes inside it is decided by the **target**, not by the check:
     /// the generation travels with the call, so a target asked to check it
@@ -3904,7 +3904,7 @@ mod tests {
     /// than only in prose: the comparison does not run and the stop proceeds on
     /// the three legs as before. Not a mismatch (that would make every honest
     /// transport unstoppable) and not a match (nothing was compared). The
-    /// re-use hole stays open for such a backend — see `Host14.md`.
+    /// re-use hole stays open for such a backend.
     #[test]
     fn a_backend_that_supplies_no_creation_identity_is_neither_matched_nor_refused() {
         let mut c = client(Dummy::new(), &enabling_report());
@@ -4067,7 +4067,7 @@ mod tests {
         )
     }
 
-    /// Wave16Review (b), submit: the permit is consumed first and the journal
+    /// On submit the permit is consumed first and the journal
     /// reservation — `O_EXCL` plus an fsync — happens after it, so evidence
     /// that lapses during the reservation is not noticed and the keystroke goes
     /// out under it.
@@ -4145,7 +4145,7 @@ mod tests {
         );
     }
 
-    /// **Wave19Review, finding 1 — Red.** A submit refused *after* its
+    /// A submit refused *after* its
     /// reservation leaves `Pending`, and `settle_submission_durable` reads any
     /// `Pending` as "a submission is open". So a marker the session already
     /// shows — not delivered by this client, so `echoes_delivery` does not
@@ -4250,7 +4250,7 @@ mod tests {
         );
     }
 
-    /// **Wave19Review finding 2 — the pinned case.** Delivery is deliberately
+    /// Delivery is deliberately
     /// ungated, and this is what that is allowed to mean: repeated deliveries
     /// all land, **no submit row is ever written**, and the submission gate is
     /// still `Absent` afterwards, so the one irreversible step in D03 is

@@ -78,7 +78,17 @@ export const ALLOWED_OPS = Object.freeze([
   // 'root-resolve' is roots_op, ACCEPT.
   'init-diagnosis', 'candidate-verdict', 'isolation', 'root-resolve',
   'project-plan', 'status-checks', 'setup-flow', 'consent-plan',
-  'install-steps'
+  'install-steps',
+  // Two more classifiers, and the rule is the same one: each reads only facts
+  // the caller states in the payload, touches no file, no environment, no
+  // process and no clock, and can therefore make nothing happen by being
+  // reachable. 'integrity-check' joins only now that the per-target-kind
+  // scope table is in the tree — an unread kind permits nothing. The op that
+  // records an observation stays off, and so does 'session-departure': each
+  // writes to disk, which is the one rule this list has never bent. (That
+  // rule's oldest name is not written here, because this block is read as
+  // text by a case that refuses to find it on the list at all.)
+  'integrity-check', 'usage-aggregate'
 ]);
 
 /** Wire version spoken here. One request, one terminal, no retry. */

@@ -16,7 +16,19 @@ pub mod consent_plan;
 pub mod consent_plan_op;
 pub mod context;
 // JoinLib21 — U9 (`u9u10b`), between `context` and `diagnostics` as asked.
+// Unix-only, and gated here rather than at its call sites: it rests on the
+// journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
+// ungated declaration does not fail on Windows where it is used — it fails
+// the whole crate, so the job gets no library and no answer at all, instead
+// of `unknown_op` for the few names that need a journal.
+#[cfg(unix)]
 pub mod convert_progress;
+// Unix-only, and gated here rather than at its call sites: it rests on the
+// journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
+// ungated declaration does not fail on Windows where it is used — it fails
+// the whole crate, so the job gets no library and no answer at all, instead
+// of `unknown_op` for the few names that need a journal.
+#[cfg(unix)]
 pub mod convert_progress_op;
 pub mod credential_gate;
 pub mod credential_gate_op;
@@ -35,9 +47,41 @@ pub mod isolation;
 // `admit(…, &mut Ledger)` but neither of those two names. Placing the module
 // is one line — this one — once led1's `isolation.rs` is in the tree.
 // pub mod isolation_admit_op;
+// JoinLib22 — U14's integrity slice. `integrity_scope` is the per-target-kind
+// table the op reads: an unread kind permits nothing, which is the condition
+// on this name being reachable at all.
+pub mod integrity;
+pub mod integrity_op;
+pub mod integrity_scope;
+// JoinLib22 — U24's departure record. It writes a durable journal row, so it
+// keeps an engine arm and never joins the generic route.
+// Unix-only, and gated here rather than at its call sites: it rests on the
+// journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
+// ungated declaration does not fail on Windows where it is used — it fails
+// the whole crate, so the job gets no library and no answer at all, instead
+// of `unknown_op` for the few names that need a journal.
+#[cfg(unix)]
+pub mod departure_op;
+// JoinLib22 — U29's usage fold.
+pub mod usage_aggregate;
+pub mod usage_aggregate_op;
+// JoinLib22 — U25's observation record, **kernel only**: the Rust op is
+// withdrawn by its own unit, a Node adapter writes the record and the engine
+// only reads it, so there is no arm to add.
+// Unix-only, and gated here rather than at its call sites: it rests on the
+// journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
+// ungated declaration does not fail on Windows where it is used — it fails
+// the whole crate, so the job gets no library and no answer at all, instead
+// of `unknown_op` for the few names that need a journal.
+#[cfg(unix)]
+pub mod observation_record;
+// JoinLib22 — U19's storage protection, **kernel only**: its op module is in
+// the unstaged `out/u19stor2/`, and a name with no module to route to is
+// worse than its absence.
 pub mod isolation_op;
 pub mod ownership;
 pub mod ownership_op;
+pub mod storage_protection;
 // JoinLib21 — U18 (`u18ctx`), immediately before `precheck`, as asked.
 pub mod project_context;
 pub mod project_context_op;
@@ -64,7 +108,19 @@ pub mod roots_op;
 // this crate. Restoring this line is the first line of the re-cut.
 // pub mod session_deliver_op;
 pub mod session_link;
+// Unix-only, and gated here rather than at its call sites: it rests on the
+// journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
+// ungated declaration does not fail on Windows where it is used — it fails
+// the whole crate, so the job gets no library and no answer at all, instead
+// of `unknown_op` for the few names that need a journal.
+#[cfg(unix)]
 pub mod session_plan_op;
+// Unix-only, and gated here rather than at its call sites: it rests on the
+// journal, which rests on `0700` modes, `O_EXCL` creation and `fsync`. An
+// ungated declaration does not fail on Windows where it is used — it fails
+// the whole crate, so the job gets no library and no answer at all, instead
+// of `unknown_op` for the few names that need a journal.
+#[cfg(unix)]
 pub mod session_wind_down_op;
 pub mod setup_flow;
 pub mod setup_flow_op;
@@ -132,6 +188,7 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // generic CLI route's allow-list, and the dedicated adapter is how the
         // product reaches it. It still authorizes, starts, contacts and stops
         // nothing, converts nothing and decides nothing.
+        #[cfg(unix)]
         "convert-progress" => convert_progress_op::dispatch(op, payload),
         // Wave29 boundary ops. Each names its unit's kernel and nothing else:
         // the arm is a rendering, with no translation and no decision of its
@@ -152,6 +209,15 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         "proof-report" => proof_report_op::dispatch(op, payload),
         "setup-flow" => setup_flow_op::dispatch(op, payload),
         "status-checks" => status_checks_op::dispatch(op, payload),
+        // JoinLib22. A classifier over the digests and sizes the caller
+        // states: it opens nothing and reads no file of its own.
+        "integrity-check" => integrity_op::dispatch(op, payload),
+        // JoinLib22. The same shape over usage records.
+        "usage-aggregate" => usage_aggregate_op::handle(payload),
+        // JoinLib22. This one **writes**: the row is the point, which is why
+        // the name is engine-only.
+        #[cfg(unix)]
+        "session-departure" => departure_op::dispatch(payload),
         // JoinLib21 — U1. A rendering: it authorises, starts, contacts and
         // stops nothing, and an answer from it never means anything happened.
         "capture-inventory" => capture_store_op::dispatch(op, payload),
@@ -169,10 +235,12 @@ pub fn route(op: &str, payload: &Value) -> Result<Value, &'static str> {
         // starts nothing: see the module note on why its backend attempting
         // nothing is an honest unknown rather than a simulation. Off the
         // generic route by amendment 12 — no session op is on it.
+        #[cfg(unix)]
         "session-plan" => session_plan_op::dispatch(payload),
         // The second session slice: detach, release, stop, confirm_stop
         // (`../in/SessionOps-decision.md` addendum 2). Off the generic route
         // by amendment 12, like every session op.
+        #[cfg(unix)]
         "session-wind-down" => session_wind_down_op::dispatch(payload),
         // **JoinLib20: the third session slice (deliver and observe) has no
         // arm.** Wave29b holds F8 (a delivery into a session no receipt

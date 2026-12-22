@@ -13,6 +13,12 @@
 //!
 //! The tests are written against behaviour through `route`, not against the
 //! implementation, so they would pass over any correct rendering of it.
+//!
+//! **Unix-only, like every suite that needs the journal.** The modules this
+//! reaches are declared under `#[cfg(unix)]`, so without the same mark here
+//! the Windows job gets a compile error for the whole binary — neither a pass
+//! nor a fail, and `cargo test` stops — instead of an honest absence.
+#![cfg(unix)]
 
 use serde_json::{json, Value};
 

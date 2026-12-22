@@ -1,0 +1,58 @@
+{
+  "_": [
+    "U25 — the one on-disk format of the screen-observation record.",
+    "The writer is Node (runtime/adapter/observation-record.mjs); the reader is",
+    "Rust (runtime/src/observation_record.rs). Neither owns the format: this",
+    "file does, and both suites read it, so the two sides cannot drift apart",
+    "without a case failing. Dummy digests only.",
+    "",
+    "A record is exactly: header, then 64 lowercase hex characters, then one",
+    "newline. There is no third field, which is how 13.3 holds by construction:",
+    "no screen text, fragment or cursor content can be carried at all.",
+    "Nothing in the body says 'shown' twice and nothing says 'not shown' --",
+    "there is no negative record (13.1)."
+  ],
+  "header": "aigentry-observation-v1 shown\n",
+  "digest_hex_len": 64,
+  "body_len": 95,
+  "observed_suffix": ".observed",
+  "conflict_suffix": ".observed-conflict",
+  "separator": "%",
+  "journal_bodies_that_must_never_appear": [
+    "aigentry-journal-v1 reserved",
+    "aigentry-journal-v1 completed",
+    "aigentry-journal-v1 unresolved",
+    "aigentry-journal-v1 binding",
+    "aigentry-journal-v1 write-ahead",
+    "aigentry-journal-v1 dispatched"
+  ],
+  "vectors": [
+    {
+      "name": "all-2b",
+      "digest": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+      "body": "aigentry-observation-v1 shown\n2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b\n"
+    },
+    {
+      "name": "all-55",
+      "digest": "5555555555555555555555555555555555555555555555555555555555555555",
+      "body": "aigentry-observation-v1 shown\n5555555555555555555555555555555555555555555555555555555555555555\n"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "truncated-newline",
+      "why": "a record whose last byte never reached the disk is not a complete record",
+      "body": "aigentry-observation-v1 shown\n2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+    },
+    {
+      "name": "wrong-header",
+      "why": "not this unit's record; a journal record must not be read as one",
+      "body": "aigentry-journal-v1 reserved\n"
+    },
+    {
+      "name": "short-digest",
+      "why": "a digest is never padded or partially read",
+      "body": "aigentry-observation-v1 shown\n2b2b\n"
+    }
+  ]
+}

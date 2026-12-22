@@ -90,6 +90,12 @@ const PINNED_OPS: &[&str] = &[
     "proof-report",
     "setup-flow",
     "status-checks",
+    // **JoinLib22 — three arms.** `integrity-check` and `usage-aggregate` are
+    // pure classifiers over caller-supplied facts and join the generic route
+    // below; `session-departure` writes a durable journal row and never can.
+    "integrity-check",
+    "usage-aggregate",
+    "session-departure",
     // **JoinLib21 — U1 (`u1cap2`), engine-only.** Beside `"status-checks"`, as
     // the unit's request line says and as the route order demands: appended at
     // the end this list fails with `the op table changed`.
@@ -130,6 +136,8 @@ const PINNED_OPS: &[&str] = &[
 /// joinlib16's 30; merged they are two arms on 32. Neither request is wrong and
 /// neither number could be taken literally, which is the same arithmetic the
 /// eight merged patches needed in JoinLib17.
+/// JoinLib22: 35 → 38 — `integrity-check`, `usage-aggregate` and
+/// `session-departure`, one arm each.
 /// JoinLib21: 32 → 35 — three accepted units, one arm each: `capture-inventory`
 /// (U1), `credential-gate` (U9) and `project-context` (U18). Each unit's own
 /// request named a number against its own base (31, 31, 32); merged they are
@@ -138,7 +146,7 @@ const PINNED_OPS: &[&str] = &[
 /// JoinLib20: 34 → 32 — **two arms removed**, `session-deliver` and
 /// `session-observe`, withdrawn until the deliver slice is re-cut. The only
 /// count in this file that goes down, and this is why.
-const PINNED_ARM_COUNT: usize = 35;
+const PINNED_ARM_COUNT: usize = 38;
 
 fn lib_source() -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
@@ -731,6 +739,14 @@ const ROUTE_OPS: &[&str] = &[
     // plat2 is the cut that lands, so the name moves with it; nothing else
     // joined the route in this cut.
     "install-steps",
+    // **JoinLib22.** Both are pure classifiers over facts the caller supplies,
+    // with no `fs`, `env`, `Command` or clock in either module, so neither can
+    // make anything happen by being reachable. `integrity-check` joins only
+    // now that the per-target-kind scope table is in the tree: without it an
+    // unread kind permitted everything, and that was the condition on its
+    // name. The allow-list is 19 names with these two.
+    "integrity-check",
+    "usage-aggregate",
 ];
 
 /// Engine arm only, refused by the generic route: the reviewer's verdict is
@@ -765,6 +781,11 @@ const ENGINE_ONLY_OPS: &[&str] = &[
     // JoinLib16 Part B: the wind-down slice (detach, release, stop,
     // confirm_stop). Also never on the generic route — amendment 12.
     "session-wind-down",
+    // **JoinLib22: `session-departure` is engine-only and stays so.** It
+    // writes a durable journal row, which is the rule that keeps
+    // `backup-state` off the generic route; being a classifier is necessary
+    // and not sufficient, and this op is not even that.
+    "session-departure",
     // **JoinLib21: three accepted units, arms only.** Each is engine-only by
     // its own request: U1 asks for the route arm now and the generic-route
     // name later, after the engine reviewer accepts the module, and U9 and U18

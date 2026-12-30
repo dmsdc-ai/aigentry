@@ -1090,9 +1090,13 @@ fn the_unix_only_names_answer_the_platform_word_and_not_unknown_op() {
 /// only by its line endings, yields the same arms.
 #[test]
 fn the_route_reads_the_same_under_either_line_ending() {
-    let unix = lib_source();
+    // The checkout may itself be CRLF, and a second CR on each line is no line
+    // ending at all, so both texts are made from an LF one.
+    let unix = lib_source().replace("\r\n", "\n");
+    assert!(!unix.contains('\r'), "the baseline really is LF");
     let crlf = unix.replace('\n', "\r\n");
     assert!(crlf.contains("\r\n"), "the fixture really is CRLF");
+    assert!(!crlf.contains("\r\r\n"), "the fixture has no doubled CR");
 
     let (body_unix, body_crlf) = (route_body(&unix), route_body(&crlf));
     let from_unix: Vec<&str> = body_unix.lines().map(str::trim).collect();

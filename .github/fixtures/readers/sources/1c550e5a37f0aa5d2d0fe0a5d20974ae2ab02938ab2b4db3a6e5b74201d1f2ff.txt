@@ -1,0 +1,308 @@
+import { receiptName, serverMarker } from './journal-lease.mjs';
+import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { fstatSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { Socket } from 'node:net';
+import { join, resolve } from 'node:path';
+import { createDeviceSync } from '../../apps/server/device-sync.mjs';
+import { openJournal } from './journal.mjs';
+import { createPeerServer } from './peer-channel.mjs';
+import { fitsJournalBody } from './device-client.mjs';
+import { __internals } from './replica.mjs';
+
+const MIB = 1024 * 1024;
+const FRAME_LIMIT = 4 * MIB;
+const TIMEOUT = 10_000;
+const refused = () => new Error('Peer operation refused');
+
+function check(condition) {
+  if (!condition) throw refused();
+}
+
+function fields(value, names) {
+  check(value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name)));
+}
+
+function scopeId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256
+    && value.trim() === value && !/[\p{Cc}\p{Cs}]/u.test(value)
+    && !value.includes('-----BEGIN');
+}
+
+function keyFromPem(text, privatePart = false) {
+  const type = privatePart ? 'pkcs8' : 'spki';
+  const label = privatePart ? 'PRIVATE' : 'PUBLIC';
+  check(typeof text === 'string' && text.length < 256);
+  const pem = text.replaceAll('\r\n', '\n');
+  check(pem.startsWith('-----BEGIN ' + label + ' KEY-----\n'));
+  const key = privatePart ? createPrivateKey(pem) : createPublicKey(pem);
+  check(key.asymmetricKeyType === 'ed25519');
+  const normalized = key.export({ type, format: 'pem' });
+  check(pem === normalized || pem === normalized.slice(0, -1));
+  return key;
+}
+
+function configuration(input, serving) {
+  const common = ['serverId', 'storeId', 'generation', 'privateKey', 'directoryId'];
+  if (Object.hasOwn(input, 'initialize')) common.push('initialize');
+  fields(input, common.concat(serving ? ['devices'] : ['deviceId', 'source', 'serverKey']));
+  const { directoryId, initialize = false } = input;
+  check(typeof directoryId === 'string' && typeof initialize === 'boolean');
+  const { serverId, storeId, generation } = input;
+  check(scopeId(serverId) && scopeId(storeId) && (scopeId(generation)
+    || (Number.isSafeInteger(generation) && generation >= 0 && !Object.is(generation, -0))));
+  const privateKey = keyFromPem(input.privateKey, true);
+  const ownKey = createPublicKey(privateKey);
+  const scope = { serverId, storeId, generation, privateKey };
+  if (!serving) {
+    const { deviceId, source } = input;
+    check(scopeId(deviceId) && __internals.SOURCES.includes(source));
+    const serverKey = keyFromPem(input.serverKey);
+    check(!serverKey.equals(ownKey));
+    return { directoryId, initialize, ...scope, deviceId, source, serverKey };
+  }
+
+  check(Array.isArray(input.devices) && input.devices.length > 0);
+  const devices = new Map();
+  const pins = new Set();
+  for (const entry of input.devices) {
+    const names = ['deviceId', 'source', 'publicKey'];
+    if (Object.hasOwn(entry, 'revoked')) names.push('revoked');
+    fields(entry, names);
+    const { deviceId, source, revoked = false } = entry;
+    check(scopeId(deviceId) && !devices.has(deviceId) && __internals.SOURCES.includes(source)
+      && typeof revoked === 'boolean');
+    const key = keyFromPem(entry.publicKey);
+    const pin = key.export({ type: 'spki', format: 'pem' });
+    check(!ownKey.equals(key) && !pins.has(pin));
+    pins.add(pin);
+    devices.set(deviceId, key);
+  }
+  // Keep revocations in the journal registry, exclude them from new handshakes.
+  for (const entry of input.devices) if (entry.revoked) devices.delete(entry.deviceId);
+  return { directoryId, initialize, scope, devices, registry: input.devices };
+}
+
+function pipe(fd) {
+  const stat = fstatSync(fd);
+  check(stat.isFIFO() || stat.isSocket());
+}
+
+async function timed(operation, stream) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(refused());
+        stream.destroy();
+      }, TIMEOUT);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parse(bytes) {
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  // JSON.parse collapses duplicate keys. Count member names before and after parsing.
+  let members = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') members++;
+  }
+  const value = JSON.parse(text, (_, item) => {
+    if (item && typeof item === 'object' && !Array.isArray(item)) members -= Object.keys(item).length;
+    if (typeof item === 'number') check(Number.isFinite(item) && !Object.is(item, -0));
+    return item;
+  });
+  check(members === 0);
+  return value;
+}
+
+async function readValue(stream, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    check(size <= limit);
+    chunks.push(chunk);
+  }
+  return parse(Buffer.concat(chunks, size));
+}
+
+async function readConfiguration(serving) {
+  // Never try reading a regular file, terminal or Node's internal event descriptor.
+  pipe(3);
+  const input = new Socket({ fd: 3, readable: true, writable: false });
+  try {
+    return configuration(await timed(readValue(input, MIB), input), serving);
+  } finally {
+    input.destroy();
+  }
+}
+
+async function* frames() {
+  let parts = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    let start = 0;
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, newline < 0 ? chunk.length : newline);
+      size += part.length;
+      check(size <= FRAME_LIMIT && !part.includes(13));
+      parts.push(part);
+      if (newline < 0) break;
+      yield parse(Buffer.concat(parts, size));
+      parts = [];
+      size = 0;
+      start = newline + 1;
+    }
+  }
+  check(size === 0);
+}
+
+async function send(value) {
+  const line = JSON.stringify(value) + '\n';
+  check(Buffer.byteLength(line) <= FRAME_LIMIT + 1);
+  await timed(new Promise((resolve, reject) => {
+    process.stdout.write(line, error => error ? reject(refused()) : resolve());
+  }), process.stdout);
+}
+
+function checkRoot(directory, directoryId) {
+  check(directory !== '/' && resolve(directory) === directory && realpathSync.native(directory) === directory);
+  const stat = lstatSync(directory, { bigint: true });
+  check(stat.isDirectory() && stat.uid === BigInt(process.getuid()) && stat.uid === BigInt(process.geteuid())
+    && (stat.mode & 0o7777n) === 0o700n && directoryId === String(stat.dev) + ':' + String(stat.ino));
+}
+
+function checkDirectory(directory, { directoryId, initialize, registry }) {
+  checkRoot(directory, directoryId);
+  const entries = readdirSync(directory);
+  if (initialize) {
+    // Only the owner can authenticate a pending transaction under lease.
+    check(entries.length === 0 || entries.includes(receiptName));
+  } else if (registry) {
+    const journal = join(directory, 'device-sync');
+    check(entries.length === (entries.includes(serverMarker) ? 2 : 1)
+      && entries.includes('device-sync') && lstatSync(journal).isDirectory());
+    // Replay committed slots or a checkpoint before the server can enroll any identity.
+    const doc = openJournal(journal, undefined, 'existing').read();
+    check(doc?.devices && typeof doc.devices === 'object' && !Array.isArray(doc.devices));
+    for (const { deviceId } of registry) {
+      check(doc.devices['d:' + deviceId]?.deviceId === deviceId);
+    }
+    checkRoot(directory, directoryId);
+  } else {
+    check(!entries.includes(receiptName) && !entries.includes('device-sync') && entries.includes('state.json')
+      && entries.includes('.initialized'));
+  }
+}
+
+async function serve(directory, config, receive) {
+  const { scope, devices, registry } = config;
+  checkDirectory(directory, config);
+  let service;
+  const respond = createPeerServer({ ...scope, devices, handle: request => service(request) });
+  try {
+    service = createDeviceSync(directory, { devices: registry }, {
+      directoryId: config.directoryId, initialize: config.initialize, scope,
+    });
+    for (;;) {
+      const { done, value } = await receive();
+      if (done) return;
+      await send(await respond(value));
+    }
+  } finally {
+    service?.close();
+  }
+}
+
+function validateEdit(edit) {
+  fields(edit, ['kind', 'id', 'base', 'body', 'changeId']);
+  check(['task', 'note'].includes(edit.kind) && Number.isSafeInteger(edit.base) && edit.base >= 0
+    && (Number.isFinite(edit.id) || (typeof edit.id === 'string' && edit.id.length > 0))
+    && typeof edit.changeId === 'string' && edit.changeId.length > 0
+    && edit.body && typeof edit.body === 'object' && !Array.isArray(edit.body)
+    && fitsJournalBody(edit.body));
+  JSON.stringify(edit, (name, value) => {
+    check(!['serverkey', 'publickey', 'privatekey', 'authorization', 'token']
+      .includes(name.toLowerCase().replace(/[_-]/g, '')));
+    check(typeof value !== 'string' || !/-----BEGIN [A-Z ]*KEY-----/.test(value));
+    return value;
+  });
+}
+
+async function clientOperation(operation, directory, config, receive) {
+  const { openLocalDevice } = await import('./local-device.mjs');
+  let edit;
+  if (operation === 'enqueue') {
+    edit = await timed(readValue(process.stdin, MIB), process.stdin);
+    validateEdit(edit);
+  }
+  if (operation === 'once') {
+    config.exchange = async frame => {
+      await send(frame);
+      const reply = await receive();
+      check(!reply.done);
+      return reply.value;
+    };
+  }
+  checkDirectory(directory, config);
+  let client;
+  let uncertain = false;
+  try {
+    client = openLocalDevice({ directory, ...config });
+    if (operation === 'once') {
+      const status = await client.reconnect();
+      uncertain = status === 'uncertain';
+      check(uncertain || status === 'ok');
+    } else if (operation === 'enqueue') {
+      const status = await client.enqueue(edit);
+      check(['pending', 'committed', 'unchanged', 'conflict', 'rejected', 'quarantined'].includes(status));
+      await send({ status });
+    } else {
+      const { edits, blocked, since } = await client.snapshot();
+      const pending = edits.filter(row => row.status === 'pending').length;
+      const changes = (await client.changes()).length;
+      check(typeof blocked === 'boolean' && Number.isSafeInteger(since) && Number.isSafeInteger(changes));
+      await send({ pending, blocked, since, changes });
+    }
+  } catch (error) {
+    if (error?.code !== 'LOCAL_PUBLICATION_UNCERTAIN') throw error;
+    uncertain = true;
+  } finally {
+    // Close may hit the same directory sync failure after publication.
+    try { client?.close(); }
+    catch (error) { if (!uncertain) throw error; }
+  }
+  if (uncertain) return 'uncertain';
+}
+
+export async function runPeer(operation, directory) {
+  check(['enqueue', 'status', 'once', 'serve'].includes(operation));
+  const serving = operation === 'serve';
+  const config = await readConfiguration(serving);
+  checkRoot(directory, config.directoryId);
+  const framed = serving || operation === 'once';
+  if (framed) {
+    pipe(0);
+    pipe(1);
+  }
+  // write callbacks report failures before the stream emits its error event.
+  process.stdout.on('error', discardOutputError);
+  const input = frames();
+  const receive = () => timed(input.next(), process.stdin);
+  try {
+    if (serving) await serve(directory, config, receive);
+    else return await clientOperation(operation, directory, config, receive);
+  } finally {
+    if (framed || operation === 'enqueue') process.stdin.destroy();
+    if (!process.stdout.destroyed) process.stdout.off('error', discardOutputError);
+  }
+}
+
+function discardOutputError() {}

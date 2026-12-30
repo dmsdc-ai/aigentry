@@ -49,6 +49,18 @@ fn without(key: &str) -> Value {
     request
 }
 
+/// `valid()` whose change binding does not mention the given facts.
+fn unstated(keys: &[&str]) -> Value {
+    let mut request = valid();
+    for key in keys {
+        request["binding"]
+            .as_object_mut()
+            .expect("an object")
+            .remove(*key);
+    }
+    request
+}
+
 /// `valid()` with one observed fact replaced.
 fn observing(key: &str, value: Value) -> Value {
     let mut request = valid();
@@ -314,6 +326,134 @@ fn u21_1_an_absent_base_against_published_changes_is_not_fresh_either() {
     assert_eq!(answer["conflict_retained"], json!(true));
     assert_eq!(reasons(&answer), ["http_request/base_not_stated"]);
     assert_eq!(answer["would_reach_writer"], json!(false));
+}
+
+/// The same request as another change, against a store that holds `c-1`.
+fn as_c2_after_c1(mut request: Value) -> Value {
+    request["binding"]["published"] = published_c1();
+    request["binding"]["change_id"] = json!("c-2");
+    request["observed"]["headers"] = json!({"x-aigentry-change": "c-2"});
+    request
+}
+
+/// The one answer for a change without a base: kept, named, not written.
+fn assert_base_gap(case: &str, answer: &Value) {
+    assert_eq!(answer["outcome"], json!("conflict_preserved"), "{case}");
+    assert_eq!(answer["admitted"], json!(true), "{case}");
+    assert_eq!(answer["status"], json!(200), "{case}");
+    assert_eq!(answer["step_reached"], json!("dispatched"), "{case}");
+    assert_eq!(answer["conflict_retained"], json!(true), "{case}");
+    assert_eq!(answer["would_reach_writer"], json!(false), "{case}");
+    assert!(answer.get("duplicate_of").is_none(), "{case}");
+    assert_eq!(
+        reasons(answer),
+        ["http_request/base_not_stated"],
+        "{case}: the gap is named, not hidden"
+    );
+}
+
+/// **An empty store is no exception.** Nothing published means there is no
+/// re-send to look for; it does not mean that a base was compared.
+#[test]
+fn u21_1_an_absent_base_on_an_empty_store_is_not_fresh_either() {
+    let mut nulled = valid();
+    nulled["binding"]["base"] = Value::Null;
+    assert_base_gap("a null base", &ok(nulled));
+    assert_base_gap("a missing base", &ok(unstated(&["base"])));
+}
+
+/// Leaving out more never gives a cleaner answer: without a head as well, the
+/// change is the same named gap, on an empty store and after another change.
+#[test]
+fn u21_1_neither_a_base_nor_a_head_is_not_fresh_either() {
+    let request = unstated(&["base", "head"]);
+    assert_base_gap("an empty store", &ok(request.clone()));
+    assert_base_gap("after another change", &ok(as_c2_after_c1(request)));
+}
+
+/// The positive side: a base that was stated **and** compared with a head that
+/// was read is the clean admission, on an empty store and after another change.
+#[test]
+fn u21_1_a_stated_and_compared_base_is_the_clean_admission() {
+    for request in [valid(), as_c2_after_c1(valid())] {
+        let answer = ok(request);
+        assert_eq!(answer["outcome"], json!("admitted"));
+        assert_eq!(answer["conflict_retained"], json!(false));
+        assert_eq!(answer["would_reach_writer"], json!(true));
+        assert_eq!(answer["reasons"], json!([]));
+    }
+}
+
+/// B07-N and B07-B come before the base. A client that repeats a change without
+/// a base or a head still gets the one slot, and other content under the same
+/// id is still the replay conflict.
+#[test]
+fn b07_a_known_id_is_recognised_before_a_base_is_asked_for() {
+    let mut resend = unstated(&["base", "head"]);
+    resend["binding"]["published"] = published_c1();
+    let mut replay = resend.clone();
+    replay["binding"]["body_digest"] = json!("d-2");
+
+    let resend = ok(resend);
+    assert_eq!(resend["outcome"], json!("duplicate"));
+    assert_eq!(resend["duplicate_of"], json!(7));
+    assert_eq!(resend["would_reach_writer"], json!(false));
+    assert_eq!(resend["reasons"], json!([]));
+
+    let replay = ok(replay);
+    assert_eq!(replay["outcome"], json!("replay_conflict"));
+    assert_eq!(replay["status"], json!(409));
+    assert_eq!(replay["admitted"], json!(false));
+    assert_eq!(replay["would_reach_writer"], json!(false));
+    assert_eq!(replay["reasons"], json!([]));
+}
+
+/// A malformed request is not a change that lacks a comparison. It is refused
+/// as malformed, and no gap is named for it.
+#[test]
+fn b07_a_malformed_request_is_refused_before_any_gap_is_named() {
+    let bare = unstated(&["base", "head", "published"]);
+    let mut bad_shape = bare.clone();
+    bad_shape["observed"]["body_shape"] = json!("note");
+    let mut bad_header = bare;
+    bad_header["observed"]["headers"] = json!({});
+    for (request, reason) in [
+        (bad_shape, "http_request/body_shape_invalid"),
+        (bad_header, "http_request/change_header_invalid"),
+    ] {
+        let answer = ok(request);
+        assert_eq!(reasons(&answer), [reason]);
+        assert_eq!(answer["status"], json!(400), "{reason}");
+        assert_eq!(answer["outcome"], json!("refused"), "{reason}");
+        assert_eq!(answer["conflict_retained"], json!(false), "{reason}");
+        assert_eq!(answer["would_reach_writer"], json!(false), "{reason}");
+    }
+
+    // A base of the wrong type is malformed too, not an unstated one.
+    let mut numbered = valid();
+    numbered["binding"]["base"] = json!(0);
+    assert_eq!(
+        dispatch("http-request", &numbered).expect_err("a base that is not text"),
+        "http_request/invalid-binding"
+    );
+}
+
+/// Only a change owes a base. A read on an empty store keeps its plain answer
+/// instead of becoming a conflict over nothing.
+#[test]
+fn u21_1_a_read_owes_no_base() {
+    for path in ["/api/state", "/api/terminal"] {
+        let mut request = unstated(&["change_id", "base", "body_digest", "head"]);
+        request["observed"]["method"] = json!("GET");
+        request["observed"]["path"] = json!(path);
+        request["observed"]["headers"] = json!({});
+        request["observed"]["body_shape"] = json!("");
+        let answer = ok(request);
+        assert_eq!(answer["outcome"], json!("admitted"), "{path}");
+        assert_eq!(answer["status"], json!(200), "{path}");
+        assert_eq!(answer["conflict_retained"], json!(false), "{path}");
+        assert_eq!(answer["reasons"], json!([]), "{path}");
+    }
 }
 
 /// The rest of the refusal set U21 owns, with the status the recorded

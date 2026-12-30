@@ -1,5 +1,5 @@
 /*
- * Aigentry workbench view (task #1366).
+ * Aigentry workbench view.
  *
  * Only the frame chrome lives here - the workbench itself is styled by the page
  * the frame loads, so there is exactly one interface to maintain. Obsidian

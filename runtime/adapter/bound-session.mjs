@@ -153,6 +153,17 @@ function identityOf(value, keys) {
 }
 
 /**
+ * An absolute root in this platform's own form. Windows must name a drive and
+ * start at its root: `\dir` and `C:dir` depend on a current directory, and
+ * `\\server` or `\\?\` can lead to another machine or a device. A name there may
+ * not end in a dot or a space either: Node reads that literally when it digests
+ * a file, and Windows drops it when it starts one.
+ */
+const isNativeRoot = (root) => (process.platform === 'win32'
+  ? /^[A-Za-z]:[\\/][^:]*$/.test(root) && !/[. ](?:[\\/]|$)/.test(root)
+  : root.startsWith('/'));
+
+/**
  * Validate the caller's arguments. A caller may name the session, say what it
  * expects, name the package root and the digest it expects, pass a signal and
  * set limits — and nothing else. In
@@ -170,7 +181,7 @@ function checkArguments(options) {
   if (!want || want.session_id !== sessionId) return null;
   // The caller names a package root and the digest it expects — never a path to
   // an executable. The engine itself is derived from the root.
-  if (typeof metaRoot !== 'string' || !metaRoot.startsWith('/')) return null;
+  if (typeof metaRoot !== 'string' || !isNativeRoot(metaRoot)) return null;
   if (typeof sha256 !== 'string' || !HEX64.test(sha256)) return null;
   // Bridge2Review.md N1 — a real `AbortSignal`, not a shape that merely looks
   // like one. A duck-typed signal used to reach `boundedWait`, whose

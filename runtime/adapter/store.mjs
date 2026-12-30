@@ -1,8 +1,8 @@
 // adapter/store.mjs — read one existing WORK task store and have the locally
 // built offline engine verify the snapshot before any caller sees it.
 //
-// Task 1384: G01 (existing-store read), G09 (integrity checks), C02 (record and
-// conflict preservation). This is a private upper consumer, exactly like
+// Covers the existing-store read, the integrity checks, and record and
+// conflict preservation. This is a private upper consumer, exactly like
 // `adapter/client.mjs`: it is not exported from any package manifest, is not a
 // CLI, and changes nothing about the existing CLI / MCP / SDK / HTTP surfaces.
 //
@@ -111,12 +111,12 @@ const OPTION_KEYS = ['directory', 'artifact', 'signal', 'limits'];
 /**
  * Engine failures that mean "we never learned the verdict", not "cannot run".
  *
- * `stdio_unsettled` belongs here and not with the start-up failures (M9): the
+ * `stdio_unsettled` belongs here and not with the start-up failures: the
  * client throws it when the child was reaped while its pipes were still open,
  * so the engine *ran*, and may well have verified — we stopped listening. The
  * captured bytes may be a short read, so no terminal can be trusted, but
  * "could not be run" would be false and would invite the retry on a second
- * engine that B06-R forbids.
+ * engine, which is forbidden.
  */
 const INCONCLUSIVE = new Set(['timeout', 'output_limit_exceeded', 'stdio_unsettled']);
 
@@ -209,7 +209,7 @@ function readSnapshot(directory) {
  * The three outcomes are kept apart on purpose. An error frame is a verdict:
  * the engine looked and rejected. A missing terminal, a dirty exit or a
  * trailing unterminated byte is *not* a verdict — nothing is known, so nothing
- * is claimed, and the call is never re-sent to a second engine (B06-R).
+ * is claimed, and the call is never re-sent to a second engine.
  */
 function settle(batch, index = 0) {
   const { settlements, truncated, exit } = batch;
@@ -326,7 +326,7 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
  * caller cannot smuggle a path in by calling it an identity. The engine itself
  * asks only for a non-empty string (`precheck.rs` `handle`), which a path
  * satisfies; this route is the place that rule is actually enforced, because
- * this route is the one that puts the value in a report (Review B1).
+ * this route is the one that puts the value in a report.
  *
  * The rejected value is never quoted back: a refusal that echoes the path a
  * caller tried to smuggle leaks it just as surely as the report would.
@@ -372,7 +372,7 @@ function checkTarget(value) {
 }
 
 /**
- * Build the report from the engine's plan, carrying only what G04 allows out.
+ * Build the report from the engine's plan, carrying only what is allowed out.
  *
  * Assembled field by field rather than by spreading the plan, so a field the
  * engine may add later cannot arrive here unreviewed — and so nothing that
@@ -397,7 +397,7 @@ function freezeReport(plan, checks, snapshot, source, destination, observed) {
   // The plan must be bound to the origin that was observed, which is the one
   // this route sent. If the binding names anything else, the plan is about a
   // source this route did not establish and must not be published as if it
-  // were (Review B2).
+  // were.
   if (binding.rootIdentity !== observed.rootIdentity || binding.space !== observed.space) {
     refuse('engine_mismatch', 'the engine plan is bound to a different source');
   }
@@ -443,7 +443,7 @@ function identityOf(directory) {
  * mid-flight check already relies on — through a domain-separated digest, so
  * what leaves here is stable for one directory, different for another, and
  * carries neither the path nor the raw device and inode numbers. It is a
- * finding, never a label: no caller input contributes to it (Review B2).
+ * finding, never a label: no caller input contributes to it.
  *
  * It is also what the engine is given as the plan's `source`, so the plan that
  * comes back is bound to the directory that was read rather than to whatever
@@ -461,7 +461,7 @@ export async function readVerifiedStore(options) {
   const { directory, artifact, signal, limits } = checkArguments(options);
 
   // Before the store is opened: a cancelled read must leave the target
-  // completely untouched and start no child at all (G01-R).
+  // completely untouched and start no child at all.
   signal?.throwIfAborted();
 
   const snapshot = readSnapshot(directory);
@@ -494,7 +494,7 @@ export async function readVerifiedStore(options) {
   // `runRuntime` *resolves* on an abort that lands after the spawn: it reports
   // `canceled` rather than throwing, so the catch above never sees it. Without
   // this check the batch below settles as `unknown` and the caller's own
-  // cancellation would come back as a verification verdict (Review MUST-3).
+  // cancellation would come back as a verification verdict.
   signal?.throwIfAborted();
 
   const checks = checkReport(settle(batch), snapshot);
@@ -502,7 +502,7 @@ export async function readVerifiedStore(options) {
 }
 
 /**
- * An opt-in, read-only readiness report over one project store (G04 + G09).
+ * An opt-in, read-only readiness report over one project store.
  *
  * The same verified read {@link readVerifiedStore} performs, and then the very
  * snapshot it observed is both verified (`snapshot`) and planned against
@@ -572,7 +572,7 @@ export async function reportStoreReadiness(options) {
   // The source the engine plans against is the **observed** one, not the
   // caller's label: the engine echoes this identity into `sourceBinding`, so
   // binding it to the directory that was actually read is the only way a
-  // consumer can read `sourceBinding` as a finding (Review B2).
+  // consumer can read `sourceBinding` as a finding.
   const payload = {
     source: observed,
     destination,

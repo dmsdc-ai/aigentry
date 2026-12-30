@@ -2,7 +2,7 @@
 // unchanged `modules/sync/journal.mjs`, and have the locally built offline
 // engine decide what may happen to a document before anything is written.
 //
-// Task 1384, G08 (sync durable state), reading side. A private upper consumer
+// Sync durable state, reading side. A private upper consumer
 // like `adapter/store.mjs` and `adapter/records.mjs`: not exported from any
 // package manifest, not a CLI, and it changes nothing about the existing
 // CLI / MCP / SDK / HTTP surfaces.
@@ -16,7 +16,7 @@
 //
 // What is deliberately not claimed, because the spec did not read it: the
 // transport, authentication, and the coordinator's internals. Publishing under
-// an exclusive writer is the later half (P7) and is not in this cut: a
+// an exclusive writer is the later half and is not in this cut: a
 // `commit` decision is permission to call `commit`, not a claim that racing
 // another writer is safe.
 //
@@ -26,12 +26,12 @@
 
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { openJournal, JOURNAL_RECORD } from '../../modules/sync/journal.mjs';
+import { openJournal, bindsDevices, JOURNAL_RECORD } from '../../modules/sync/journal.mjs';
 // The very function the journal derives its own change identity with
 // (`journal.mjs:42`), so the identity compared below is not a second
 // implementation of that rule.
-import { __internals } from '../../modules/sync/replica.mjs';
-import { requestBatch } from './client.mjs';
+import { __internals, rebuildRecovery } from '../../modules/sync/replica.mjs';
+import { requestBatch, requestBatchSync } from './client.mjs';
 
 // The layout `frame` declares and writes under, and the record key the journal
 // owns, are read from the journal itself (`journal.mjs` `JOURNAL_RECORD`)
@@ -97,26 +97,53 @@ function settle(batch) {
   return value;
 }
 
+/** The one request both callers below send. */
+const decideRequest = (payload) => ({
+  // Never the journal directory: the child has no business having the
+  // metadata it decides about as its working directory.
+  cwd: os.tmpdir(),
+  requests: [{ version: 1, id: 'sync-decide', op: 'sync-decide', payload }],
+});
+
+/** A failed call as this adapter's own refusal: a code word, never a path. */
+const engineUnavailable = (error) =>
+  refuse('engine_unavailable', typeof error?.code === 'string' ? error.code : 'unknown');
+
 /** One `sync-decide` request, one child, no retry. */
 async function ask({ artifact, payload, signal, limits }) {
   signal?.throwIfAborted();
   let batch;
   try {
-    batch = await requestBatch({
-      artifact,
-      // Never the journal directory: the child has no business having the
-      // metadata it decides about as its working directory.
-      cwd: os.tmpdir(),
-      requests: [{ version: 1, id: 'sync-decide', op: 'sync-decide', payload }],
-      signal,
-      limits,
-    });
+    batch = await requestBatch({ artifact, ...decideRequest(payload), signal, limits });
   } catch (error) {
     if (error instanceof SyncStateError) throw error;
     if (error?.name === 'AbortError') throw error;
-    refuse('engine_unavailable', typeof error?.code === 'string' ? error.code : 'unknown');
+    engineUnavailable(error);
   }
   signal?.throwIfAborted();
+  return settle(batch);
+}
+
+/**
+ * What one commit may spend until it has the engine's answer: finding the
+ * engine, reading the facts, the digest check and the child, all together. The
+ * process does nothing else meanwhile, so this stays below the ten seconds
+ * after which a peer gives up. Internal, and not configurable.
+ */
+export const COMMIT_LIMITS = Object.freeze({ timeoutMs: 8_000, maxOutputBytes: 1 << 20 });
+
+/** The same request, answered before it returns and before `deadline`. */
+function askSync({ artifact, payload, deadline }) {
+  const timeoutMs = Math.floor(deadline - performance.now());
+  if (timeoutMs < 1) refuse('engine_unavailable', 'timeout');
+  let batch;
+  try {
+    batch = requestBatchSync({
+      artifact, ...decideRequest(payload), limits: { ...COMMIT_LIMITS, timeoutMs },
+    });
+  } catch (error) {
+    engineUnavailable(error);
+  }
   return settle(batch);
 }
 
@@ -127,9 +154,9 @@ const sha256 = (value) =>
  * The digest of one sync document, over a **canonical** rendering.
  *
  * Key order has to be removed first. The journal restores a layout-2 record
- * deep-equal but with its keys in a different order (G08-CH-04 pins exactly
+ * deep-equal but with its keys in a different order (the acceptance suite pins exactly
  * that), so hashing `JSON.stringify` directly would make an honest resend of
- * the very same document look like a different one — and under J4QA F1's rule
+ * the very same document look like a different one — and under the identity rule
  * that is now a refusal rather than a harmless difference. Both the offered and
  * the committed document go through this one function.
  */
@@ -152,16 +179,18 @@ const documentDigest = (document) => sha256(JSON.stringify(canonicalJson(documen
  * hex characters its `changeId` carries (`journal.mjs:78-81`), derived here
  * with the journal's own `canonical` and its own prefix string.
  *
- * J6QA F5. The committed fact at a sequence used to be a digest the adapter
+ * The committed fact at a sequence used to be a digest the adapter
  * could obtain only by restoring, and `read()` restores the head alone — so a
  * document offered *below* the head was never judged and came back
  * `cannot-decide`. This identity is recorded in the `changeId` of every
  * sequence the journal holds, so it can be read for any of them without
  * restoring anything.
  */
-const identityOf = (seq, document) =>
-  sha256(`journal.meta.v${JOURNAL_RECORD.layout}\n${seq}\n${__internals.canonical(document)}`)
-    .slice(0, 32);
+const identityOf = (seq, document) => identityOfText(seq, __internals.canonical(document));
+
+/** The same identity for a document that is already in its canonical text. */
+const identityOfText = (seq, text) =>
+  sha256(`journal.meta.v${JOURNAL_RECORD.layout}\n${seq}\n${text}`).slice(0, 32);
 
 /**
  * The identity the journal holds at `seq`, read from the `changeId` of the
@@ -170,13 +199,13 @@ const identityOf = (seq, document) =>
  * observation.
  */
 function committedIdentityAt(journal, seq) {
-  // Wave21 Fix 2. A sequence nobody wrote, a sequence whose record cannot be
+  // A sequence nobody wrote, a sequence whose record cannot be
   // read, and a sequence that is not a sequence at all are three different
   // facts; collapsing them into one `null` made the last two be answered as
   // the first, which is a claim about what the journal holds.
   if (!Number.isSafeInteger(seq) || seq < 1) return { kind: 'invalid-seq' };
   const prefix = `j${JOURNAL_RECORD.layout}.${seq}.`;
-  // Wave21 Fix 1. Only the journal's OWN record may name its identity. A
+  // Only the journal's OWN record may name its identity. A
   // record of any other key in this directory is somebody else's, however its
   // change id is spelled.
   const rows = journal.store.snapshot().history.filter(
@@ -238,23 +267,26 @@ export async function planCommit(options) {
 
   signal?.throwIfAborted();
   const { journal, doc, head, seq } = readState({ directory, lease, openMode });
-  return decideOverJournal({
-    journal, doc, head, seq, document, expectedHead: options.expectedHead,
-    look, artifact, signal, limits,
+  const payload = questionOverJournal({
+    journal, doc, head, seq, document, expectedHead: options.expectedHead, look,
   });
+  const answer = await ask({ artifact, payload, signal, limits });
+  return Object.freeze({ ...answer, journal });
 }
 
 /**
- * The same decision over a journal somebody else already opened.
+ * The question for the engine, over a journal somebody else already opened.
  *
- * Store30 w2. `modules/sync/journal.mjs` asks this from inside its own
+ * `modules/sync/journal.mjs` asks this from inside its own
  * `commit`, where the journal handle (and its lease) is already held: opening
  * the same directory a second time there would be a second holder of the same
- * lease, not a second observation. `planCommit` above is this function plus
- * the open, so there is exactly one implementation of the fact gathering.
+ * lease, not a second observation. `planCommit` above opens the journal and
+ * then uses this too, so there is exactly one implementation of the fact
+ * gathering. It only reads, and asks nothing itself. Only `decideCommit` passes
+ * a `recovery`; `planCommit` has no way to.
  */
-async function decideOverJournal({
-  journal, doc, head, seq, document, expectedHead, look, artifact, signal, limits,
+function questionOverJournal({
+  journal, doc, head, seq, document, expectedHead, look, recovery = null,
 }) {
   // `openJournal` refuses a non-isolated directory outright, so reaching here
   // *is* the observation. It is recorded as one, not assumed away.
@@ -265,8 +297,7 @@ async function decideOverJournal({
     isolated: present('isolated', true),
     // The head the caller remembers, exactly as it supplied it. A caller that
     // remembers none says so — it is never handed the head just read, because
-    // a head compared with itself can never have moved (Sweep1
-    // `sync-state.mjs:169`).
+    // a head compared with itself can never have moved.
     expectedHead: expectedHead === undefined
       ? unobserved()
       : present('expectedHead', expectedHead),
@@ -281,8 +312,8 @@ async function decideOverJournal({
     // What the journal actually holds at that sequence, when it can say.
     // `read()` restores the document at the head only, so for any sequence
     // below it this is honestly not observed, and the kernel then declines to
-    // answer rather than handing over a receipt on an assumption (J4QA F1).
-    // J6QA F5. Read for the document's *own* sequence, whenever the journal
+    // answer rather than handing over a receipt on an assumption.
+    // Read for the document's *own* sequence, whenever the journal
     // holds that sequence — not only when it happens to be the head. A
     // sequence the journal does not hold is `absent()`, which the kernel
     // answers as a stale sequence; it is never a silent "nobody looked".
@@ -303,23 +334,20 @@ async function decideOverJournal({
       ? ((list) => (list === null ? unobserved() : present('discarded', list)))(
         doc === null ? [] : discardedOf(doc))
       : unobserved(),
+    // Sent only with a ticket. An engine that does not know this fact refuses
+    // the whole question, which must not happen to an ordinary commit.
+    ...(recovery === null ? {} : { recovery: recoveryOver(recovery, doc, expectedHead) }),
   };
-  const answer = await ask({
-    artifact,
-    payload: {
-      document: {
-        seq: document.seq,
-        digest: documentDigest(document),
-        identity: identityOf(document.seq, document),
-        admits: ((list) => (list === null ? unobserved() : present('admits', list)))(
-          admitsOf(document)),
-      },
-      facts,
+  return {
+    document: {
+      seq: document.seq,
+      digest: documentDigest(document),
+      identity: identityOf(document.seq, document),
+      admits: ((list) => (list === null ? unobserved() : present('admits', list)))(
+        admitsOf(document, doc)),
     },
-    signal,
-    limits,
-  });
-  return Object.freeze({ ...answer, journal });
+    facts,
+  };
 }
 
 /**
@@ -339,7 +367,7 @@ function layoutOf(journal, doc) {
   const snapshot = journal.store.snapshot();
   const applied = snapshot.history.filter((row) => row.status === 'applied');
   if (applied.length === 0) return present('layout', JOURNAL_RECORD.layout);
-  // Sweep1 `sync-state.mjs:214`. A record that carries no layout number used to
+  // A record that carries no layout number used to
   // be reported as layout 1 — the single supported value — so a record this
   // module cannot speak for read exactly like one it can. It is three-valued
   // like every other fact in this call: when the record does not say, nobody
@@ -348,11 +376,23 @@ function layoutOf(journal, doc) {
   return Number.isSafeInteger(stated) ? present('layout', stated) : unobserved();
 }
 
+/** The statuses the coordinator gives a device. */
+const STATUSES = Object.freeze(['approved', 'revoking', 'revoked']);
+
+/** A row that says clearly whether its device is blocked. */
+const isReadable = (row) => plain(row) && STATUSES.includes(row.status)
+  && (row.quarantined === undefined || typeof row.quarantined === 'boolean');
+
+/** Only an approved device that is not quarantined is let in. */
+const isBlocked = (row) => row.status !== 'approved' || row.quarantined === true;
+
 /**
  * Devices a document records, by the journal's own key shape — or `null` when
- * its `devices` key is not something this module can read.
+ * its `devices` key is not something this module can read. One row that is
+ * bound to another device, or that this module cannot read, is enough for that:
+ * a list without it would say something about a device nobody looked at.
  *
- * Wave18 / G8c. Both of these read `plain(x?.devices) ? x.devices : {}`, so an
+ * Both of these used to read `plain(x?.devices) ? x.devices : {}`, so an
  * absent or non-object devices key became an empty list and crossed as an
  * *observed* fact: "nobody is discarded", stated by a function that had read
  * nothing. A previously discarded device was then re-admitted on it. They are
@@ -360,31 +400,76 @@ function layoutOf(journal, doc) {
  * observed it — and the kernel refuses rather than guessing.
  */
 function devicesMatching(holder, keep) {
-  if (!plain(holder?.devices)) return null;
-  return Object.entries(holder.devices)
-    .filter(([, row]) => plain(row) && keep(row))
-    .map(([key]) => key)
-    .sort();
+  if (!plain(holder) || !bindsDevices(holder)) return null;
+  const rows = Object.entries(holder.devices);
+  if (!rows.every(([, row]) => isReadable(row))) return null;
+  return rows.filter(([, row]) => keep(row)).map(([key]) => key).sort();
 }
 
-const admitsOf = (document) =>
-  devicesMatching(document, (row) => row.status !== 'revoked' && row.quarantined !== true);
+const discardedOf = (doc) => devicesMatching(doc, isBlocked);
 
-const discardedOf = (doc) =>
-  devicesMatching(doc, (row) => row.status === 'revoked' || row.quarantined === true);
+/**
+ * The devices `document` lets in, given the document the journal `held`.
+ *
+ * A blocked device whose row is gone counts as let in: the block is lifted with
+ * the row, and a later document could bring the device back as a new one. When
+ * the held list cannot be read, nobody can say which blocks are lifted, so a
+ * document that names nobody is then not observed as letting nobody in.
+ */
+function admitsOf(document, held) {
+  const named = devicesMatching(document, (row) => !isBlocked(row));
+  if (named === null || held === null) return named;
+  const blocked = discardedOf(held);
+  if (blocked === null) return named.length > 0 ? named : null;
+  const lifted = blocked.filter((key) => !Object.hasOwn(document.devices, key));
+  return [...named, ...lifted].sort();
+}
+
+/**
+ * One reviewed recovery as values for the engine to compare. The coordinator
+ * says where it started and what it produced, the held document says what may be
+ * produced from it, and `head` is the one the journal remembers. Whether they
+ * agree is not judged here. Anything but an unopened ticket, or a device list
+ * this module cannot read, is reported as not observed.
+ */
+function recoveryOver(ticket, held, head) {
+  const made = rebuildRecovery(ticket, held);
+  if (made === null || !bindsDevices(held)) return unobserved();
+  const row = held.devices[made.device];
+  if (!isReadable(row)) return unobserved();
+  const identity = ({ seq, text }) => identityOfText(seq, text);
+  return present('recovery', {
+    device: made.device,
+    status: row.status,
+    quarantined: row.quarantined === true,
+    head,
+    heldSeq: made.held.seq,
+    held: identity(made.held),
+    startedFrom: identity(made.startedFrom),
+    produced: identity(made.produced),
+    rebuilt: identity(made.rebuilt),
+  });
+}
 
 /**
  * Ask the engine what may happen to `document` in a journal this caller already
  * holds open, and return the kernel's answer unchanged.
  *
- * Store30 w2, the product-facing seam for `journal.commit`. Every fact is
+ * The product-facing seam for `journal.commit`. Every fact is
  * observed exactly as `planCommit` observes it; nothing here decides anything.
  * A caller that cannot reach the engine gets the adapter's own
  * `engine_unavailable` refusal and must not write — the applied bundle's
  * convention, and the reason this is safe to call before a write.
+ *
+ * It answers before it returns, because `journal.commit` has to. `head` is the
+ * head just read and `expectedHead` the one the journal remembers. `deadline`
+ * is on the `performance.now()` clock, for a caller that has already used some
+ * of the time. `recovery` is the ticket the journal took for this document, if
+ * it took one; nothing a caller can write down itself is accepted for it.
  */
-export async function decideCommit({
-  journal, held = null, head, seq, document, expectedHead, artifact, signal, limits,
+export function decideCommit({
+  journal, held = null, head, seq, document, expectedHead, artifact,
+  deadline = performance.now() + COMMIT_LIMITS.timeoutMs, recovery = null,
 }) {
   if (!plain(document) || !Number.isSafeInteger(document.seq) || document.seq < 0) {
     refuse('invalid_arguments', 'document must carry an integer seq');
@@ -393,7 +478,7 @@ export async function decideCommit({
   // re-reads the reserved record and resets the journal's own `head`/`lastSeq`,
   // and doing that in the middle of a commit would mask the very concurrency
   // check the commit is about.
-  return decideOverJournal({
+  const payload = questionOverJournal({
     journal,
     doc: held,
     head,
@@ -401,10 +486,9 @@ export async function decideCommit({
     document,
     expectedHead,
     look: () => true,
-    artifact,
-    signal,
-    limits,
+    recovery,
   });
+  return Object.freeze({ ...askSync({ artifact, payload, deadline }), journal });
 }
 
 /**
@@ -420,7 +504,7 @@ export async function resolveAck(options) {
   const journal = openJournal(directory, lease, openMode);
   let looked;
   try {
-    // Read before resolving, always. J4QA F2 is a defect of the reference
+    // Read before resolving, always. There is a defect in the reference
     // module: `tokenForSeq` gates on `lastSeq`, which only `read()` populates,
     // so before a read it answers `null` for *every* sequence — identical to
     // "never issued". `receipt()` happens not to depend on `lastSeq`, so this
@@ -439,9 +523,9 @@ export async function resolveAck(options) {
 }
 
 /**
- * g8e. The identity lookup, published for the acceptance suite only. Every
+ * The identity lookup, published for the acceptance suite only. Every
  * path that reaches it through the product refuses a foreign record one layer
- * earlier (`journal.mjs` `reserved()`), so the reviewer's Red cannot be staged
+ * earlier (`journal.mjs` `reserved()`), so the failing case cannot be staged
  * through `planCommit`; it is staged here, directly on the reader, because the
  * rule it breaks is this reader's rule.
  */

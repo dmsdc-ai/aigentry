@@ -746,7 +746,18 @@ mod tests {
         let d = Dummy::new("x");
         let root = d.dir("rootA");
         let bin = d.file("aigentry");
-        let sneaky = root.join("..").join("rootA");
+        // Appended as text: on a verbatim (`\\?\`) path `join` resolves the `..` itself, and a
+        // canonical root would be all that is left to check.
+        let mut raw = root.into_os_string();
+        for part in ["..", "rootA"] {
+            raw.push(std::path::MAIN_SEPARATOR_STR);
+            raw.push(part);
+        }
+        let sneaky = PathBuf::from(raw);
+        assert!(
+            sneaky.components().any(|c| c == Component::ParentDir),
+            "the detour is gone before the root is checked"
+        );
         let err = resolve(&req(Some(sneaky), bin, 3848), &StdFs).unwrap_err();
         assert_eq!(
             err,

@@ -120,7 +120,7 @@
       "verified": false,
       "verified_in": null,
       "status_command": null,
-      "note": "Declared by components.json (kind: optional, archived). No staged package manifest contains this bin, so its implementation is unverified: while it is unconfirmed whether a caller remains, deletion is forbidden."
+      "note": "Declared by components.json (kind: bundled; archived, optional and nonblocking, with a native build for darwin-arm64 only). Absence is reported as unavailable, never as a failure, and the offline installer only detects it. No staged package manifest contains this bin, so its implementation is unverified: while it is unconfirmed whether a caller remains, deletion is forbidden."
     },
     {
       "bin": "aigentry-devkit",

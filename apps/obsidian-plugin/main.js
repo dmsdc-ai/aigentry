@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Aigentry workbench — Obsidian client (task #1366).
+ * Aigentry workbench — Obsidian client.
  *
  * One interface, not a second one: the view embeds the *same* local web UI that
  * the desktop and mobile clients load, served by the local aigentry server over

@@ -1,22 +1,22 @@
 name: ct
 
-# Continuous testing: the long bundles — the whole acceptance set, the 77 journey cases, all
-# eleven compat files on three systems, and the flake repeat. Nothing here publishes, deploys
-# or needs a secret.
+# Continuous testing: the long bundles — the whole acceptance set, the journey cases, every
+# compat suite on three systems, and the flake repeat. Nothing here publishes, deploys or needs
+# a secret.
 #
 # REVISION 4 CHANGES:
 #   * triggers: every push to a BRANCH and every pull request, which is what the plan fixes
 #     for CT ("every push to the work branch and pull requests"). Revision 3 had schedule and
 #     manual dispatch only, so on the work branch it would never have run at all.
 #   * the schedule and the manual dispatch are KEPT, with the comment below.
-#   * journeys runs the tester's case runner; compat-all runs all eleven files.
+#   * journeys runs the tester's case runner; compat-all runs every compat suite.
 #   * a `detect` job, so a bundle whose content has not landed is skipped and named rather
 #     than red on every single push (the same rule ci.yml revision 4 follows).
 on:
   push:
-    # Branches only. A tag push is the release workflow's event (it arrives with revision 7), and
-    # CT's hour-long bundles have no business delaying or duplicating a publish; that workflow
-    # will call ci.yml for its gates, never this file.
+    # Branches only. A tag push is the release workflow's event, and that workflow calls this
+    # file and ci.yml: a tag publishes nothing until both have succeeded. Listening for tags
+    # here as well would only run the same bundles twice.
     branches:
       - '**'
     tags-ignore:
@@ -34,6 +34,13 @@ on:
         description: Repeat count for the timing-sensitive suites
         default: '24'
         type: string
+  # The release workflow's prerequisite call. It needs to pass nothing.
+  workflow_call:
+    inputs:
+      repeats:
+        description: Repeat count for the timing-sensitive suites
+        default: '24'
+        type: string
 
 permissions:
   contents: read
@@ -41,9 +48,12 @@ permissions:
 # Superseded runs on the SAME ref are cancelled: a second push to the branch makes the first
 # CT run's hour of bundles worthless. This is a workflow-level group, unlike ci.yml's per-job
 # ones, and that is safe here for the reason it was not there: no job in this file is one of
-# main's, so there is nothing inherited that must never be cancelled.
+# main's, so there is nothing inherited that must never be cancelled. The workflow name is the
+# CALLER's when this file is called, so a called run and a direct run on one ref stay apart; a
+# caller must not use a group of this shape itself, or GitHub cancels both as a deadlock.
+# The event is in the name too, so a push does not cancel the nightly run or one started by hand.
 concurrency:
-  group: ct-${{ github.ref }}
+  group: ct-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # NO WORKFLOW-LEVEL `env:` (the review of revision 4, ct.yml carries the same finding as ci.yml). No
@@ -87,10 +97,8 @@ jobs:
     if: needs.detect.outputs.v6-acceptance == 'true'
     timeout-minutes: 60
     env:
-      # THE MEASURED RECIPE. Named precisely, after the review of revision 5i: ci.yml's
-      # node-v6 job sets AIGENTRY_SAFE_SCRATCH and nothing else, so this bundle carries MORE
-      # than it does, and node-v6 gets the rest in the commit that lands the complete recipe
-      # — the v6-acceptance row says so in its own words and must not flip before it. With
+      # THE MEASURED RECIPE. ci.yml's node-v6 and product-entry jobs and the flake bundle carry
+      # the same variables with the same values, and workflow-order.test.mjs holds them to it. With
       # AIGENTRY_RUNTIME_BIN alone the measured run is 330 cases, 327 passed, 3 failed; with
       # the whole set below and the engine built INSIDE the tree it is 393 / 393. The
       # difference is not three cases: a file that fails at import contributes ONE case
@@ -98,13 +106,23 @@ jobs:
       # failing loudly. The hosted run proved the other half of it: with none of these set
       # the suites answer "AIGENTRY_RUNTIME_BIN must be set".
       #
+      # THE HUB is the frozen 0.2.0 package under runtime/compat/fixtures, not this tree: two
+      # suites stop at import without it, and one of them pins that version.
+      #
+      # THE BASE TREE is a committed, frozen copy of the product from before the engine was wired
+      # in. This used to be the workspace, so the base cases of product-callers-w3.test.mjs
+      # compared the tree with itself and proved nothing. Leaving it unset does the same, because
+      # the suite then falls back to its own tree. No job makes the copy from history.
+      #
       # Per job, never workflow-level: at workflow level these would also reach bundles that
       # must keep their own behaviour.
       AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
       AIGENTRY_RUNTIME_BIN: ${{ github.workspace }}/runtime/target/release/aigentry-runtime
       AIGENTRY_ADAPTER_DIR: ${{ github.workspace }}/runtime/adapter
-      AIGENTRY_BASE_TREE: ${{ github.workspace }}
-      J9_BASE_TREE: ${{ github.workspace }}
+      AIGENTRY_HUB_DIR: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_HUB_FIXTURE: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
+      J9_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
       AIGENTRY_TEST_FIXTURES: '1'
     runs-on: ubuntu-latest
     defaults:
@@ -148,23 +166,22 @@ jobs:
           shopt -s nullglob
           files=(runtime/acceptance/*.test.mjs runtime/adapter/*.test.mjs)
           if [ ${#files[@]} -eq 0 ]; then echo "no suite files matched"; exit 1; fi
-          # REVISION 4 CORRECTION. Revision 3's comment here said "no pipefail here on
-          # purpose", but GitHub runs a `shell: bash` step as
-          # `bash --noprofile --norc -eo pipefail {0}` — pipefail was ON, so a red suite killed
-          # the step at the pipeline below and summarize.mjs never wrote the table this bundle
-          # exists to produce. Both options are now turned off EXPLICITLY for the two lines
-          # that need it, and the verdict stays summarize.mjs's: fail > 0, or zero tests.
-          set +e +o pipefail
-          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee ct-logs/acceptance.tap
-          node .github/ct/summarize.mjs acceptance ct-logs/acceptance.tap >> "$GITHUB_STEP_SUMMARY"
+          # GitHub runs a `shell: bash` step with -eo pipefail, so a red suite would end the step
+          # at the pipeline and the table this bundle exists for would not be written. Its status
+          # is kept instead. The table is written first; it sees failed cases and an empty run,
+          # and the last line refuses everything else that is not a pass.
+          status=0
+          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee ct-logs/acceptance.tap || status=$?
+          node .github/ct/summarize.mjs acceptance ct-logs/acceptance.tap >> "$GITHUB_STEP_SUMMARY" || status=1
+          node .github/ci/tap-verdict.mjs "$status" ct-logs/acceptance.tap
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         if: always()
         with: { name: ct-acceptance, path: ct-logs, if-no-files-found: error }
 
   journeys:
-    # The full journey re-measure, through the tester's own case runner (the tester: 73
-    # pass, 0 fail, 4 not reachable over cases.tsv's 77 rows, exit 0). The runner is the only
-    # thing that can report the third result; a glob over *.test.mjs cannot.
+    # The full journey re-measure, through the tester's own case runner, over every row of
+    # cases.tsv. The runner is the only thing that can report the third result, not reachable;
+    # a glob over *.test.mjs cannot.
     needs: detect
     if: needs.detect.outputs.journeys == 'true'
     timeout-minutes: 45
@@ -190,7 +207,7 @@ jobs:
         run: |
           for f in runtime/journeys/run.mjs runtime/journeys/cases.tsv; do
             if [ ! -f "$f" ]; then
-              echo "$f is absent: the 77-case journey map cannot be re-measured"
+              echo "$f is absent: the journey map cannot be re-measured"
               exit 1
             fi
           done
@@ -202,9 +219,9 @@ jobs:
         working-directory: runtime
       - name: The journey measure, and the case files as TAP beside it
         # TWO measurements, and neither replaces the other. run.mjs is the case view the plan
-        # asks CT for (77 rows, three results, its own exit status is the verdict); the TAP
+        # asks CT for (every row, three results, its own exit status is its verdict); the TAP
         # run of the case FILES is what feeds the summary table, which needs TAP footers to
-        # count. The TSV is kept as the artifact.
+        # count, and what shows a skipped case. The TSV is kept as the artifact.
         run: |
           mkdir -p ct-logs
           set +e
@@ -217,32 +234,50 @@ jobs:
             2) verdict="BLOCKED — zero cases ran, or there is no engine. Blocked is NOT a pass" ;;
             *) verdict="UNKNOWN exit $rc — not a documented status, so not a pass" ;;
           esac
+          # The runner exits 0 with cases blocked for a file the tree does not hold. Blocked
+          # is honest about scope, but those cases did not run, so this bundle does not pass.
+          if [ "$rc" -eq 0 ]; then
+            blocked=$(awk -F'\t' '$3 == "blocked" { n += 1 } END { print n + 0 }' ct-logs/journeys.tsv)
+            if [ "$blocked" -gt 0 ]; then
+              rc=1; verdict="FAIL — $blocked case(s) blocked for an absent file did not run"
+            fi
+          fi
+          # Out of reach is a third result, never a pass and never a skip. Five cases are, each with
+          # its reason in cases.tsv; workflow-order.test.mjs names them. A sixth is refused.
+          unreached=-   # without an engine the runner writes no table
+          passed=-
+          if [ -f ct-logs/journeys.tsv ]; then
+            passed=$(awk -F'\t' '$3 == "pass" { n += 1 } END { print n + 0 }' ct-logs/journeys.tsv)
+            unreached=$(awk -F'\t' '$3 == "not reachable" { n += 1 } END { print n + 0 }' ct-logs/journeys.tsv)
+          fi
+          if [ "$rc" -eq 0 ] && [ "$unreached" -gt 5 ]; then
+            rc=1; verdict="FAIL — $unreached cases are out of reach, and only 5 may be"
+          fi
           {
-            echo "| journey measure | exit | verdict |"
-            echo "| --- | ---: | --- |"
-            echo "| runtime/journeys/run.mjs | $rc | $verdict |"
+            echo "| journey measure | exit | verdict | passed | not reachable |"
+            echo "| --- | ---: | --- | ---: | ---: |"
+            echo "| runtime/journeys/run.mjs | $rc | $verdict | $passed | $unreached |"
+            echo ""   # ends this table: the TAP table written next is one of its own
           } >> "$GITHUB_STEP_SUMMARY"
           echo "journeys: $verdict"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           shopt -s nullglob
           files=(runtime/journeys/*.test.mjs)
           if [ ${#files[@]} -eq 0 ]; then echo "zero journey files is not evidence"; exit 1; fi
-          # Only from here: run.mjs above runs under the step's default -e, so ITS exit status
-          # (1 an expected case did not run, 2 zero cases or no engine) fails the step by
-          # itself. Below, the table must be written even for a red suite; summarize.mjs is
-          # the last command and so is the step's verdict.
-          set +e +o pipefail
-          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee ct-logs/journeys.tap
-          node .github/ct/summarize.mjs journeys ct-logs/journeys.tap >> "$GITHUB_STEP_SUMMARY"
+          # The table is written for a red run as well, so the status is kept until after it.
+          # run.mjs does not see a nested case that was skipped, and the table only counts it: the
+          # last line is what refuses it.
+          status=0
+          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee ct-logs/journeys.tap || status=$?
+          node .github/ct/summarize.mjs journeys ct-logs/journeys.tap >> "$GITHUB_STEP_SUMMARY" || status=1
+          node .github/ci/tap-verdict.mjs "$status" ct-logs/journeys.tap
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         if: always()
         with: { name: ct-journeys, path: ct-logs, if-no-files-found: error }
 
   compat-all:
-    # ALL ELEVEN compat files on all three systems. the tester: `304/304 is the eleven-file
-    # run with the full fixture set; run.sh's seven are 233/233` — so revision 3's "seven
-    # files, 304/304" named one run's count against another run's file set. CT is the bundle
-    # that must carry the whole set, so both halves run here, exactly as in ci.yml.
+    # EVERY compat suite on all three systems: the set runtime/compat/suites.tsv declares. CT is
+    # the bundle that must carry the whole set, exactly as in ci.yml.
     needs: detect
     if: needs.detect.outputs.compat-fixtures == 'true'
     timeout-minutes: 45
@@ -261,38 +296,57 @@ jobs:
         with: { node-version: '22' }
       - name: The log directory, before anything that can fail
         run: mkdir -p ct-logs
-      - name: Which fixture roots are here, and which are withheld
-        # MEASURED ON THE FIRST HOSTED RUN. This step used to DEMAND five roots and `exit 1`.
-        # Two of them, pty and ptymcp, have never been in the tree — whether they can be
-        # published is their owner's open question — so every leg stopped before a single case
-        # ran, and the upload below found no ct-logs at all. A root nobody has decided to
-        # publish is not a defect in this run: it is a suite that cannot run, and the runner
-        # below names those suites and refuses to count them as passing. This step only
-        # RECORDS what is present, and never decides the job.
+      - name: Pin the toolchain and build the release engine, before any case
+        # MEASURED ON A HOSTED RUN: runtime/compat/http/u21-admission.test.mjs digests the
+        # engine and failed with ENOENT on every leg, because this bundle never built it. The
+        # same step compat-nested runs. No CARGO_TARGET_DIR: the suites read the default path.
         run: |
-          for sub in hub work pty ptymcp logger sdk; do
-            if [ -d "runtime/compat/fixtures/$sub" ]; then
-              echo "fixture root present: $sub" | tee -a ct-logs/fixture-roots.txt
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup override set 1.94.0
+          cargo build --release --locked
+        working-directory: runtime
+      - name: Prove the engine is at the one path the suites read
+        run: test -x runtime/target/release/aigentry-runtime
+      - name: Stage the fixture root, with the withheld telepty files from the released package
+        # Outside the checkout, so those bytes cannot be committed. One pinned version, its
+        # SHA-512 checked before it is unpacked, nothing installed.
+        run: node .github/ci/stage-telepty.mjs runtime/compat/fixtures "$RUNNER_TEMP/compat-fixtures"
+      - name: Stage the SDK fixture root from published packages
+        # Eight pinned archives, each checked against its SHA-512. If one is missing or differs
+        # the step fails, and no suite runs without its root.
+        run: node .github/fixtures/sdk/stage.mjs "$RUNNER_TEMP/aigentry-sdk"
+      - name: Stage the stdio package metadata
+        # For reading only: no server can run from this root, so it is never AIGENTRY_STDIO_FIXTURE.
+        run: node .github/fixtures/stdio/stage.mjs "$RUNNER_TEMP/aigentry-stdio-metadata"
+      - name: Which fixture roots are here, and which are absent
+        # This step only RECORDS, and never decides the job. A suite whose root is absent is
+        # named BLOCKED by the runner below, which then exits non-zero. pty and ptymcp are
+        # withheld from the repository and come from the staging step above.
+        run: |
+          for root in compat-fixtures/{hub,work,logger,http-source,stdiorec,pty,ptymcp} \
+                      aigentry-sdk aigentry-stdio-metadata; do
+            if [ -d "$RUNNER_TEMP/$root" ]; then
+              echo "fixture root present: $root" | tee -a ct-logs/fixture-roots.txt
             else
-              echo "fixture root withheld, the suites that read it are BLOCKED: $sub" | tee -a ct-logs/fixture-roots.txt
+              echo "fixture root absent, the suites that read it are BLOCKED: $root" | tee -a ct-logs/fixture-roots.txt
             fi
           done
           cat ct-logs/fixture-roots.txt >> "$GITHUB_STEP_SUMMARY"
-      - name: All eleven, through run.mjs, TAP to a log
-        # run.mjs, not run.sh, and on every system: it walks the directory instead of globbing
-        # one level (run.sh silently leaves out http/, sdk/ and stdio/), it needs no shell, so
-        # the Windows path problem that made run.sh unusable there does not arise, it reports
-        # the withheld-fixture suites BLOCKED by name instead of demanding their roots, and it
-        # exits non-zero when zero cases ran — a runner that finds nothing and reports success
-        # is the failure this bundle actually had.
+      - name: Every compat suite, through run.mjs, TAP to a log
+        # The runner's own exit status is the verdict: it is non-zero for a failing case, for a
+        # BLOCKED, undeclared or missing suite, for a skipped case, and for a suite with another
+        # number of cases than it must have. The summary is written first and decides nothing.
         env:
           OS_LABEL: ${{ matrix.os }}
+          AIGENTRY_SDK_FIXTURE: ${{ runner.temp }}/aigentry-sdk
+          AIGENTRY_SAFE_SCRATCH: ${{ runner.temp }}/aigentry-sdk/scratch
+          AIGENTRY_STDIO_METADATA_FIXTURE: ${{ runner.temp }}/aigentry-stdio-metadata
         run: |
-          log="ct-logs/compat-$OS_LABEL.tap"
+          log="ct-logs/compat-all-$OS_LABEL.tap"
           set +e +o pipefail
-          node runtime/compat/run.mjs runtime/compat/fixtures --test-concurrency=1 2>&1 | tee "$log"
+          node runtime/compat/run.mjs "$RUNNER_TEMP/compat-fixtures" --test-concurrency=1 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
-          node .github/ct/summarize.mjs "compat-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
+          node .github/ct/summarize.mjs "compat-all-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         if: always()
@@ -301,10 +355,9 @@ jobs:
           path: ct-logs
           if-no-files-found: error
 
-  # The nested four, as their own bundle for the same reason as in ci.yml: they need three
-  # further fixture roots the staged tree cannot satisfy (the nested-compat finding), so they have
-  # their own `awaiting` row and are SKIPPED rather than red until the tester's extended
-  # fixture root and runtime/compat/run.mjs land.
+  # The nested suites' own bundle and content row, for the same reason as in ci.yml: they read
+  # roots the top-level suites do not. Two of them, the SDK projects and the stdio package
+  # metadata, are staged below from published packages, outside the tree.
   compat-nested:
     needs: detect
     if: needs.detect.outputs.compat-nested-fixtures == 'true'
@@ -336,45 +389,33 @@ jobs:
         working-directory: runtime
       - name: Prove the engine is at the one path the suites read
         run: test -x runtime/target/release/aigentry-runtime
-      - name: All eleven through the tester's Node runner, when it is there
-        id: runner
-        if: hashFiles('runtime/compat/run.mjs') != ''
+      - name: Stage the fixture root, with the withheld telepty files from the released package
+        # Outside the checkout, so those bytes cannot be committed. One pinned version, its
+        # SHA-512 checked before it is unpacked, nothing installed.
+        run: node .github/ci/stage-telepty.mjs runtime/compat/fixtures "$RUNNER_TEMP/compat-fixtures"
+      - name: Stage the SDK fixture root from published packages
+        # Eight pinned archives, each checked against its SHA-512. If one is missing or differs
+        # the step fails, and no suite runs without its root.
+        run: node .github/fixtures/sdk/stage.mjs "$RUNNER_TEMP/aigentry-sdk"
+      - name: Stage the stdio package metadata
+        # For reading only: no server can run from this root, so it is never AIGENTRY_STDIO_FIXTURE.
+        run: node .github/fixtures/stdio/stage.mjs "$RUNNER_TEMP/aigentry-stdio-metadata"
+      - name: Every compat suite, through run.mjs, TAP to a log
+        # The runner's status is kept, as in compat-all. This step used to end on the summary
+        # alone, so a run with a BLOCKED suite and no failing case was reported as a pass.
         env:
           OS_LABEL: ${{ matrix.os }}
-        run: |
-          mkdir -p ct-logs
-          log="ct-logs/compat-all-$OS_LABEL.tap"
-          set +e +o pipefail
-          node runtime/compat/run.mjs runtime/compat/fixtures --test-concurrency=1 | tee "$log"
-          node .github/ct/summarize.mjs "compat-all-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
-      - name: The nested four directly, with all seven fixture roots
-        if: steps.runner.outcome == 'skipped'
-        env:
-          OS_LABEL: ${{ matrix.os }}
+          AIGENTRY_SDK_FIXTURE: ${{ runner.temp }}/aigentry-sdk
+          AIGENTRY_SAFE_SCRATCH: ${{ runner.temp }}/aigentry-sdk/scratch
+          AIGENTRY_STDIO_METADATA_FIXTURE: ${{ runner.temp }}/aigentry-stdio-metadata
         run: |
           mkdir -p ct-logs
           log="ct-logs/compat-nested-$OS_LABEL.tap"
-          if [ "$RUNNER_OS" = Windows ]; then root=$(cd runtime/compat/fixtures && pwd -W)
-          else root=$(cd runtime/compat/fixtures && pwd); fi
-          files=(
-            runtime/compat/stdio/mcp-stdio.test.mjs
-            runtime/compat/http/handler.test.mjs
-            runtime/compat/sdk/exports.test.mjs
-            runtime/compat/sdk/logger.test.mjs
-          )
-          for f in "${files[@]}"; do
-            [ -f "$f" ] || { echo "nested compat file is absent: $f"; exit 1; }
-          done
           set +e +o pipefail
-          AIGENTRY_SURFACE_FIXTURE="$root" \
-          AIGENTRY_HUB_FIXTURE="$root/hub" \
-          AIGENTRY_WORK_FIXTURE="$root/work" \
-          AIGENTRY_PTY_FIXTURE="$root/pty" \
-          AIGENTRY_HTTP_FIXTURE="$root/work" \
-          AIGENTRY_SDK_FIXTURE="$root/work" \
-          AIGENTRY_STDIO_FIXTURE="$root/ptymcp" \
-          node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" | tee "$log"
+          node runtime/compat/run.mjs "$RUNNER_TEMP/compat-fixtures" --test-concurrency=1 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
           node .github/ct/summarize.mjs "compat-nested-$OS_LABEL" "$log" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         if: always()
         with:
@@ -388,7 +429,7 @@ jobs:
     #
     # GATED ON THE SAME ROW as acceptance: it repeats two of the acceptance suites, so it
     # needs the same content. On the first hosted run it was ungated and 24 of 24 runs
-    # failed, for content that is not on the branch.
+    # failed, for content that was not on the branch then.
     needs: detect
     if: needs.detect.outputs.v6-acceptance == 'true'
     timeout-minutes: 60
@@ -397,8 +438,10 @@ jobs:
       AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
       AIGENTRY_RUNTIME_BIN: ${{ github.workspace }}/runtime/target/release/aigentry-runtime
       AIGENTRY_ADAPTER_DIR: ${{ github.workspace }}/runtime/adapter
-      AIGENTRY_BASE_TREE: ${{ github.workspace }}
-      J9_BASE_TREE: ${{ github.workspace }}
+      AIGENTRY_HUB_DIR: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_HUB_FIXTURE: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
+      J9_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
       AIGENTRY_TEST_FIXTURES: '1'
     runs-on: ubuntu-latest
     defaults:
@@ -436,16 +479,20 @@ jobs:
           mkdir -p ct-logs
           n="${REPEATS:-24}"
           case "$n" in
-            ''|*[!0-9]*) echo "repeats must be a decimal number, got: $n" >&2; exit 2 ;;
+            # More digits than 200 has: a number this long can be past what the shell compares.
+            ''|*[!0-9]*|????*) echo "repeats must be a decimal number of at most 3 digits, got: $n" >&2; exit 2 ;;
           esac
           if [ "$n" -lt 1 ] || [ "$n" -gt 200 ]; then
             echo "repeats must be between 1 and 200, got: $n" >&2; exit 2
           fi
           fail=0
           for i in $(seq 1 "$n"); do
-            if ! node --test --test-reporter=tap \
-                 runtime/acceptance/precheck-store.test.mjs \
-                 runtime/acceptance/store.test.mjs >> ct-logs/flake.tap; then
+            # Every run is judged by itself: a skipped case fails it like a failed one.
+            status=0
+            node --test --test-reporter=tap \
+              runtime/acceptance/precheck-store.test.mjs \
+              runtime/acceptance/store.test.mjs | tee -a ct-logs/flake.tap > "$RUNNER_TEMP/flake.tap" || status=$?
+            if ! node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/flake.tap"; then
               fail=$((fail+1)); echo "run $i failed" >> ct-logs/flake.tap
             fi
           done
@@ -460,7 +507,9 @@ jobs:
   # CT's own single required check, the same shape as ci.yml's: `if: always()`, needs every
   # bundle, and fails on a skipped bundle whose content is `landed`, on a failed detect, and on
   # an expired `awaiting` row. Without it a CT run whose every bundle skipped would be green.
+  # A branch rule knows it by the name it shows, which is not the one ci.yml's shows.
   gate:
+    name: CT gate
     if: always()
     needs: [detect, acceptance, journeys, compat-all, compat-nested, flake]
     timeout-minutes: 10
@@ -486,7 +535,8 @@ jobs:
             fs.writeFileSync(process.env.RUNNER_TEMP + "/jobs.json", JSON.stringify(jobs, null, 2));
             console.log(JSON.stringify(jobs, null, 2));
           '
-          node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" .
+          # A row names its jobs in BOTH workflows. `ct` says which of them this run answers for.
+          node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" . ct
       - name: Every leg this workflow declares is still committed
         # The CI gate has always done this for ci.yml; ct.yml's own bundles were pinned nowhere
         # until this revision, which is why a red CT bundle could only be reported as "leg not

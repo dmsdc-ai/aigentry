@@ -10,6 +10,14 @@ const recoveryDigests = new Map([
     'acc9ecab7ea5e5ca40f4813f4d6a39eedbfce5e89a39aa54f91e1fd4fccd5f0a'],
   ['672bb9f6584d49dd750a24fe107cfe3a311fd72a8e73eba0b3bddb33de838fe3',
     'a7f186e58baca393f6a26780f365d768a0427b9a206e367b78d6fbf0677fe9c9'],
+  ['c67c88264045122682e4af7b001df87b006b9954e901c4250f7ba0c8a0c1ccf1',
+    '1e8dd4b1f331578afcaa7c3ea2e6805ea66c1d3599835a619182514340d302e5'],
+]);
+// Accepted operators, each with the number of names in its inventory. An operator here approves
+// no release: a candidate also needs its own row above, measured apart from this file.
+const operators = new Map([
+  ['c848abc43248c05996f06d45c32480ef76970864401084efd638f005a3e5b929', 48],
+  ['e762445e149f0042c88e4325409830f60dc8122813e3b769250a6f9eb1d89bc5', 74],
 ]);
 const operator = 'modules/installer/local-release.mjs';
 const main = 'apps/server/main.mjs';
@@ -89,14 +97,15 @@ function snapshot(source) {
   }
   // Extract only the literal inventory from the independently pinned operator.
   const bytes = load(operator);
-  check(hash(bytes) === 'c848abc43248c05996f06d45c32480ef76970864401084efd638f005a3e5b929');
+  const count = operators.get(hash(bytes));
+  check(count);
   const block = bytes.toString().split('const inventory = [\n')[1].split('\n];')[0];
   const names = block.split('\n').map(line => {
     const match = /^  '([a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.[a-z]+)',$/.exec(line);
     check(match);
     return match[1];
   });
-  check(names.length === 48 && new Set([...names, operator]).size === 49);
+  check(names.length === count && new Set([...names, operator]).size === count + 1);
   const tree = new Map();
   let total = bytes.length;
   for (const name of names) {

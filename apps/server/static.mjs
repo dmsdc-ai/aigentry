@@ -1,5 +1,5 @@
 /**
- * Static product files (task #1366).
+ * Static product files.
  *
  * The product is four files in apps/web, served under an exact allowlist:
  *

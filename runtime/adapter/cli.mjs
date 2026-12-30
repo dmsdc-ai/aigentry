@@ -21,6 +21,7 @@
 //   * any caller choice of engine: the path is fixed, package-local, and no
 //     argv flag, environment variable or PATH lookup can redirect it;
 //   * a symlink anywhere on the package subpath down to the engine;
+//   * in a published package, an engine that is not the one its manifest declares;
 //   * an engine whose bytes do not hash to the digest the caller declared. The
 //     digest is an integrity check on a locally built artifact, never authority;
 //   * a payload carrying a number JavaScript cannot hold exactly (see below).
@@ -31,16 +32,17 @@
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { requestBatch } from './client.mjs';
-import { RuntimeError } from './runtime.mjs';
+import { RuntimeError, digestFile } from './runtime.mjs';
+import { developmentPath, locateEngineSync } from '../../modules/sync/engines-manifest.mjs';
 
 /** The only ops this route will send. Not the engine's full table. */
 export const ALLOWED_OPS = Object.freeze([
   'ready', 'handoff-next', 'diagnose', 'context', 'audit', 'precheck',
-  // C10: a read-only query over event files the CALLER supplies in the payload.
+  // A read-only query over event files the CALLER supplies in the payload.
   // Nothing is discovered, listed or read from disk by this route or by the
   // engine's handler; `events`, `events_query` and `query` are not this op.
   'events-query',
-  // C05 / D02-D04: two read-only *evidence* checks. The caller supplies the
+  // Two read-only *evidence* checks. The caller supplies the
   // frames (or the session facts) it already observed and gets back what they
   // support. Neither route starts, authorises or contacts anything: no provider
   // is run, no session is created, delivered to or stopped, nothing is retried,
@@ -55,25 +57,25 @@ export const ALLOWED_OPS = Object.freeze([
   // belong on this list and the session verbs — which do perform IO — do not.
   //
   // Being a classifier is necessary and not sufficient. An op is here only
-  // if the reviewer's verdict on its module is ACCEPT, or its fixed version
-  // is placed in this tree. Every other op keeps its engine
+  // if its module's check found it correct, or its corrected version
+  // is in this tree. Every other op keeps its engine
   // arm and is refused by this route — a refusal, not an absence, because the
   // arm exists. Both sets are pinned by one test
   // (`tests/op_surface.rs::the_two_allowed_ops_sets_are_exactly_as_the_review_decided`).
   //
-  // Four names came back, each on its own verdict and no other:
-  // 'project-plan', 'status-checks', 'setup-flow' and 'consent-plan' are
-  // ACCEPT, both halves of each closed and nothing else in the boundary
-  // defaulting comfortably. They had come off this list while their modules
-  // were FIX; the fixed cuts are placed and accepted, so they go back on.
+  // 'project-plan', 'status-checks', 'setup-flow' and 'consent-plan' are on
+  // the list because both halves of each are closed and nothing else in the
+  // boundary defaults comfortably. A name whose module fails that check
+  // comes off this list, and goes back on only when the corrected version is
+  // in this tree.
   //
-  // 'install-steps' is here on its own accepted fix, both halves closed: an
+  // 'install-steps' is here with both halves closed as well: an
   // absent *and* an empty `steps` list is an error, and a zero-step run is
-  // refused `NoStepsStated` with `local_usable: false`. The cut placed in
-  // this tree carries that same fix.
+  // refused `NoStepsStated` with `local_usable: false`. The version in
+  // this tree carries that rule.
   //
-  // 'init-diagnosis' stays because the accepted cut of it is placed here.
-  // 'root-resolve' is roots_op, ACCEPT.
+  // 'init-diagnosis' stays because its corrected version is in this tree.
+  // 'root-resolve' is roots_op, checked and found correct.
   'init-diagnosis', 'candidate-verdict', 'isolation', 'root-resolve',
   'project-plan', 'status-checks', 'setup-flow', 'consent-plan',
   'install-steps',
@@ -91,11 +93,6 @@ export const ALLOWED_OPS = Object.freeze([
 
 /** Wire version spoken here. One request, one terminal, no retry. */
 const VERSION = 1;
-
-/** The fixed package-local engine, relative to the package root. */
-const ENGINE_PARTS = Object.freeze(['runtime', 'target', 'release']);
-const ENGINE_FILE = (platform) =>
-  platform === 'win32' ? 'aigentry-runtime.exe' : 'aigentry-runtime';
 
 /**
  * Bounds on one call. Provisional, internal, and not a public contract: no
@@ -138,10 +135,11 @@ export function usageText(prefix = 'aigentry') {
     ${ALLOWED_OPS.join('  ')}
 
   Required:
-    --sha256 <hex>   the 64-char lowercase sha256 of the locally built engine at
-                     ${ENGINE_PARTS.join('/')}/${ENGINE_FILE(process.platform)}.
-                     An integrity check on bytes you built — never authority,
-                     and the engine location cannot be overridden.
+    --sha256 <hex>   the 64-char lowercase sha256 of this package's engine: the one
+                     runtime/engines/index.json declares or, in a source checkout,
+                     of your build at ${developmentPath(process.platform)}.
+                     An integrity check — never authority, and the engine
+                     location cannot be overridden.
 
   stdin is the payload itself, not a wire envelope: no version, id or op.
   stdout is one result object and one newline. The envelope is never printed.
@@ -190,9 +188,27 @@ export function parseRuntimeArgs(args) {
   return { op, sha256 };
 }
 
+/**
+ * The engine of a package root, with the `sha256` and `bytes` a published
+ * package declares for it (`null` in a source checkout). Throws `unsupported`
+ * for a host the package has no engine for, and the reader's own reason for a
+ * package that cannot be believed. A checkout's build never stands in for either.
+ */
+export function engineLocation(metaRoot, platform = process.platform) {
+  const located = locateEngineSync(metaRoot, { platform, arch: process.arch });
+  if (located.layout === 'unsupported') {
+    throw new RuntimeError('unsupported', 'this package has no engine for this host',
+      { reason: located.reason, supported: located.supported });
+  }
+  if (located.layout === 'refused') {
+    throw new RuntimeError(located.reason, 'the engine of this package cannot be used');
+  }
+  return located;
+}
+
 /** The fixed engine path for a package root. No override exists anywhere. */
 export function enginePath(metaRoot, platform = process.platform) {
-  return path.join(metaRoot, ...ENGINE_PARTS, ENGINE_FILE(platform));
+  return engineLocation(metaRoot, platform).file;
 }
 
 /**
@@ -203,11 +219,15 @@ export function enginePath(metaRoot, platform = process.platform) {
  * this package, which is exactly the claim the fixed path is supposed to make.
  * This is not hostile-mount hardening (a TOCTOU race on the directory is still
  * out of scope, as runtime.mjs states); it refuses the ordinary, visible case.
+ *
+ * In a published package the file must also have the byte count and the digest the
+ * manifest declares. Callers may hash the file themselves and pass that on, which
+ * says nothing about whether it is the packaged engine.
  */
 export async function assertUnlinkedPath(metaRoot, platform = process.platform) {
-  const file = enginePath(metaRoot, platform);
+  const { file, sha256, bytes } = engineLocation(metaRoot, platform);
   let at = metaRoot;
-  for (const part of [...ENGINE_PARTS, ENGINE_FILE(platform)]) {
+  for (const part of path.relative(metaRoot, file).split(path.sep)) {
     at = path.join(at, part);
     let st;
     try {
@@ -220,6 +240,12 @@ export async function assertUnlinkedPath(metaRoot, platform = process.platform) 
     }
     const ok = at === file ? st.isFile() : st.isDirectory();
     if (!ok) throw new RuntimeError('engine_unavailable', 'the local engine is not available');
+    if (at === file && bytes !== null && st.size !== bytes) {
+      throw new RuntimeError('engine_size_mismatch', 'the engine is not the one this package declares');
+    }
+  }
+  if (sha256 !== null && await digestFile(file) !== sha256) {
+    throw new RuntimeError('digest_mismatch', 'the engine is not the one this package declares');
   }
   return file;
 }
@@ -415,7 +441,7 @@ export async function runRuntimeVerb({
       limits: { maxOutputBytes: MAX_OUTPUT_BYTES, timeoutMs: TIMEOUT_MS }
     });
 
-    // MUST-1. The unchanged runner does not throw on cancellation: it kills and
+    // The unchanged runner does not throw on cancellation: it kills and
     // reaps the child, sets its own `canceled` flag and returns normally, and
     // `requestBatch` does not pass that flag on. So a SIGINT that lands after
     // the spawn arrives here as an ordinary settlement — `unknown` if no

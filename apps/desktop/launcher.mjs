@@ -1,5 +1,5 @@
 /**
- * Aigentry desktop launcher (task #1366).
+ * Aigentry desktop launcher.
  *
  *   node apps/desktop/launcher.mjs --data DIR [--port 7777] [--host 127.0.0.1]
  *                                  [--server path] [--timeout 20000] [--no-open]

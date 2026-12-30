@@ -148,6 +148,95 @@ function manifestFor({ entries, slots, checkpoint, bytes }) {
     digest: digest(JSON.stringify([2, slots, bytes, checkpoint, digests])) };
 }
 
+/**
+ * The manifest file as it was written. A fault in it is the backup's own, so it
+ * is named as such; the original sentence and code stay on the error.
+ */
+function readManifest(root) {
+  try {
+    return JSON.parse(readPrivateFile(join(root, MANIFEST), MAX_CHANGE_BYTES));
+  } catch (cause) {
+    const error = new Error('Backup manifest cannot be read: ' + cause.message, { cause });
+    if (cause.code !== undefined) error.code = cause.code;
+    throw error;
+  }
+}
+
+/** Refuse a backup whose manifest does not describe the slots beside it. */
+function checkedManifest(root, expected) {
+  const { slots, bytes, digests } = expected;
+  const manifest = readManifest(root);
+  check(plain(manifest) && manifest.schemaVersion === expected.schemaVersion &&
+    manifest.checkpoint === expected.checkpoint,
+    'Backup manifest has an unsupported schema version');
+  check(natural(manifest.slots) && manifest.slots === slots,
+    'Backup manifest slot count does not match the copied slots');
+  check(natural(manifest.bytes) && manifest.bytes === bytes,
+    'Backup manifest byte count does not match the copied slots');
+  check(Array.isArray(manifest.digests) && manifest.digests.length === digests.length &&
+    manifest.digests.every((value, index) => value === digests[index]),
+    'Backup manifest digests do not match the copied slots');
+  check(manifest.digest === expected.digest, 'Backup manifest failed its own checksum');
+  return manifest;
+}
+
+const factsOf = ({ checkpoint = null, slots, bytes, digests, digest }) =>
+  Object.freeze({ checkpoint, slots, bytes, digests: Object.freeze([...digests]), digest });
+
+/**
+ * What a store holds now, in the terms a backup of it would put in its
+ * manifest, derived from every entry that backup would copy. Reads only, and
+ * throws like `backup()` when the directory is not a sound store.
+ */
+export function inspectStore(source) {
+  return factsOf(manifestFor(readPrefix(rootOf(source, 'backup source'))));
+}
+
+/**
+ * The same facts for a published backup, once its manifest has been checked
+ * against its slots. Reads only, and throws like `restore()` when they differ.
+ */
+export function inspectBackup(source) {
+  const root = rootOf(source, 'restore source');
+  const expected = manifestFor(readPrefix(root));
+  checkedManifest(root, expected);
+  return factsOf(expected);
+}
+
+/**
+ * The source state a caller pinned, copied, or null when it is not one: whole
+ * slot and byte counts, optionally the canonical digest `inspectStore()` gave
+ * when the window opened, and nothing else. A digest that is stated but
+ * malformed voids the whole statement. It never falls back to the counts, which
+ * would leave the caller believing that the content had been compared.
+ */
+export function readPin(state) {
+  if (state === null || typeof state !== 'object') return null;
+  if (!Object.keys(state).every(key => ['slots', 'bytes', 'digest'].includes(key))) return null;
+  const { slots, bytes, digest: content } = state;
+  if (!natural(slots) || !natural(bytes)) return null;
+  if (!('digest' in state)) return Object.freeze({ slots, bytes });
+  return typeof content === 'string' && SHA256.test(content)
+    ? Object.freeze({ slots, bytes, digest: content }) : null;
+}
+
+/** Do these facts, read from a store or from a copy of it, hold what was pinned? */
+export function holdsPin(facts, pin) {
+  return facts.slots === pin.slots && facts.bytes === pin.bytes &&
+    (pin.digest === undefined || facts.digest === pin.digest);
+}
+
+/**
+ * What a pinned state says about the original store. The files of a copy cannot
+ * say it: a copy of a store that had already lost a change is sound in itself.
+ * Counts alone do not show a change of equal size. The names are provisional,
+ * like the ones below.
+ */
+export function completenessOf(pin) {
+  if (!pin) return 'not_examined';
+  return pin.digest === undefined ? 'counts_pinned' : 'digest_pinned';
+}
+
 // Offline operation trusts root and the caller. Walk from the root so each
 // name is protected before looking up its child. A sticky system temp root
 // protects existing trusted children, but cannot reserve an absent target.
@@ -351,15 +440,15 @@ function offlineWindow(options) {
  */
 function declaredSourceState(options) {
   const state = plain(options) ? options.sourceState : undefined;
-  return plain(state) && natural(state.slots) && natural(state.bytes) ? state : null;
+  return plain(state) ? readPin(state) : null;
 }
 
-function verifySource(prefix, declared) {
+function verifySource(facts, declared) {
   if (declared === null) {
     return 'backup/source_unverified: no source state was pinned by the offline window, '
       + 'so the source could not be verified before the capture';
   }
-  check(prefix.slots === declared.slots && prefix.bytes === declared.bytes,
+  check(holdsPin(facts, declared),
     'backup/source_incomplete: the source does not hold the state the offline window '
     + 'pinned, so it cannot be verified and is not captured');
   return null;
@@ -370,9 +459,9 @@ export function backup(source, dest, options) {
   const declared = declaredSourceState(options);
   const root = rootOf(source, 'backup source');
   const prefix = readPrefix(root);
-  const sourceReason = verifySource(prefix, declared);
-  const { slots, bytes } = prefix;
   const manifest = manifestFor(prefix);
+  const sourceReason = verifySource(manifest, declared);
+  const { slots, bytes } = prefix;
   const target = publish(root, dest, prefix, JSON.stringify(manifest), 'backup destination', options);
   // Test-only seam: the one point at which a post-publication corruption is
   // observable from outside a synchronous call.
@@ -414,23 +503,12 @@ export function restore(source, dest, options) {
   const root = rootOf(source, 'restore source');
   const prefix = readPrefix(root);
   const { slots, bytes } = prefix;
-  const expected = manifestFor(prefix);
-  const { digests } = expected;
-  const manifest = JSON.parse(readPrivateFile(join(root, MANIFEST), MAX_CHANGE_BYTES));
-  check(plain(manifest) && manifest.schemaVersion === expected.schemaVersion &&
-    manifest.checkpoint === expected.checkpoint,
-    'Backup manifest has an unsupported schema version');
-  check(natural(manifest.slots) && manifest.slots === slots,
-    'Backup manifest slot count does not match the copied slots');
-  check(natural(manifest.bytes) && manifest.bytes === bytes,
-    'Backup manifest byte count does not match the copied slots');
-  check(Array.isArray(manifest.digests) && manifest.digests.length === digests.length &&
-    manifest.digests.every((value, index) => value === digests[index]),
-    'Backup manifest digests do not match the copied slots');
-  check(manifest.digest === expected.digest, 'Backup manifest failed its own checksum');
+  const manifest = checkedManifest(root, manifestFor(prefix));
   // No source-verification step of its own: the source here is a published
-  // backup carrying a manifest, an independent record of what it should hold,
-  // and every element of it is checked above before anything is captured.
+  // backup, and every element of its manifest is checked above before anything
+  // is captured. That shows the copy is the one its manifest describes. It does
+  // not show that the original was whole: the manifest was computed from the
+  // bytes that were copied.
   const target = publish(root, dest, prefix, null, 'restore destination', options);
   if (plain(options) && typeof options.afterPublish === 'function') options.afterPublish(target);
   // The same measured `verified` as `backup()` - one rule, both functions -

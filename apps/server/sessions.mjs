@@ -1,5 +1,5 @@
 /**
- * Task 1370 — server-side session surface: the exact bodies behind
+ * Server-side session surface: the exact bodies behind
  * `GET /api/session-state` and `POST /api/session`.
  *
  *   import { sessionState, sessionAction } from './sessions.mjs';

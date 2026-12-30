@@ -1,5 +1,5 @@
 /*
- * Aigentry web client service worker (task #1366).
+ * Aigentry web client service worker.
  *
  * Scope of this file, deliberately narrow:
  *   - it makes the *shell* available offline - the document, the manifest and

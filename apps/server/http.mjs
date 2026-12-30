@@ -1,5 +1,5 @@
 /**
- * HTTP plumbing for the local product server (task #1366).
+ * HTTP plumbing for the local product server.
  *
  * Node builtins only. Everything here is a guard or a formatter - no routing, no
  * storage, no sessions. The guards are deliberately exact-match and fail closed:

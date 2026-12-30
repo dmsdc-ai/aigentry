@@ -56,8 +56,8 @@ function census(dir) {
 /** A single bounded wait, used only to look *past* a known horizon (the
  *  engine's own self-exit) when checking that a sentinel never appears. */
 const settleAfter = (ms) => new Promise((resolve) => {
-  const t = setTimeout(resolve, ms);
-  t.unref?.();
+  // Referenced: with the engine gone, nothing else keeps the event loop alive.
+  setTimeout(resolve, ms);
 });
 
 /** Poll a real condition until it holds or `ms` elapses. Never unbounded, and
@@ -67,7 +67,7 @@ async function until(fn, ms) {
   for (;;) {
     if (fn()) return true;
     if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => { const t = setTimeout(resolve, 10); t.unref?.(); });
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
   }
 }
 
@@ -537,11 +537,11 @@ test('a stuck engine is cut off by a finite deadline instead of hanging', async 
   // The deadline sits between a cold start and the engine's own exit, so the
   // engine is certain to have reported itself before the deadline fires, and
   // the deadline is certain to be what ends the call.
-  const began = Date.now();
+  const began = process.hrtime.bigint(); // ns; unlike the date, it never goes back
   const error = await rejection(readVerifiedStore({
     directory, artifact, limits: { timeoutMs: STALL_DEADLINE_MS }
   }));
-  const elapsed = Date.now() - began;
+  const elapsed = Number(process.hrtime.bigint() - began) / 1e6; // ms, not rounded
 
   assert.ok(error instanceof StoreReadError, `expected a StoreReadError, got ${error}`);
   assert.equal(error.code, 'verification_unknown',

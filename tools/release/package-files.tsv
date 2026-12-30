@@ -1,0 +1,112 @@
+# Every file the npm package holds, by exact name. The packed tarball is compared with this
+# list in both directions: a file that is not here, or a row without its file, stops the run.
+# Adding a row means: somebody read that file and it may be public.
+# npm packs README*, LICENSE* and COPYING* from the root whatever package.json "files" says.
+#
+#   content   tree     the packed bytes are the bytes in the checkout
+#             built    made by the release run: four engines, their manifest and the marker
+#             <hash>   only these reviewed bytes, SHA-256. Used for one offline example page.
+#                      Its text is searched too, and so is the data embedded in it.
+#   colours   always -. No row may allow a word. What only looks like an internal name is in
+#             inspect-package.mjs with its count: whole lines, and each token of the example page.
+path	content	colours
+LICENSE	tree	-
+README.md	tree	-
+README.tmpl.md	tree	-
+apps/desktop/launcher.mjs	tree	-
+apps/obsidian-plugin/main.js	tree	-
+apps/obsidian-plugin/manifest.json	tree	-
+apps/obsidian-plugin/styles.css	tree	-
+apps/server/device-sync.mjs	tree	-
+apps/server/http.mjs	tree	-
+apps/server/log.mjs	tree	-
+apps/server/main.mjs	tree	-
+apps/server/session-bridge.mjs	tree	-
+apps/server/sessions.mjs	tree	-
+apps/server/static.mjs	tree	-
+apps/server/store-api.mjs	tree	-
+apps/web/icon.svg	tree	-
+apps/web/index.html	tree	-
+apps/web/manifest.webmanifest	tree	-
+apps/web/sw.js	tree	-
+bin/aigentry.js	tree	-
+ecosystem.json	tree	-
+examples/one-ui/Aigentry-One-UI-306.html	d63dbd178061c73f6d3ce9c8b8304fd56aeb1388e7f0055fa6e019b9a62ba1a4	-
+examples/one-ui/LICENSE	tree	-
+examples/one-ui/README.md	tree	-
+examples/one-ui/SHA256SUMS	tree	-
+examples/one-ui/THIRD_PARTY_NOTICES	tree	-
+lib/backup.js	tree	-
+lib/commands.js	tree	-
+lib/compat.js	tree	-
+lib/context-select.js	tree	-
+lib/context.js	tree	-
+lib/install.js	tree	-
+lib/journal.js	tree	-
+lib/orchestrator.js	tree	-
+lib/peer.js	tree	-
+lib/reason.js	tree	-
+lib/registry.js	tree	-
+lib/resolve.js	tree	-
+lib/runtime.js	tree	-
+lib/serve.js	tree	-
+lib/telepty.js	tree	-
+lib/terminal.js	tree	-
+modules/audit/collect.mjs	tree	-
+modules/context/select.mjs	tree	-
+modules/events/read.mjs	tree	-
+modules/installer/artifacts.mjs	tree	-
+modules/installer/index.mjs	tree	-
+modules/installer/local-release.mjs	tree	-
+modules/installer/offline.mjs	tree	-
+modules/installer/plan.mjs	tree	-
+modules/installer/runtime.mjs	tree	-
+modules/installer/transaction.mjs	tree	-
+modules/knowledge/append.mjs	tree	-
+modules/knowledge/cli.mjs	tree	-
+modules/knowledge/context.mjs	tree	-
+modules/knowledge/importer.mjs	tree	-
+modules/knowledge/mapping.mjs	tree	-
+modules/knowledge/privacy.mjs	tree	-
+modules/knowledge/projector.mjs	tree	-
+modules/knowledge/queue-read.mjs	tree	-
+modules/knowledge/staging.mjs	tree	-
+modules/path/report.mjs	tree	-
+modules/permissions/mesh-evidence.mjs	tree	-
+modules/recovery/backup.mjs	tree	-
+modules/release/candidate.mjs	tree	-
+modules/sync/device-cli.mjs	tree	-
+modules/sync/device-client.mjs	tree	-
+modules/sync/engine-artifact.mjs	tree	-
+modules/sync/engines-manifest.mjs	tree	-
+modules/sync/journal-lease.mjs	tree	-
+modules/sync/journal.mjs	tree	-
+modules/sync/local-device.mjs	tree	-
+modules/sync/peer-channel.mjs	tree	-
+modules/sync/replica.mjs	tree	-
+modules/tasks/store.mjs	tree	-
+modules/terminals/evidence.mjs	tree	-
+modules/terminals/hosts.mjs	tree	-
+modules/terminals/reasons.mjs	tree	-
+modules/terminals/sessions.mjs	tree	-
+package.json	tree	-
+runtime/PACKAGED	built	-
+runtime/adapter/backup.mjs	tree	-
+runtime/adapter/cli.mjs	tree	-
+runtime/adapter/client.mjs	tree	-
+runtime/adapter/records.mjs	tree	-
+runtime/adapter/runtime.mjs	tree	-
+runtime/adapter/store.mjs	tree	-
+runtime/adapter/sync-state.mjs	tree	-
+runtime/engines/README.md	tree	-
+runtime/engines/darwin-arm64/aigentry-runtime	built	-
+runtime/engines/index.json	built	-
+runtime/engines/linux-arm64/aigentry-runtime	built	-
+runtime/engines/linux-x64/aigentry-runtime	built	-
+runtime/engines/win32-x64/aigentry-runtime.exe	built	-
+shared/contracts/compat.cjs	tree	-
+shared/contracts/components.json	tree	-
+shared/contracts/entrypoints.cjs	tree	-
+shared/contracts/entrypoints.json	tree	-
+shared/contracts/legacy-entry.cjs	tree	-
+shared/contracts/legacy-entry.json	tree	-

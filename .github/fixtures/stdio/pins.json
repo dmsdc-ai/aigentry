@@ -1,0 +1,23 @@
+{
+  "root": "@dmsdc-ai/aigentry-telepty",
+  "packages": [
+    {
+      "name": "@dmsdc-ai/aigentry-telepty",
+      "version": "0.11.4",
+      "integrity": "sha512-dFJqLjMAPoBP0Ymo9s9+1wpunBT9BbR/pzmvH5qIgvuza4flYF2BctNWOUMk4R1c5aXvthWEMW6JERIYkqwY7Q==",
+      "tarball": "https://registry.npmjs.org/@dmsdc-ai/aigentry-telepty/-/aigentry-telepty-0.11.4.tgz"
+    },
+    {
+      "name": "@modelcontextprotocol/sdk",
+      "version": "1.29.0",
+      "integrity": "sha512-zo37mZA9hJWpULgkRpowewez1y6ML5GsXJPY8FI0tBBCd77HEvza4jDqRKOXgHNn867PVGCyTdzqpz0izu5ZjQ==",
+      "tarball": "https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.29.0.tgz"
+    },
+    {
+      "name": "zod",
+      "version": "3.25.76",
+      "integrity": "sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==",
+      "tarball": "https://registry.npmjs.org/zod/-/zod-3.25.76.tgz"
+    }
+  ]
+}

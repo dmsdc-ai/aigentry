@@ -1,0 +1,327 @@
+/**
+ * Durable product API over the task store (task #1366).
+ *
+ * The single writer is modules/tasks/store.mjs, opened on <data root>/store.
+ * Nothing in this module writes a file itself, nothing reads or mutates the
+ * operational queue, and no state is cached: every request replays the committed
+ * slots, so a restart, a second handle and a concurrent writer all observe the
+ * same store.
+ *
+ * Conflicts. The store never discards anything: a change whose base does not
+ * match the head is committed as an immutable conflict slot, so the committed
+ * record and the rejected attempt both survive. GET /api/state therefore lists
+ * the conflicts that are still open, while every conflict copy stays on disk as
+ * audit. A resolution is itself an ordinary applied change, committed with a
+ * server-derived changeId `r<slot>.<client changeId>`; a conflict counts as
+ * resolved only when such an applied slot exists for the very same
+ * (source, kind, id) and names that conflict slot. The marker is thus part of
+ * the durable history - it survives a restart, it keeps the audit trail intact,
+ * and it needs no second store and no mutation of the conflict copy. The `r<n>.`
+ * prefix is reserved: a plain /api/change may not use it, so a client cannot
+ * mark somebody else's conflict resolved. Replaying a resolution is idempotent
+ * because the derived changeId is a pure function of the client's own changeId.
+ */
+import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
+
+import { openStore } from '../../modules/tasks/store.mjs';
+import { badRequest, conflict, HttpError } from './http.mjs';
+
+const SOURCES = Object.freeze(['current', 'legacy']);
+const KINDS = Object.freeze(['task', 'note']);
+const STATUSES = Object.freeze(['todo', 'doing', 'review', 'done']);
+const PRIORITIES = Object.freeze(['high', 'mid', 'low']);
+
+const CHANGE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** Server-owned changeId namespace for resolutions: never accepted from a client. */
+const RESOLVE_MARKER = /^r(\d+)\./;
+const NUMERIC_ID = /^(?:0|[1-9]\d{0,15})(?:\.(?:0|[1-9]\d{0,15})){0,3}$/;
+const SLUG_ID = /^(?=[a-z0-9-]*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_ID_CHARS = 64;
+const MAX_LINE_CHARS = 512;
+const MAX_TEXT_CHARS = 64 * 1024;
+const MAX_DEPTH = 32;
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const LINE_CONTROL = /[\u0000-\u001f\u007f]/;
+const PROTO = '__proto__';
+
+/**
+ * Ids that name a reachable property of Object.prototype, plus `prototype` itself.
+ *
+ * The store keys records in a Map, so such an id aliases nothing there - this is
+ * not a repair of an observed collision. It is the same rule the body already
+ * follows: a reachable `__proto__` key is refused outright rather than accepted
+ * and hoped about, and an id is no safer than a key just because the grammar
+ * happens to admit it. `constructor` is the only one of these that the documented
+ * slug grammar accepts at all (every other name is camelCase or underscored and
+ * is already refused); the set is derived rather than spelled out so it stays a
+ * rule instead of one magic word.
+ */
+const RESERVED_IDS = Object.freeze(new Set([
+  ...Object.getOwnPropertyNames(Object.prototype), 'prototype',
+]));
+
+const isPlainObject = (value) =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+const isNatural = (value) => Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0);
+
+/** Accepts exactly what the store accepts, without normalizing it here. */
+function isAcceptableId(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 && !Object.is(value, -0) && NUMERIC_ID.test(String(value));
+  }
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_ID_CHARS) return false;
+  const bare = value.startsWith('#') && NUMERIC_ID.test(value.slice(1)) ? value.slice(1) : value;
+  if (RESERVED_IDS.has(bare)) return false;
+  return NUMERIC_ID.test(bare) || SLUG_ID.test(bare);
+}
+
+/** A reachable `__proto__` key is refused outright rather than silently dropped. */
+function assertSafeShape(value, path, depth = 0) {
+  if (depth > MAX_DEPTH) throw badRequest(`${path} is nested too deeply`);
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertSafeShape(item, `${path}[${index}]`, depth + 1));
+    return;
+  }
+  if (value === null || typeof value !== 'object') {
+    if (typeof value === 'number' && !Number.isFinite(value)) throw badRequest(`${path} must be a finite number`);
+    return;
+  }
+  if (!isPlainObject(value)) throw badRequest(`${path} must be plain JSON data`);
+  for (const key of Object.keys(value)) {
+    if (key === PROTO) throw badRequest(`${path} must not contain a __proto__ key`);
+    assertSafeShape(value[key], `${path}.${key}`, depth + 1);
+  }
+}
+
+function requireLine(body, field, { max = MAX_LINE_CHARS, required = true } = {}) {
+  if (!Object.hasOwn(body, field)) {
+    if (required) throw badRequest(`body.${field} is required`);
+    return;
+  }
+  const value = body[field];
+  if (typeof value !== 'string') throw badRequest(`body.${field} must be a string`);
+  if (value.length > max) throw badRequest(`body.${field} must be at most ${max} characters`);
+  if (LINE_CONTROL.test(value)) throw badRequest(`body.${field} must not contain control characters`);
+}
+
+function requireText(body, field) {
+  if (!Object.hasOwn(body, field)) throw badRequest(`body.${field} is required`);
+  const value = body[field];
+  if (typeof value !== 'string') throw badRequest(`body.${field} must be a string`);
+  if (value.length > MAX_TEXT_CHARS) throw badRequest(`body.${field} must be at most ${MAX_TEXT_CHARS} characters`);
+  if (CONTROL.test(value)) throw badRequest(`body.${field} must not contain control characters`);
+}
+
+function requireEnum(body, field, allowed) {
+  if (!Object.hasOwn(body, field)) throw badRequest(`body.${field} is required`);
+  if (!allowed.includes(body[field])) throw badRequest(`body.${field} must be one of ${allowed.join(', ')}`);
+}
+
+/**
+ * Validate the known fields of a record body and leave every other field exactly
+ * as it arrived: an unknown field is preserved verbatim, never stripped and
+ * never rewritten.
+ */
+function validateBody(kind, body) {
+  if (!isPlainObject(body)) throw badRequest('body must be a JSON object');
+  assertSafeShape(body, 'body');
+  if (kind === 'task') {
+    requireLine(body, 'title');
+    if (body.title.trim() === '') throw badRequest('body.title must not be empty');
+    requireLine(body, 'project');
+    requireEnum(body, 'status', STATUSES);
+    requireEnum(body, 'priority', PRIORITIES);
+    requireText(body, 'note');
+    return body;
+  }
+  requireLine(body, 'title');
+  if (body.title.trim() === '') throw badRequest('body.title must not be empty');
+  requireLine(body, 'project');
+  requireText(body, 'body');
+  requireLine(body, 'tags');
+  if (Object.hasOwn(body, 'taskId')) {
+    requireLine(body, 'taskId', { max: MAX_ID_CHARS });
+    if (!isAcceptableId(body.taskId)) throw badRequest('body.taskId must be a queue number or a slug id');
+  }
+  return body;
+}
+
+/**
+ * Validate one change request. `extra` names the additional top-level field a
+ * resolve request carries, so a stray field is still refused on both routes.
+ */
+export function validateChange(input, { extra = [] } = {}) {
+  const allowed = ['changeId', 'source', 'kind', 'id', 'base', 'body', ...extra];
+  for (const key of Object.keys(input)) {
+    if (!allowed.includes(key)) throw badRequest(`unknown field ${key}`);
+  }
+  if (typeof input.changeId !== 'string' || !CHANGE_ID.test(input.changeId)) {
+    throw badRequest('changeId must be a short opaque token, e.g. crypto.randomUUID()');
+  }
+  if (!SOURCES.includes(input.source)) throw badRequest('source must be current or legacy');
+  if (!KINDS.includes(input.kind)) throw badRequest('kind must be task or note');
+  if (!isAcceptableId(input.id)) {
+    throw badRequest('id must be a queue number (12, #12, 642.2) or a lowercase slug id (115b, syc-05-poc)');
+  }
+  if (!isNatural(input.base)) throw badRequest('base must be a revision number, 0 for a new record');
+  const body = validateBody(input.kind, input.body);
+  return { changeId: input.changeId, source: input.source, kind: input.kind, id: input.id, base: input.base, body };
+}
+
+/** Private, owner-only data root. Created when absent, never reached via a symlink. */
+function prepareRoot(dataRoot) {
+  if (typeof dataRoot !== 'string' || dataRoot.trim() === '') {
+    throw new Error('--data <directory> is required');
+  }
+  const root = resolve(dataRoot);
+  const created = fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  // mkdir applies the umask, so a freshly created root is tightened explicitly.
+  if (created !== undefined) fs.chmodSync(root, 0o700);
+  const stat = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory()) throw new Error(`data root is not a directory: ${root}`);
+  if (stat.uid !== process.getuid()) throw new Error(`data root has a foreign owner: ${root}`);
+  if ((stat.mode & 0o077) !== 0) throw new Error(`data root must be private, chmod 700 it: ${root}`);
+  if (fs.realpathSync.native(root) !== root) {
+    throw new Error(`data root must not be reached through a symlink: ${root}`);
+  }
+  return root;
+}
+
+/**
+ * Open the one store this server ever writes: <data root>/store. The storeId is
+ * a stable, path-derived label - identical across restarts for one root,
+ * different for another - and reveals no path.
+ */
+export function openDataStore(dataRoot) {
+  const root = prepareRoot(dataRoot);
+  const store = openStore(join(root, 'store'));
+  const storeId = createHash('sha256').update(`aigentry.web-api.v1\n${store.dir}`).digest('hex').slice(0, 32);
+  return { root, store, storeId };
+}
+
+/**
+ * Conflict slots already superseded by an applied resolution of the same record,
+ * mapped to the changeId of the resolution that closed them. The changeId is
+ * kept so that a retry of the very same resolution can be recognised and handed
+ * to the store, which answers it idempotently, instead of being refused as a
+ * second resolution of an already closed conflict.
+ */
+function resolvedConflictSlots(snapshot) {
+  const bySlot = new Map(snapshot.conflicts.map((entry) => [entry.slot, entry]));
+  const resolved = new Map();
+  for (const entry of snapshot.history) {
+    if (entry.status !== 'applied') continue;
+    const match = RESOLVE_MARKER.exec(entry.changeId);
+    if (!match) continue;
+    const target = bySlot.get(Number(match[1]));
+    if (!target || target.slot >= entry.slot) continue;
+    if (target.source === entry.source && target.kind === entry.kind && target.id === entry.id) {
+      if (!resolved.has(target.slot)) resolved.set(target.slot, entry.changeId);
+    }
+  }
+  return resolved;
+}
+
+const publicRecord = (record) => ({
+  source: record.source,
+  kind: record.kind,
+  id: record.id,
+  revision: record.revision,
+  body: record.body,
+});
+
+const publicConflict = (entry) => ({
+  slot: entry.slot,
+  changeId: entry.changeId,
+  source: entry.source,
+  id: entry.id,
+  kind: entry.kind,
+  base: entry.base,
+  head: entry.head,
+  body: entry.body,
+});
+
+/**
+ * The shared GET /api/state document. `sessions`, `hosts`, `devices` and
+ * `capabilities` are whatever the session bridge actually reports - empty and
+ * `sessions: false` when no verified session provider is installed.
+ */
+export function buildState({ store, storeId }, sessionView) {
+  const snapshot = store.snapshot();
+  const resolved = resolvedConflictSlots(snapshot);
+  return {
+    schemaVersion: 1,
+    slots: snapshot.slots,
+    records: snapshot.records.map(publicRecord),
+    conflicts: snapshot.conflicts.filter((entry) => !resolved.has(entry.slot)).map(publicConflict),
+    sessions: sessionView.sessions,
+    hosts: sessionView.hosts,
+    devices: sessionView.devices,
+    capabilities: sessionView.capabilities,
+    storeId,
+  };
+}
+
+/**
+ * Hand a validated change to the store. A replay of a changeId with different
+ * content is the client's conflict to fix (409); a store failure that is not
+ * about this request is reported as a server error with the store's own reason,
+ * which is the only way the operator learns that the store is corrupt.
+ */
+function commitChange(store, change) {
+  let receipt;
+  try {
+    receipt = store.apply(change);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.startsWith('Replay of changeId')) throw conflict(message);
+    if (message.startsWith('Task store busy')) throw new HttpError(503, message);
+    throw new HttpError(500, `task store refused the change: ${message}`);
+  }
+  return { receipt, conflict: receipt.status === 'conflict' };
+}
+
+/** POST /api/change. */
+export function applyChange({ store }, input) {
+  const change = validateChange(input);
+  if (RESOLVE_MARKER.test(change.changeId)) {
+    throw badRequest('changeId must not use the reserved r<slot>. resolution prefix');
+  }
+  return commitChange(store, change);
+}
+
+/**
+ * POST /api/resolve. The named slot must be an open conflict of this very
+ * record; the conflict copy itself is never touched, and the resolution is
+ * committed as a normal applied change carrying the resolution marker.
+ */
+export function applyResolve({ store }, input) {
+  const change = validateChange(input, { extra: ['slot'] });
+  if (!Object.hasOwn(input, 'slot')) throw badRequest('slot is required to resolve a conflict');
+  if (!isNatural(input.slot) || input.slot < 1) throw badRequest('slot must be a conflict slot number');
+  if (RESOLVE_MARKER.test(change.changeId)) {
+    throw badRequest('changeId must not use the reserved r<slot>. resolution prefix');
+  }
+  const marked = `r${input.slot}.${change.changeId}`;
+  if (!CHANGE_ID.test(marked)) throw badRequest('changeId is too long to carry a resolution marker');
+  const snapshot = store.snapshot();
+  const target = snapshot.conflicts.find((entry) => entry.slot === input.slot);
+  if (!target) throw conflict(`slot ${input.slot} is not a conflict slot`);
+  if (target.source !== change.source || target.kind !== change.kind || String(target.id) !== String(change.id)) {
+    // The id is compared as stored; a non-canonical spelling is refused rather
+    // than guessed, so a resolution can never land on a different record.
+    throw conflict(`slot ${input.slot} belongs to a different record`);
+  }
+  const closedBy = resolvedConflictSlots(snapshot).get(input.slot);
+  // A retry of this very resolution is idempotent; a different one is refused.
+  if (closedBy !== undefined && closedBy !== marked) {
+    throw conflict(`slot ${input.slot} is already resolved`);
+  }
+  return commitChange(store, { ...change, changeId: marked });
+}
+
+export const __internals = Object.freeze({ resolvedConflictSlots, validateChange, RESOLVE_MARKER });

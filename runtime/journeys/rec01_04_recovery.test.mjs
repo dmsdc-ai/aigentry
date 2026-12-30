@@ -30,18 +30,44 @@ function snapshotOf(dir) {
   return out;
 }
 
+/** The offline window each case holds: it is the only writer of its own store. */
+const WINDOW = 'case:recovery';
+
+/** The window, and what the store held when the case stopped writing to it. */
+function held(handle) {
+  const { slots, bytes } = handle.snapshot();
+  return { window: WINDOW, sourceState: { slots, bytes } };
+}
+
 // ── REC01 · interrupted after the first copy and before the final manifest ──
 
 test('REC01 — an incomplete backup leaves the source unchanged and is not selectable', async () => {
   const root = tmp('rec01');
   const source = path.join(root, 'source');
-  await store(source, 2);
+  const offline = held(await store(source, 2));
   const before = snapshotOf(source);
 
   const dest = path.join(root, 'copy');
-  const made = await backupStore({ source, destination: dest, intent: 'fresh', artifact: ART });
+  const made = await backupStore({
+    source,
+    destination: dest,
+    intent: 'fresh',
+    artifact: ART,
+    ...offline,
+  });
   assert.equal(made.verified, true, JSON.stringify(made));
   assert.deepEqual(snapshotOf(source), before, 'the backup changed the source');
+
+  // The control: while the copy is whole, this same request restores it. So the
+  // refusal below is about the missing change and nothing else.
+  const whole = await restoreStore({
+    source: dest,
+    destination: path.join(root, 'from-complete'),
+    intent: 'fresh',
+    artifact: ART,
+    window: WINDOW,
+  });
+  assert.equal(whole.verified, true, JSON.stringify(whole));
 
   // The injection: the run stopped after the first slot was copied and before
   // the last one, so the copy is short a committed change. (Deleting the
@@ -67,25 +93,30 @@ test('REC01 — an incomplete backup leaves the source unchanged and is not sele
       destination: path.join(root, 'from-incomplete'),
       intent: 'fresh',
       artifact: ART,
+      window: WINDOW,
     });
   } catch (error) {
     caught = error;
   }
   const text = JSON.stringify(answer ?? { error: String(caught) });
   assert.equal(/"verified"\s*:\s*true/.test(text), false, `an incomplete copy verified: ${text}`);
+  assert.equal(answer?.state, 'refused', text);
+  assert.equal(answer.reason, 'source_unverifiable', 'refused for some other reason');
+  assert.equal(listing(path.join(root, 'from-incomplete')), null, 'a refused restore left files');
   assert.deepEqual(snapshotOf(source), before, 'the source changed while being re-read');
 });
 
 test('REC01 repeat — a second run makes one new complete copy and leaves the first alone', async () => {
   const root = tmp('rec01-repeat');
   const source = path.join(root, 'source');
-  await store(source, 2);
+  const offline = held(await store(source, 2));
 
   const first = await backupStore({
     source,
     destination: path.join(root, 'copy-1'),
     intent: 'fresh',
     artifact: ART,
+    ...offline,
   });
   assert.equal(first.verified, true, JSON.stringify(first));
   const firstBytes = snapshotOf(path.join(root, 'copy-1'));
@@ -95,6 +126,7 @@ test('REC01 repeat — a second run makes one new complete copy and leaves the f
     destination: path.join(root, 'copy-2'),
     intent: 'fresh',
     artifact: ART,
+    ...offline,
   });
   assert.equal(second.verified, true, JSON.stringify(second));
   assert.equal(second.digest, first.digest, 'two copies of one state must agree');
@@ -200,8 +232,18 @@ test('REC02 — a cancelled conversion is never exposed as complete', () => {
 test('REC03 — an unwritable destination names the failed step and issues no receipt', async () => {
   const root = tmp('rec03');
   const source = path.join(root, 'source');
-  await store(source, 2);
+  const offline = held(await store(source, 2));
   const before = snapshotOf(source);
+
+  // The control: the same request succeeds where the parent can be written.
+  const open = await backupStore({
+    source,
+    destination: path.join(root, 'open'),
+    intent: 'fresh',
+    artifact: ART,
+    ...offline,
+  });
+  assert.equal(open.verified, true, JSON.stringify(open));
 
   // Nearest reachable stand-in for "no space": the destination's parent cannot
   // be written. A real ENOSPC needs a full filesystem, which is not reachable
@@ -218,12 +260,15 @@ test('REC03 — an unwritable destination names the failed step and issues no re
       destination: path.join(locked, 'copy'),
       intent: 'fresh',
       artifact: ART,
+      ...offline,
     });
   } catch (error) {
     caught = error;
   }
   const text = JSON.stringify(answer ?? { error: String(caught), code: caught?.code });
   assert.equal(/"verified"\s*:\s*true/.test(text), false, `a failed copy verified: ${text}`);
+  assert.equal(answer?.state, 'refused', text);
+  assert.equal(answer.reason, 'destination_unusable', 'the failed step is not named');
   assert.deepEqual(snapshotOf(source), before, 'the source changed on a failed backup');
   // The last committed state is still readable.
   const { openStore } = await load('modules/tasks/store.mjs');

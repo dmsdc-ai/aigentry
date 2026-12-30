@@ -1,5 +1,5 @@
 /**
- * One structured line per notable event, on stderr (task #1366).
+ * One structured line per notable event, on stderr.
  *
  * stdout carries exactly one thing - the listening URL - so a script can read it
  * without parsing around diagnostics. Everything else is a single JSON line on

@@ -1,4 +1,4 @@
-// E06 — the reader behind `aigentry context select` (verb word provisional).
+// The reader behind `aigentry context select` (verb word provisional).
 //
 // It turns a project's stored items into the `context` op's payload, asks the local
 // engine once, and reports the op's own answer together with what nobody observed.

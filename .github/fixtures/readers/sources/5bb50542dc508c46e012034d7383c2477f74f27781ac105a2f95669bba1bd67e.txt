@@ -1,0 +1,375 @@
+// Offline POSIX operator. Run this trusted file separately from the snapshot.
+import * as fs from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+
+// Explicit inventory. Never discover additional candidates from source.
+const inventory = [
+  'apps/desktop/launcher.mjs',
+  'apps/obsidian-plugin/main.js',
+  'apps/obsidian-plugin/manifest.json',
+  'apps/obsidian-plugin/styles.css',
+  'apps/server/device-sync.mjs',
+  'apps/server/http.mjs',
+  'apps/server/log.mjs',
+  'apps/server/main.mjs',
+  'apps/server/session-bridge.mjs',
+  'apps/server/sessions.mjs',
+  'apps/server/static.mjs',
+  'apps/server/store-api.mjs',
+  'apps/web/icon.svg',
+  'apps/web/index.html',
+  'apps/web/manifest.webmanifest',
+  'apps/web/sw.js',
+  'bin/aigentry.js',
+  'ecosystem.json',
+  'modules/installer/artifacts.mjs',
+  'modules/installer/index.mjs',
+  'modules/installer/plan.mjs',
+  'modules/installer/runtime.mjs',
+  'modules/installer/transaction.mjs',
+  'modules/knowledge/cli.mjs',
+  'modules/knowledge/context.mjs',
+  'modules/knowledge/importer.mjs',
+  'modules/knowledge/mapping.mjs',
+  'modules/knowledge/privacy.mjs',
+  'modules/knowledge/projector.mjs',
+  'modules/knowledge/queue-read.mjs',
+  'modules/knowledge/staging.mjs',
+  'modules/permissions/mesh-evidence.mjs',
+  'modules/recovery/backup.mjs',
+  'modules/sync/device-client.mjs',
+  'modules/sync/journal.mjs',
+  'modules/sync/replica.mjs',
+  'modules/tasks/store.mjs',
+  'modules/terminals/evidence.mjs',
+  'modules/terminals/hosts.mjs',
+  'modules/terminals/reasons.mjs',
+  'modules/terminals/sessions.mjs',
+  'package.json',
+  'shared/contracts/compat.cjs',
+  'shared/contracts/components.json',
+];
+const operator = 'modules/installer/local-release.mjs';
+const hash = data => createHash('sha256').update(data).digest('hex');
+const valid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const uid = process.getuid();
+let phase = 'arguments';
+function check(ok) {
+  if (!ok) throw new Error('refused');
+}
+function stat(path) {
+  return fs.lstatSync(path, { throwIfNoEntry: false });
+}
+function absolute(path) {
+  check(path && path !== '/' && resolve(path) === path && !/[\x00-\x1f]/.test(path));
+  return path;
+}
+function directory(path, create = false, mode) {
+  if (create && !stat(path)) fs.mkdirSync(path, { mode: 0o700 });
+  const info = stat(path);
+  check(info?.isDirectory() && info.uid === uid && !(info.mode & 0o022));
+  if (mode) check((info.mode & 0o7777) === mode);
+}
+function ancestors(path) {
+  let current = '/';
+  for (const part of dirname(absolute(path)).split('/').filter(Boolean)) {
+    current = join(current, part);
+    const info = stat(current);
+    check(info?.isDirectory() && [0, uid].includes(info.uid));
+    check(!(info.mode & 0o022) || (info.uid === 0 && (info.mode & 0o1000)));
+  }
+}
+function read(path, mode, limit = 32768) {
+  const info = stat(path);
+  check(info?.isFile() && info.uid === uid && info.nlink === 1 && info.size <= limit);
+  check(mode ? (info.mode & 0o7777) === mode : !(info.mode & 0o022));
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const opened = fs.fstatSync(fd);
+    check(opened.dev === info.dev && opened.ino === info.ino);
+    return fs.readFileSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+function write(path, data, mode) {
+  fs.writeFileSync(path, data, { flag: 'wx', mode });
+}
+
+// Never write directly to a final receipt or launcher name.
+function stageFile(dir, data, mode) {
+  const temp = join(dir, '.aigentry-' + randomUUID());
+  try {
+    fs.writeFileSync(temp, data, { flag: 'wx', mode, flush: true });
+    check(read(temp, mode).equals(data));
+    return temp;
+  } catch (error) {
+    if (error.code !== 'EEXIST' && stat(temp)) fs.unlinkSync(temp);
+    throw error;
+  }
+}
+
+function snapshot(root, mode = 'source') {
+  const sealed = mode !== 'source';
+  directory(root, false, sealed && 0o500);
+  const dirs = new Set(['']);
+  const files = new Map();
+  let total = 0;
+  // Only receipt verification can read a pre-sync tree. Its original digest
+  // must still match, and the two sync files must be present or absent together.
+  for (const name of [...inventory, operator]) {
+    const path = join(root, name);
+    let parent = '';
+    for (const part of name.split('/').slice(0, -1)) {
+      parent = join(parent, part);
+      if (!dirs.has(parent)) {
+        directory(join(root, parent), false, sealed && 0o500);
+        dirs.add(parent);
+      }
+    }
+    if (mode === 'receipt' && (name === 'apps/server/device-sync.mjs' ||
+        name === 'modules/sync/device-client.mjs') && !stat(path)) continue;
+    if (name === operator && !stat(path)) continue;
+    const bytes = read(path, sealed && 0o400, 32 * 1024 * 1024);
+    total += bytes.length;
+    check(total <= 256 * 1024 * 1024);
+    files.set(name, bytes);
+  }
+  if (sealed) {
+    check(files.has('apps/server/device-sync.mjs') === files.has('modules/sync/device-client.mjs'));
+    for (const dir of dirs) {
+      for (const item of fs.readdirSync(join(root, dir))) {
+        const name = join(dir, item);
+        check(dirs.has(name) || files.has(name));
+      }
+    }
+  }
+  const pkg = JSON.parse(files.get('package.json'));
+  check(pkg.name === '@dmsdc-ai/aigentry' && pkg.bin?.aigentry === 'bin/aigentry.js');
+  const digest = hash(JSON.stringify([...files].map(([name, data]) => [name, hash(data)])));
+  return { dirs, files, digest, version: pkg.version };
+}
+
+function publish(releases, source) {
+  const dest = join(releases, source.digest);
+  if (!stat(dest)) {
+    const temp = fs.mkdtempSync(join(releases, '.stage-'));
+    try {
+      for (const dir of source.dirs) if (dir) directory(join(temp, dir), true);
+      for (const [name, data] of source.files) write(join(temp, name), data, 0o400);
+      for (const dir of [...source.dirs].reverse()) fs.chmodSync(join(temp, dir), 0o500);
+      check(snapshot(temp, 'sealed').digest === source.digest && !stat(dest));
+      fs.renameSync(temp, dest);
+    } catch (error) {
+      for (const dir of source.dirs) {
+        const path = join(temp, dir);
+        if (stat(path)?.isDirectory()) fs.chmodSync(path, 0o700);
+      }
+      fs.rmSync(temp, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  check(snapshot(dest, 'sealed').digest === source.digest);
+}
+
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+function launcher(releases, receipt) {
+  const cli = join(releases, receipt.digest, 'bin/aigentry.js');
+  return Buffer.from(`#!/bin/sh\n# aigentry-v1 ${receipt.id}\nexec ${quote(process.execPath)} ${quote(cli)} "$@"\n`);
+}
+
+// Empty PATH excludes independent components. The CLI also calls
+// require.resolve(pkg + '/package.json') for bundled components, which
+// otherwise walks outside the sealed tree. Restrict bare CJS resolution
+// in probe children only. The installed launcher keeps normal discovery.
+const probeImport = Buffer.from(`
+  import Module, { isBuiltin } from 'node:module';
+  import { isAbsolute } from 'node:path';
+  const resolve = Module._resolveFilename;
+  if (typeof resolve !== 'function') throw new Error('unsupported resolver');
+  Module._resolveFilename = function (name, ...args) {
+    if (!isBuiltin(name) && !isAbsolute(name) &&
+        !name.startsWith('./') && !name.startsWith('../')) {
+      throw new Error('external component discovery disabled');
+    }
+    return resolve.call(this, name, ...args);
+  };
+`).toString('base64');
+
+function probe(command, version) {
+  const result = {};
+  for (const verb of ['status', 'doctor']) {
+    phase = verb + ' launch';
+    const child = spawnSync(command, [verb, '--json'], {
+      cwd: dirname(command),
+      env: {
+        PATH: '', HOME: '/dev/null',
+        NODE_OPTIONS: '--import=data:text/javascript;base64,' + probeImport
+      },
+      encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL'
+    });
+    check(!child.error && child.signal === null);
+    phase = verb + ' report';
+    const data = JSON.parse(child.stdout);
+    check(data.schema === 'aigentry.' + verb + '/v1' && data.version === version);
+    if (verb === 'status') {
+      check(child.status === 0 && data.components.length > 0);
+      result.missing = data.components.filter(c => c.required && !c.installed).length;
+    } else {
+      check([0, 1, 7].includes(child.status) && child.status === data.exitCode);
+      check(data.verdict === ({0:'pass', 1:'blocked', 7:'inconclusive'})[child.status]);
+      result.doctor = data.verdict;
+    }
+    result[verb + 'Exit'] = child.status;
+  }
+  phase = 'activation';
+  return result;
+}
+
+function operate(action, values, source) {
+  const { prefix, digest, 'previous-digest': previousDigest } = values;
+  const install = action === 'install';
+  phase = 'prefix ancestry';
+  ancestors(prefix);
+  phase = 'prefix and lock';
+  directory(prefix, install);
+  const bin = join(prefix, 'bin');
+  const target = join(bin, 'aigentry');
+  const share = join(prefix, 'share');
+  const root = join(share, 'aigentry');
+  const releases = join(root, 'releases');
+  const receipts = join(root, 'receipts');
+  const lock = join(prefix, '.aigentry-release.lock');
+  fs.mkdirSync(lock, { mode: 0o700 });
+  try {
+    phase = 'installation layout';
+    directory(bin, install);
+    const exists = Boolean(stat(target));
+    const before = exists ? read(target, 0o500) : null;
+    const id = before?.toString().split('\n')[1]?.match(/^# aigentry-v1 ([a-f0-9]{64})$/)?.[1];
+    check(exists ? valid(id) : install);
+    directory(share, install && !exists);
+    for (const dir of [root, releases, receipts]) directory(dir, install && !exists, 0o700);
+
+    function receipt(key) {
+      check(valid(key));
+      const bytes = read(join(receipts, key), 0o400);
+      check(hash(bytes) === key);
+      const record = JSON.parse(bytes);
+      check(valid(record.digest) && (record.previous === null || valid(record.previous)));
+      return { ...record, id: key };
+    }
+    function verify(record) {
+      const tree = snapshot(join(releases, record.digest), 'receipt');
+      check(tree.digest === record.digest);
+      return tree.version;
+    }
+    phase = 'receipt and release integrity';
+    const current = exists ? receipt(id) : null;
+    if (current) {
+      check(before.equals(launcher(releases, current)));
+      check(install || current.digest === digest);
+      const version = verify(current);
+      if (action !== 'rollback' && current.digest === digest) {
+        return { digest, receipt: id, changed: false, ...probe(target, version) };
+      }
+    }
+    let next;
+    if (install) {
+      phase = 'publication';
+      publish(releases, source);
+      const bytes = Buffer.from(JSON.stringify({ digest, previous: id ?? null }));
+      const key = hash(bytes);
+      const path = join(receipts, key);
+      if (!stat(path)) {
+        const staged = stageFile(receipts, bytes, 0o400);
+        try { fs.linkSync(staged, path); }
+        finally { fs.unlinkSync(staged); }
+      }
+      next = receipt(key);
+    } else if (current.previous) {
+      phase = 'previous digest pin';
+      check(valid(previousDigest));
+      next = receipt(current.previous);
+      check(next.digest === previousDigest);
+    } else {
+      phase = 'initial launcher removal';
+      check(values['remove-initial'] === true);
+      check(read(target, 0o500).equals(before));
+      fs.unlinkSync(target);
+      return { digest: null, restoredFrom: id, changed: true };
+    }
+
+    // The launcher is the only mutable pointer. Receipts and releases survive rollback.
+    const version = verify(next);
+    const bytes = launcher(releases, next);
+    const temp = stageFile(bin, bytes, 0o500);
+    try {
+      const health = probe(temp, version);
+      verify(next);
+      check(read(temp, 0o500).equals(bytes));
+      if (exists) {
+        check(read(target, 0o500).equals(before));
+        fs.renameSync(temp, target);
+      } else {
+        // link(2) fails atomically if any directory entry won the race.
+        fs.linkSync(temp, target);
+      }
+      return { digest: next.digest, receipt: next.id, changed: true, ...health };
+    } finally {
+      if (stat(temp)) fs.unlinkSync(temp);
+    }
+  } finally { fs.rmdirSync(lock); }
+}
+
+function main() {
+  phase = 'operator identity';
+  check(uid > 0 && process.geteuid() === uid);
+  phase = 'arguments';
+  const { values, positionals, tokens } = parseArgs({
+    allowPositionals: true, tokens: true,
+    options: {
+      source: { type: 'string' }, prefix: { type: 'string' }, digest: { type: 'string' },
+      'previous-digest': { type: 'string' }, 'remove-initial': { type: 'boolean' }
+    }
+  });
+  const [action] = positionals;
+  check(positionals.length === 1 && ['digest', 'install', 'verify', 'rollback'].includes(action));
+  const previous = values['previous-digest'];
+  const remove = values['remove-initial'] === true;
+  if (action === 'rollback') {
+    check(remove ? previous === undefined : valid(previous));
+  } else {
+    check(previous === undefined && !remove);
+  }
+  const measure = action === 'digest';
+  const needsSource = measure || action === 'install';
+  check(needsSource === (values.source !== undefined));
+  check(tokens.filter(t => t.kind === 'option').length === Object.keys(values).length);
+  if (measure) check(Object.keys(values).length === 1);
+  else check(valid(values.digest) && absolute(values.prefix));
+  let source;
+  if (needsSource) {
+    phase = 'source ancestry';
+    ancestors(values.source);
+    if (!measure) {
+      check(!(values.prefix + '/').startsWith(values.source + '/'));
+      check(!(values.source + '/').startsWith(values.prefix + '/'));
+    }
+    phase = 'source inventory';
+    source = snapshot(values.source);
+    if (measure) return { digest: source.digest, files: source.files.size };
+    phase = 'digest pin';
+    check(source.digest === values.digest);
+  }
+  return operate(action, values, source);
+}
+
+try {
+  process.umask(0o077);
+  console.log(JSON.stringify(main()));
+} catch {
+  console.error('Local release refused. Failed at ' + phase + '.');
+  process.exitCode = 1;
+}

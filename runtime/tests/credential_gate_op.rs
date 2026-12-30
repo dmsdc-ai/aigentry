@@ -24,6 +24,10 @@ use serde_json::{json, Value};
 
 const OP: &str = "credential-gate";
 
+// Cases 8 and 11 share TMPDIR: case 11 makes a folder there whose name case 8
+// would report as left behind, so the two must not overlap.
+static TMPDIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn manifest(parts: &[&str]) -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for part in parts {
@@ -358,6 +362,7 @@ fn case7_a_request_that_asserts_a_permission_is_invalid() {
 /// source proves there is no writer to begin with.
 #[test]
 fn case8_nothing_is_written_by_any_case() {
+    let _guard = TMPDIR_LOCK.lock().expect("the other case failed first");
     let temp = std::env::temp_dir();
     let fixture_before = contents(&fixture_root());
     // TMPDIR is shared with whatever else the runner is doing, so the strict
@@ -521,6 +526,7 @@ fn hostile_root(tag: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn case11_a_walk_of_a_directory_that_is_not_ours_returns() {
+    let _guard = TMPDIR_LOCK.lock().expect("the other case failed first");
     let root = hostile_root("case11");
     let (tx, rx) = std::sync::mpsc::channel();
     let walked = root.clone();

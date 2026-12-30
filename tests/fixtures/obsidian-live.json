@@ -1,0 +1,712 @@
+{
+  "base": {
+    "schemaVersion": 1,
+    "slots": 8,
+    "storeId": "fixture-livevault",
+    "records": [
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9101",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 A",
+          "project": "Fixture",
+          "status": "doing",
+          "priority": "high",
+          "note": "첫 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 B",
+          "project": "Fixture",
+          "status": "doing",
+          "priority": "mid",
+          "note": "충돌이 두 건 있는 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9103",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 C",
+          "project": "Sample",
+          "status": "todo",
+          "priority": "low",
+          "note": "세 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9104",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 D",
+          "project": "Sample",
+          "status": "done",
+          "priority": "mid",
+          "note": "완료된 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "alpha",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 알파",
+          "project": "Fixture",
+          "tags": "test",
+          "body": "알파 노트 본문입니다.",
+          "taskId": "9101"
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "beta",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 베타",
+          "project": "Fixture",
+          "tags": "test, sample",
+          "body": "베타 노트 본문입니다.",
+          "taskId": ""
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "gamma",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 감마",
+          "project": "Sample",
+          "tags": "sample",
+          "body": "감마 노트 본문입니다.",
+          "taskId": "9103"
+        }
+      }
+    ],
+    "conflicts": [
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "slot": 1,
+        "changeId": "chg-a",
+        "base": 1,
+        "head": 1,
+        "body": {
+          "title": "가상 작업 B · 충돌 A",
+          "note": "충돌 A 전용 본문"
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "slot": 2,
+        "changeId": "chg-b",
+        "base": 1,
+        "head": 1,
+        "body": {
+          "title": "가상 작업 B · 충돌 B",
+          "note": "충돌 B 전용 본문"
+        }
+      }
+    ],
+    "sessions": [
+      {
+        "id": "sess-1",
+        "role": "builder",
+        "cli": "fixture-cli",
+        "taskId": "9101",
+        "state": "running",
+        "host": "host-1",
+        "log": [
+          "가상 로그 1"
+        ]
+      },
+      {
+        "id": "sess-2",
+        "role": "tester",
+        "cli": "fixture-cli",
+        "taskId": "9103",
+        "state": "approval",
+        "host": "host-2",
+        "log": [
+          "가상 로그 2"
+        ]
+      },
+      {
+        "id": "sess-3",
+        "role": "reviewer",
+        "cli": "fixture-cli",
+        "taskId": "9102",
+        "state": "hold",
+        "host": "host-1",
+        "log": []
+      }
+    ],
+    "hosts": [
+      {
+        "id": "host-1",
+        "name": "가상 호스트 1",
+        "state": "reachable",
+        "capabilities": [
+          "agent-sessions"
+        ]
+      },
+      {
+        "id": "host-2",
+        "name": "가상 호스트 2",
+        "state": "reachable",
+        "capabilities": []
+      }
+    ],
+    "devices": [
+      {
+        "id": "dev-1",
+        "name": "가상 기기",
+        "role": "desktop",
+        "state": "online",
+        "lastSeen": ""
+      }
+    ],
+    "capabilities": {
+      "sessions": true
+    }
+  },
+  "conflict-removed": {
+    "schemaVersion": 1,
+    "slots": 8,
+    "storeId": "fixture-livevault",
+    "records": [
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9101",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 A",
+          "project": "Fixture",
+          "status": "doing",
+          "priority": "high",
+          "note": "첫 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 B",
+          "project": "Fixture",
+          "status": "doing",
+          "priority": "mid",
+          "note": "충돌이 두 건 있는 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9103",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 C",
+          "project": "Sample",
+          "status": "todo",
+          "priority": "low",
+          "note": "세 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9104",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 D",
+          "project": "Sample",
+          "status": "done",
+          "priority": "mid",
+          "note": "완료된 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "alpha",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 알파",
+          "project": "Fixture",
+          "tags": "test",
+          "body": "알파 노트 본문입니다.",
+          "taskId": "9101"
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "beta",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 베타",
+          "project": "Fixture",
+          "tags": "test, sample",
+          "body": "베타 노트 본문입니다.",
+          "taskId": ""
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "gamma",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 감마",
+          "project": "Sample",
+          "tags": "sample",
+          "body": "감마 노트 본문입니다.",
+          "taskId": "9103"
+        }
+      }
+    ],
+    "conflicts": [
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "slot": 1,
+        "changeId": "chg-a",
+        "base": 1,
+        "head": 1,
+        "body": {
+          "title": "가상 작업 B · 충돌 A",
+          "note": "충돌 A 전용 본문"
+        }
+      }
+    ],
+    "sessions": [
+      {
+        "id": "sess-1",
+        "role": "builder",
+        "cli": "fixture-cli",
+        "taskId": "9101",
+        "state": "running",
+        "host": "host-1",
+        "log": [
+          "가상 로그 1"
+        ]
+      },
+      {
+        "id": "sess-2",
+        "role": "tester",
+        "cli": "fixture-cli",
+        "taskId": "9103",
+        "state": "approval",
+        "host": "host-2",
+        "log": [
+          "가상 로그 2"
+        ]
+      },
+      {
+        "id": "sess-3",
+        "role": "reviewer",
+        "cli": "fixture-cli",
+        "taskId": "9102",
+        "state": "hold",
+        "host": "host-1",
+        "log": []
+      }
+    ],
+    "hosts": [
+      {
+        "id": "host-1",
+        "name": "가상 호스트 1",
+        "state": "reachable",
+        "capabilities": [
+          "agent-sessions"
+        ]
+      },
+      {
+        "id": "host-2",
+        "name": "가상 호스트 2",
+        "state": "reachable",
+        "capabilities": []
+      }
+    ],
+    "devices": [
+      {
+        "id": "dev-1",
+        "name": "가상 기기",
+        "role": "desktop",
+        "state": "online",
+        "lastSeen": ""
+      }
+    ],
+    "capabilities": {
+      "sessions": true
+    }
+  },
+  "task-removed": {
+    "schemaVersion": 1,
+    "slots": 8,
+    "storeId": "fixture-livevault",
+    "records": [
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9101",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 A",
+          "project": "Fixture",
+          "status": "doing",
+          "priority": "high",
+          "note": "첫 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9103",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 C",
+          "project": "Sample",
+          "status": "todo",
+          "priority": "low",
+          "note": "세 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9104",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 D",
+          "project": "Sample",
+          "status": "done",
+          "priority": "mid",
+          "note": "완료된 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "alpha",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 알파",
+          "project": "Fixture",
+          "tags": "test",
+          "body": "알파 노트 본문입니다.",
+          "taskId": "9101"
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "beta",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 베타",
+          "project": "Fixture",
+          "tags": "test, sample",
+          "body": "베타 노트 본문입니다.",
+          "taskId": ""
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "gamma",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 감마",
+          "project": "Sample",
+          "tags": "sample",
+          "body": "감마 노트 본문입니다.",
+          "taskId": "9103"
+        }
+      }
+    ],
+    "conflicts": [],
+    "sessions": [
+      {
+        "id": "sess-1",
+        "role": "builder",
+        "cli": "fixture-cli",
+        "taskId": "9101",
+        "state": "running",
+        "host": "host-1",
+        "log": [
+          "가상 로그 1"
+        ]
+      },
+      {
+        "id": "sess-2",
+        "role": "tester",
+        "cli": "fixture-cli",
+        "taskId": "9103",
+        "state": "approval",
+        "host": "host-2",
+        "log": [
+          "가상 로그 2"
+        ]
+      }
+    ],
+    "hosts": [
+      {
+        "id": "host-1",
+        "name": "가상 호스트 1",
+        "state": "reachable",
+        "capabilities": [
+          "agent-sessions"
+        ]
+      },
+      {
+        "id": "host-2",
+        "name": "가상 호스트 2",
+        "state": "reachable",
+        "capabilities": []
+      }
+    ],
+    "devices": [
+      {
+        "id": "dev-1",
+        "name": "가상 기기",
+        "role": "desktop",
+        "state": "online",
+        "lastSeen": ""
+      }
+    ],
+    "capabilities": {
+      "sessions": true
+    }
+  },
+  "duplicate-session": {
+    "schemaVersion": 1,
+    "slots": 8,
+    "storeId": "fixture-livevault",
+    "records": [
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9101",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 A",
+          "project": "Fixture",
+          "status": "doing",
+          "priority": "high",
+          "note": "첫 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 B",
+          "project": "Fixture",
+          "status": "doing",
+          "priority": "mid",
+          "note": "충돌이 두 건 있는 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9103",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 C",
+          "project": "Sample",
+          "status": "todo",
+          "priority": "low",
+          "note": "세 번째 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9104",
+        "revision": 1,
+        "body": {
+          "title": "가상 작업 D",
+          "project": "Sample",
+          "status": "done",
+          "priority": "mid",
+          "note": "완료된 가상 작업입니다."
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "alpha",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 알파",
+          "project": "Fixture",
+          "tags": "test",
+          "body": "알파 노트 본문입니다.",
+          "taskId": "9101"
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "beta",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 베타",
+          "project": "Fixture",
+          "tags": "test, sample",
+          "body": "베타 노트 본문입니다.",
+          "taskId": ""
+        }
+      },
+      {
+        "source": "current",
+        "kind": "note",
+        "id": "gamma",
+        "revision": 1,
+        "body": {
+          "title": "가상 노트 감마",
+          "project": "Sample",
+          "tags": "sample",
+          "body": "감마 노트 본문입니다.",
+          "taskId": "9103"
+        }
+      }
+    ],
+    "conflicts": [
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "slot": 1,
+        "changeId": "chg-a",
+        "base": 1,
+        "head": 1,
+        "body": {
+          "title": "가상 작업 B · 충돌 A",
+          "note": "충돌 A 전용 본문"
+        }
+      },
+      {
+        "source": "current",
+        "kind": "task",
+        "id": "9102",
+        "slot": 2,
+        "changeId": "chg-b",
+        "base": 1,
+        "head": 1,
+        "body": {
+          "title": "가상 작업 B · 충돌 B",
+          "note": "충돌 B 전용 본문"
+        }
+      }
+    ],
+    "sessions": [
+      {
+        "id": "sess-1",
+        "role": "builder",
+        "cli": "fixture-cli",
+        "taskId": "9101",
+        "state": "running",
+        "host": "host-1",
+        "log": [
+          "가상 로그 1"
+        ]
+      },
+      {
+        "id": "sess-2",
+        "role": "tester",
+        "cli": "fixture-cli",
+        "taskId": "9103",
+        "state": "approval",
+        "host": "host-2",
+        "log": [
+          "가상 로그 2"
+        ]
+      },
+      {
+        "id": "sess-3",
+        "role": "reviewer",
+        "cli": "fixture-cli",
+        "taskId": "9102",
+        "state": "hold",
+        "host": "host-1",
+        "log": []
+      },
+      {
+        "id": "sess-1",
+        "role": "duplicate",
+        "cli": "fixture-cli",
+        "taskId": "9101",
+        "state": "running",
+        "host": "host-1",
+        "log": [
+          "가상 로그 1"
+        ]
+      }
+    ],
+    "hosts": [
+      {
+        "id": "host-1",
+        "name": "가상 호스트 1",
+        "state": "reachable",
+        "capabilities": [
+          "agent-sessions"
+        ]
+      },
+      {
+        "id": "host-2",
+        "name": "가상 호스트 2",
+        "state": "reachable",
+        "capabilities": []
+      }
+    ],
+    "devices": [
+      {
+        "id": "dev-1",
+        "name": "가상 기기",
+        "role": "desktop",
+        "state": "online",
+        "lastSeen": ""
+      }
+    ],
+    "capabilities": {
+      "sessions": true
+    }
+  },
+  "empty": {
+    "schemaVersion": 1,
+    "slots": 0,
+    "storeId": "fixture-livevault",
+    "records": [],
+    "conflicts": [],
+    "sessions": [],
+    "hosts": [],
+    "devices": [],
+    "capabilities": {
+      "sessions": true
+    }
+  }
+}

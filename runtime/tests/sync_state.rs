@@ -13,8 +13,8 @@
 //! exclusive writer is P7 and is not in this cut.
 
 use aigentry_runtime::sync_state::{
-    decide, dispatch, resolve_token, Decision, Document, Facts, Observed, Seq, Slot, Token,
-    TokenAnswer,
+    decide, dispatch, resolve_token, Decision, Document, Facts, Observed, Recovery, Seq, Slot,
+    Token, TokenAnswer,
 };
 use serde_json::json;
 
@@ -51,6 +51,7 @@ fn healthy() -> Facts {
         by_seq: Observed::Absent,
         committed_identity: Observed::NotObserved,
         discarded: Observed::Present(Vec::new()),
+        recovery: Observed::Absent,
     }
 }
 
@@ -489,4 +490,299 @@ fn f1_a_layout_nobody_observed_is_not_the_supported_one() {
             "an unobserved layout was read as the one supported value"
         );
     }
+}
+
+// ------------------------------------------------------ reviewed recovery
+
+/// The held document has `d:beta` approved again and still quarantined. The
+/// document offered next to it is the recovery that was reviewed.
+fn recovery() -> Recovery {
+    Recovery {
+        device: "d:beta".into(),
+        status: "approved".into(),
+        quarantined: true,
+        head: 4,
+        held_seq: Seq(4),
+        held: identity(b'h'),
+        started_from: identity(b'h'),
+        produced: identity(b'a'),
+        rebuilt: identity(b'a'),
+    }
+}
+
+fn reviewed(recovery: Recovery) -> Facts {
+    Facts {
+        discarded: Observed::Present(vec!["d:beta".into(), "d:gamma".into()]),
+        recovery: Observed::Present(recovery),
+        ..healthy()
+    }
+}
+
+fn admitting(devices: &[&str]) -> Document {
+    Document {
+        admits: Observed::Present(devices.iter().map(|d| d.to_string()).collect()),
+        ..doc(5)
+    }
+}
+
+fn reversed(device: &str) -> Decision {
+    Decision::RefuseDiscardedStateReversed {
+        device: device.into(),
+    }
+}
+
+#[test]
+fn a_reviewed_recovery_of_exactly_the_named_device_may_commit() {
+    let offered = admitting(&["d:alpha", "d:beta"]);
+    let commit = Decision::Commit {
+        base: 4,
+        seq: Seq(5),
+    };
+    assert_eq!(decide(&reviewed(recovery()), &offered), commit);
+    let compact = Facts {
+        layout: Observed::Present(2),
+        ..reviewed(recovery())
+    };
+    assert_eq!(decide(&compact, &offered), commit);
+
+    // The same document without the recovery is refused, as it always was.
+    let raw = Facts {
+        recovery: Observed::Absent,
+        ..reviewed(recovery())
+    };
+    assert_eq!(decide(&raw, &offered), reversed("d:beta"));
+}
+
+#[test]
+fn a_recovery_with_one_value_out_of_place_is_refused() {
+    type Change = fn(&mut Recovery);
+    let offered = admitting(&["d:alpha", "d:beta"]);
+    let cases: [(&str, Change); 13] = [
+        ("revoked", |r| r.status = "revoked".into()),
+        ("revoking", |r| r.status = "revoking".into()),
+        ("not quarantined", |r| r.quarantined = false),
+        ("an older head", |r| r.head = 3),
+        ("a later head", |r| r.head = 5),
+        ("an older sequence", |r| r.held_seq = Seq(3)),
+        ("a later sequence", |r| r.held_seq = Seq(5)),
+        ("the last sequence", |r| r.held_seq = Seq(u64::MAX)),
+        ("another held document", |r| r.held = identity(b'x')),
+        ("another start", |r| r.started_from = identity(b'x')),
+        ("another product", |r| r.produced = identity(b'x')),
+        ("another rebuilt document", |r| r.rebuilt = identity(b'x')),
+        ("another device", |r| r.device = "d:gamma".into()),
+    ];
+    for (why, change) in cases {
+        let mut wrong = recovery();
+        change(&mut wrong);
+        let answer = decide(&reviewed(wrong), &offered);
+        assert_eq!(answer, reversed("d:beta"), "{why}");
+    }
+
+    let facts = reviewed(recovery());
+    // The document was changed after it was offered.
+    let changed = Document {
+        identity: identity(b'x'),
+        ..offered.clone()
+    };
+    assert_eq!(decide(&facts, &changed), reversed("d:beta"));
+    // It is not the next sequence.
+    let skipped = Document {
+        seq: Seq(6),
+        ..offered
+    };
+    assert_eq!(decide(&facts, &skipped), reversed("d:beta"));
+}
+
+#[test]
+fn a_recovery_covers_one_device_and_only_the_named_one() {
+    let facts = reviewed(recovery());
+    // A second blocked device came along, or it is the only one.
+    let both = admitting(&["d:beta", "d:gamma"]);
+    assert_eq!(decide(&facts, &both), reversed("d:gamma"));
+    let gamma = admitting(&["d:gamma"]);
+    assert_eq!(decide(&facts, &gamma), reversed("d:gamma"));
+    // A recovery that lifts nothing is not one.
+    let alpha = admitting(&["d:alpha"]);
+    assert_eq!(decide(&facts, &alpha), reversed("d:beta"));
+    assert_eq!(decide(&facts, &doc(5)), reversed("d:beta"));
+    let nobody_held = Facts {
+        discarded: Observed::Present(Vec::new()),
+        ..reviewed(recovery())
+    };
+    let beta = admitting(&["d:beta"]);
+    assert_eq!(decide(&nobody_held, &beta), reversed("d:beta"));
+}
+
+#[test]
+fn a_recovery_that_was_not_observed_in_full_is_not_decided() {
+    let offered = admitting(&["d:beta"]);
+    let unseen = Facts {
+        recovery: Observed::NotObserved,
+        ..reviewed(recovery())
+    };
+    let undecided = Decision::CannotDecide {
+        missing: "the reviewed recovery",
+    };
+    assert_eq!(decide(&unseen, &offered), undecided);
+    assert_eq!(decide(&unseen, &doc(5)), undecided);
+    let blind = Facts {
+        discarded: Observed::NotObserved,
+        ..reviewed(recovery())
+    };
+    assert_eq!(
+        decide(&blind, &offered),
+        Decision::CannotDecide {
+            missing: "the discarded device state"
+        }
+    );
+    assert_eq!(decide(&blind, &doc(5)), reversed("d:beta"));
+}
+
+#[test]
+fn a_recovery_does_not_get_ahead_of_the_other_checks() {
+    let offered = admitting(&["d:beta"]);
+    let moved = Facts {
+        head: Observed::Present(5),
+        ..reviewed(recovery())
+    };
+    assert_eq!(
+        decide(&moved, &offered),
+        Decision::RefuseMovedHead {
+            expected: 4,
+            observed: 5
+        }
+    );
+    let landed = Facts {
+        last_seq: Observed::Present(Seq(5)),
+        ..reviewed(recovery())
+    };
+    assert_eq!(
+        decide(&landed, &offered),
+        Decision::RefuseStaleSequence {
+            offered: Seq(5),
+            committed: Seq(5)
+        }
+    );
+    let shared = Facts {
+        isolated: Observed::Present(false),
+        ..reviewed(recovery())
+    };
+    assert_eq!(decide(&shared, &offered), Decision::RefuseNonIsolatedStore);
+}
+
+/// An ordinary request has eight facts and no `recovery`. A ninth fact is read
+/// whole or not at all.
+#[test]
+fn the_wire_takes_a_recovery_only_whole() {
+    let ask = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut request = json!({
+            "document": { "seq": 5, "digest": digest(b'a'), "identity": identity(b'a'),
+                "admits": { "observed": true, "admits": ["d:beta"] } },
+            "facts": {
+                "layout": { "observed": true, "layout": 1 },
+                "isolated": { "observed": true, "isolated": true },
+                "expectedHead": { "observed": true, "expectedHead": 4 },
+                "head": { "observed": true, "head": 4 },
+                "lastSeq": { "observed": true, "lastSeq": 4 },
+                "bySeq": { "observed": true, "bySeq": null },
+                "committedIdentity": { "observed": true, "committedIdentity": null },
+                "discarded": { "observed": true, "discarded": ["d:beta"] },
+                "recovery": { "observed": true, "recovery": {
+                    "device": "d:beta", "status": "approved", "quarantined": true,
+                    "head": 4, "heldSeq": 4,
+                    "held": identity(b'h'), "startedFrom": identity(b'h'),
+                    "produced": identity(b'a'), "rebuilt": identity(b'a')
+                } }
+            }
+        });
+        change(&mut request);
+        dispatch(&request)
+    };
+    let malformed = Err("sync/facts-malformed");
+
+    assert_eq!(
+        ask(&|_| {}),
+        Ok(json!({ "decision": "commit", "base": 4, "seq": 5 }))
+    );
+    let refused = Ok(json!({
+        "decision": "refuse-discarded-state-reversed", "detail": { "device": "d:beta" }
+    }));
+    // No ninth fact, as an adapter without recoveries asks.
+    let without = |request: &mut serde_json::Value| {
+        let facts = request["facts"].as_object_mut();
+        facts.unwrap().remove("recovery");
+    };
+    assert_eq!(ask(&without), refused);
+    assert_eq!(
+        ask(&|request| {
+            without(request);
+            request["document"]["admits"]["admits"] = json!([]);
+        }),
+        Ok(json!({ "decision": "commit", "base": 4, "seq": 5 }))
+    );
+    assert_eq!(
+        ask(&|request| request["facts"]["recovery"]["recovery"] = json!(null)),
+        refused
+    );
+    assert_eq!(
+        ask(&|request| request["facts"]["recovery"] = json!({ "observed": false })),
+        Ok(json!({
+            "decision": "cannot-decide", "detail": { "missing": "the reviewed recovery" }
+        }))
+    );
+
+    for (member, wrong) in [
+        ("device", json!(7)),
+        ("status", json!(true)),
+        ("quarantined", json!("true")),
+        ("head", json!("4")),
+        ("heldSeq", json!(-1)),
+        ("held", json!("h")),
+        ("startedFrom", json!(null)),
+        ("produced", json!(identity(b'a').to_uppercase())),
+        ("rebuilt", json!(digest(b'a'))),
+    ] {
+        assert_eq!(
+            ask(&|request| request["facts"]["recovery"]["recovery"][member] = wrong.clone()),
+            malformed,
+            "{member} with the wrong value"
+        );
+        assert_eq!(
+            ask(&|request| {
+                let members = request["facts"]["recovery"]["recovery"].as_object_mut();
+                members.unwrap().remove(member);
+            }),
+            malformed,
+            "{member} missing"
+        );
+    }
+    for shape in [json!(true), json!("d:beta"), json!(["d:beta"]), json!({})] {
+        assert_eq!(
+            ask(&|request| request["facts"]["recovery"]["recovery"] = shape.clone()),
+            malformed,
+            "{shape}"
+        );
+    }
+    assert_eq!(
+        ask(&|request| request["facts"]["recovery"]["recovery"]["reviewedBy"] = json!("owner")),
+        malformed,
+        "a reviewer's name is not a fact"
+    );
+    assert_eq!(
+        ask(&|request| {
+            without(request);
+            request["facts"]["recovered"] = json!({ "observed": false });
+        }),
+        malformed,
+        "another ninth fact"
+    );
+    // A blocked device that is not text must not make the list look shorter.
+    assert_eq!(
+        ask(&|request| {
+            without(request);
+            request["facts"]["discarded"]["discarded"] = json!([7]);
+        }),
+        malformed
+    );
 }

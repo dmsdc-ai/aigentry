@@ -6,13 +6,14 @@
 // condition (C07-X, C08-R, B07-X, H07-X).
 //
 // Highest surface that exists: the `session-check` op for identity and
-// readiness, and the `downgrade-decide` op for the cancelled-approval half. A
-// real login, a real occupied service and a real HTTP origin are external
-// systems and are recorded as not reachable offline.
+// readiness, the `downgrade-decide` op for the cancelled-approval half, the
+// `credential-gate` and `http-request` ops for a refused request, and the app
+// server's own request guards. A real login and a real occupied service are
+// external systems and are recorded as not reachable offline.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { op } from './_harness.mjs';
+import { load, op } from './_harness.mjs';
 import { facts } from './_facts.mjs';
 
 const EXPECTED = {
@@ -72,30 +73,55 @@ test('E2E14 step 4 — a cancelled approval leaves the current state active', ()
 });
 
 // Not reachable offline, recorded rather than simulated: a missing login
-// against a real account, a real service already holding the port, and an HTTP
-// request from a disallowed origin. Missing: an auth surface (no op, adapter or
-// command performs or reports a login), a service to occupy, and an HTTP
-// listener — the HTTP compat evidence is recorded fixtures, not a live origin.
-//
-// Steps 5 and 6 are recorded below rather than left out of the table.
+// against a real account and a real service already holding the port. No
+// listener is opened below either: the origin violation is measured on the
+// engine's admission verdict and on the server's guards, not on a socket.
 
-// ── E2E14 steps 5 and 6 · the refusal half only ────────────────────────────
-// Both rows stay NOT REACHABLE deliberately: only the refusal half exists, and
-// no real account, no listener and no second surface exist here. Each case
-// below records *what is missing* and fails the table if the gap ever closes
-// silently — it never asserts the step as passed.
+// ── E2E14 steps 5 and 6 · a refused request ────────────────────────────────
 
-// Re-measured: the credential half of this step is reachable now. The engine
-// answers `credential-gate`, so "a refused request restarts nothing" can be
-// observed on that surface instead of pinned. The HTTP origin half is still
-// absent and stays a tripwire inside the case.
+/**
+ * One sound `/api/change` request, as the engine reads it. `observed` is what
+ * the caller wrote, so a case changes only the header it is about and the
+ * engine, not this file, decides whether that is allowed.
+ *
+ * The listener facts are stated dummies: no listener is opened, and step 5
+ * shows that a request without them is not admitted.
+ */
+const request = (observed = {}) => ({
+  listener_binding: {
+    lease_generation: 1, local_addr: '127.0.0.1:8787', accepted_peer_addr: '127.0.0.1:52001',
+  },
+  held_lease_generation: 1,
+  bound_local_addr: '127.0.0.1:8787',
+  observed: {
+    method: 'POST',
+    path: '/api/change',
+    authority: '127.0.0.1:8787',
+    origin: 'http://127.0.0.1:8787',
+    headers: { 'x-aigentry-change': 'c1' },
+    body_shape: 'change',
+    ...observed,
+  },
+  binding: { change_id: 'c1', body_digest: 'd1', published: [], base: 'r0', head: 'r0' },
+});
+
+/** The engine's admission verdict: a classification, never an authority. */
+function admission(payload = request()) {
+  const answer = op('http-request', payload);
+  assert.ok(answer.result, JSON.stringify(answer));
+  assert.equal(answer.result.admission_is_not_authority, true, JSON.stringify(answer.result));
+  return answer.result;
+}
+
+const unconfirmedCredential = () => op('credential-gate', {
+  surface: 'cli',
+  observed: { identity: {}, credential: { rejected: false } },
+}).result;
+
 test('E2E14 step 5 — a refused request restarts nothing', () => {
   // A stated identity with a credential nothing has rejected is still refused:
   // nothing in this tree can confirm it.
-  const answer = op('credential-gate', {
-    surface: 'cli',
-    observed: { identity: {}, credential: { rejected: false } },
-  }).result;
+  const answer = unconfirmedCredential();
   assert.equal(answer.state, 'refused');
   assert.equal(answer.refusal, 'credential_gate/identity_unconfirmed');
   assert.ok(answer.facts.includes('no_verifier_in_this_tree'), JSON.stringify(answer.facts));
@@ -110,18 +136,76 @@ test('E2E14 step 5 — a refused request restarts nothing', () => {
   // Asking the gate to agree rather than to read facts is refused outright.
   assert.equal(op('credential-gate', { surface: 'cli', permitted: true }).error,
     'credential_gate/invalid_request');
-  // The HTTP origin half is still not reachable: no listener and no surface.
-  assert.equal(op('http-request', { listener_observed: false }).error, 'unknown_op',
-    'if http-request answers, the HTTP half of step 5 is reachable and must be measured too');
+  // The HTTP half: a request from another origin is refused, and the refusal
+  // never reaches the writer.
+  const crossSite = admission(request({ origin: 'http://other.example' }));
+  assert.equal(crossSite.outcome, 'refused', JSON.stringify(crossSite));
+  assert.equal(crossSite.admitted, false);
+  assert.deepEqual(crossSite.reasons, ['http_request/origin_not_allowed']);
+  assert.equal(crossSite.status, 403);
+  assert.equal(crossSite.would_reach_writer, false, 'a refused request would reach the writer');
+  // The same shape check as above: no key that can start or restart anything,
+  // and none that says the writer was reached.
+  assert.deepEqual(Object.keys(crossSite).sort(), ['admission_is_not_authority', 'admitted',
+    'conflict_retained', 'outcome', 'reasons', 'retracts_change', 'section', 'status',
+    'step_reached', 'would_reach_writer']);
+  // A request cannot state its own authorisation, whatever it says.
+  for (const authorised of [true, false]) {
+    assert.equal(op('http-request', { ...request(), authorised }).error,
+      'http_request/authorisation_in_request');
+  }
+  // And a request no listener was observed for is a named gap, not a pass.
+  const unheard = admission({ ...request(), listener_binding: null });
+  assert.equal(unheard.outcome, 'gap', JSON.stringify(unheard));
+  assert.equal(unheard.admitted, false);
+  assert.deepEqual(unheard.reasons, ['http_request/no_listener_observed']);
+  assert.equal(unheard.status, null);
+  assert.equal(unheard.would_reach_writer, false);
 });
 
-test('E2E14 step 6 — the refusal vocabulary is one meaning across the surfaces', () => {
-  // Comparing a vocabulary needs two surfaces that both refuse. The second one
-  // — an authenticated HTTP surface — does not exist, so there is nothing to
-  // compare the engine's refusals against.
-  assert.equal(op('http-request', {}).error, 'unknown_op',
-    'a second refusing surface appeared; step 6 must be re-measured');
-  const refusal = op('session-check', {});
-  assert.ok(refusal.error !== undefined || refusal.result !== undefined,
-    'session-check must still answer, so the engine half of the vocabulary exists');
+test('E2E14 step 6 — the refusal vocabulary is one meaning across the surfaces', async () => {
+  // Two surfaces refuse an HTTP request: the engine's admission verdict and the
+  // guards the app server runs before it routes anything. One cause must mean
+  // one status on both. The guards are the product's own functions, called on
+  // the header record they read.
+  const { requireOrigin, requireSameOrigin } = await load('apps/server/http.mjs');
+  const port = 8787;
+  const guarded = (headers) => {
+    const req = {
+      headers: { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, 'x-aigentry': '1', ...headers },
+    };
+    try {
+      requireSameOrigin(req, requireOrigin(req, port));
+      return 200;
+    } catch (error) {
+      return error.status;
+    }
+  };
+
+  // The sound request passes both, so neither refuses everything.
+  const sound = admission();
+  assert.equal(sound.admitted, true, JSON.stringify(sound));
+  assert.equal(sound.status, 200);
+  assert.deepEqual(sound.reasons, []);
+  assert.equal(guarded({}), 200, 'the server refuses its own origin');
+
+  for (const [cause, stated, headers, refusal, status] of [
+    ['a foreign host', { authority: 'other.example' }, { host: 'other.example' },
+      'http_request/host_not_allowed', 421],
+    ['no host at all', { authority: '' }, { host: undefined },
+      'http_request/host_not_allowed', 400],
+    ['another origin', { origin: 'http://other.example' }, { origin: 'http://other.example' },
+      'http_request/origin_not_allowed', 403],
+  ]) {
+    const verdict = admission(request(stated));
+    assert.equal(verdict.outcome, 'refused', `${cause}: ${JSON.stringify(verdict)}`);
+    assert.deepEqual(verdict.reasons, [refusal], cause);
+    assert.equal(verdict.would_reach_writer, false, cause);
+    assert.equal(verdict.status, status, `${cause}: the engine`);
+    assert.equal(guarded(headers), status, `${cause}: the server`);
+  }
+
+  // And an unconfirmed identity is one word on both engine gates.
+  const identity = op('session-check', { action: 'submit', expected: EXPECTED, observed: null }).result;
+  assert.equal(unconfirmedCredential().refusal, `credential_gate/${identity.reason}`);
 });

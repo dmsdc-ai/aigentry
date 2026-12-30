@@ -55,3 +55,55 @@ describe('summarize: what it said before the path rule, it still says', () => {
     assert.equal(summarize(['ct'], root).code, 2);
   });
 });
+
+// Five journeys are out of reach, and the assertion of each is that its gap is still there. So the log
+// says 90 of 90, and the common table showed that as 90 journeys passed and none out of reach.
+describe('summarize: the log of the journeys counts assertions, and says so', () => {
+  const log = (name, totals) => {
+    fs.writeFileSync(path.join(root, name), Object.entries(totals).map(([kind, count]) => `# ${kind} ${count}\n`).join(''));
+    return name;
+  };
+  const MIXED = log('mixed.log', { tests: 21, suites: 0, pass: 11, fail: 1, cancelled: 2, skipped: 3, todo: 4 });
+
+  for (const [what, file, code, ...counts] of [
+    ['a whole run', log('whole.log', { tests: 90, pass: 90, fail: 0, cancelled: 0, skipped: 0, todo: 0 }), 0, 90, 0, 0, 0, 0],
+    ['one of everything', MIXED, 1, 11, 1, 3, 2, 4],
+    // This tool fails no suite for these two. The verdict on the next line of the step does.
+    ['cancelled and todo', log('late.log', { tests: 8, pass: 5, fail: 0, cancelled: 2, skipped: 0, todo: 1 }), 0, 5, 0, 0, 2, 1],
+    ['a log without the other totals', log('short.log', { tests: 3, pass: 3 }), 0, 3, 0, 0, 0, 0],
+    ['an empty run', 'empty.log', 1, 0, 0, 0, 0, 0],
+  ]) {
+    it(`${what}: one table, every count under its name, and the exit of any other suite`, () => {
+      const r = summarize(['journeys', file], root);
+      const [head, rule = [], ...rows] = r.out.trim().split('\n').map((line) => line.slice(2, -2).split(' | '));
+      assert.deepEqual(head, ['TAP assertions', 'passed', 'failed', 'skipped', 'cancelled', 'todo']);
+      assert.equal(rule.length, head.length);
+      assert.ok(rule.every((cell) => /^:?-+:?$/.test(cell)), r.out);
+      assert.deepEqual(rows, [['journeys', ...counts.map(String)]]);
+      const other = summarize(['ct', file], root);
+      assert.equal(r.code, code);
+      assert.equal(other.code, code);
+      assert.equal(r.err, other.err.replace(/^ct:/, 'journeys:'));
+    });
+  }
+
+  it('leaves the table of every other suite as it was, to the byte', () => {
+    for (const suite of ['ct', 'acceptance', 'compat-all-linux', 'journeys-next']) {
+      assert.deepEqual(summarize([suite, MIXED], root), {
+        code: 1,
+        out: '| suite | passed | failed | skipped | not reachable |\n'
+          + '| --- | ---: | ---: | ---: | ---: |\n'
+          + `| ${suite} | 11 | 1 | 3 | 6 |\n`,
+        err: '',
+      });
+    }
+  });
+
+  it('refuses a missing log and a missing argument as before, and prints no table', () => {
+    for (const [code, ...rest] of [[3, 'nothing.log'], [3, '../summarize-outside.log'], [2]]) {
+      const r = summarize(['journeys', ...rest], root);
+      assert.equal(r.code, code);
+      assert.equal(r.out, '');
+    }
+  });
+});

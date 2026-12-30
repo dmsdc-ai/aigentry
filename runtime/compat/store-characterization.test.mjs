@@ -15,19 +15,31 @@
  * a private temp root that is removed when the suite ends. No real store, no
  * network, no production queue is touched.
  *
+ * Windows has no POSIX owner or permission bits and flushes no directory. There
+ * `support/legacy-posix.mjs` models them for the captured store; its header lists
+ * every stand-in. A pass over that model is marked and counted apart from the
+ * `WIN-NATIVE` cases, which assert what Windows itself answers. See "Windows" in
+ * README.md.
+ *
  * Side artifact: the final test writes `snapshot.json` into AIGENTRY_SNAPSHOT_OUT
  * (default: the suite's private temp root, removed on exit) - a
  * minimal synthetic snapshot (dense history, delta-encoded second version,
  * conflict copy, active checkpoint) for later Rust reader cases. It contains no
  * filesystem paths.
  */
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs';
+import { mkdirSync as hostMkdirSync } from 'node:fs';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { join, posix, resolve, toNamespacedPath } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { asOtherUser, capturedUrl, fs, getuid } from './support/legacy-posix.mjs';
+import { windowsEvidence } from './support/windows-evidence.mjs';
+
+const evidence = windowsEvidence('store', nodeTest);
+const { test } = evidence; // node:test itself, except on Windows
 
 // --- module under characterization -----------------------------------------
 
@@ -39,7 +51,7 @@ assert.ok(
 const STORE_MODULE = join(WORK, 'modules', 'tasks', 'store.mjs');
 assert.ok(fs.existsSync(STORE_MODULE), 'AIGENTRY_WORK_FIXTURE has no modules/tasks/store.mjs');
 
-const storeModule = await import(pathToFileURL(STORE_MODULE).href);
+const storeModule = await import(capturedUrl(STORE_MODULE));
 const { openStore } = storeModule;
 
 // --- local helpers (independent of the module under test) -------------------
@@ -105,6 +117,45 @@ function rewriteEntry(directory, json, { reDigest = true } = {}) {
 
 const messageOf = error => String(error?.message ?? error);
 
+/**
+ * How many keys and values of a JSON text hold a local path, in any spelling. They
+ * are decoded first: JSON doubles every backslash, so a search in the raw text
+ * never finds a Windows path. The answer is a number, so a failure prints no path.
+ */
+function localPathCount(text, places) {
+  const plain = value => value.replace(/[\\/]+/g, '/').toLowerCase();
+  const known = places.map(place => plain(resolve(place)));
+  const spellings = [
+    /\\/,                             // native, extended, share: the artifact has no backslash at all
+    /(^|[^a-z0-9])[a-z]:\//i,        // a drive with forward slashes
+    /\bfile:\//i,
+    /\/(users|home)(\/|$)/i,
+  ];
+  const holdsPath = value => spellings.some(spelling => spelling.test(value))
+    || known.some(place => plain(value).includes(place));
+  let count = 0;
+  JSON.parse(text, (key, value) => {
+    if (holdsPath(key)) count += 1;
+    if (typeof value === 'string' && holdsPath(value)) count += 1;
+    return value;
+  });
+  return count;
+}
+
+/** Invented local paths. Each rule above has at least one that only it finds. No real place or account. */
+const INVENTED_PATHS = [
+  'C:\\Users\\synthetic\\Temp',
+  'c:\\users\\synthe~1\\temp',
+  '\\\\?\\C:\\Users\\synthetic',
+  '\\\\?\\UNC\\server\\share\\synthetic',
+  '\\\\server\\share\\synthetic',
+  'C:/Users/synthetic/Temp',
+  'D:/synthetic/temp',
+  'file:///srv/synthetic%20name',
+  posix.join('/', 'Users', 'synthetic'),
+  posix.join('/', 'home', 'synthetic'),
+];
+
 // ===========================================================================
 // 1. Interface surface (C02 / S4 "receipt" row, G01 output shape)
 // ===========================================================================
@@ -157,7 +208,9 @@ describe('CH-OPEN openStore modes (G01, G01-B)', () => {
     const stat = fs.lstatSync(path);
     assert.ok(stat.isDirectory());
     assert.equal(stat.mode & 0o7777, 0o700);
-    assert.equal(stat.uid, process.getuid());
+    evidence.modelled('CH-OPEN-01 root mode');
+    assert.equal(stat.uid, getuid());
+    evidence.modelled('CH-OPEN-01 root owner');
   });
 
   test('CH-OPEN-02 existing refuses a missing root and creates nothing', () => {
@@ -204,6 +257,7 @@ describe('CH-OPEN openStore modes (G01, G01-B)', () => {
     fs.chmodSync(path, 0o755);
     assert.throws(() => openStore(path, { openMode: 'existing' }),
       /Task store path has unsafe permissions/);
+    evidence.modelled('CH-OPEN-07 loosened root refused');
     fs.chmodSync(path, 0o700);
   });
 
@@ -244,6 +298,7 @@ describe('CH-APPLY change, receipt and duplicate (C02)', () => {
       durable: true,
       duplicate: false,
     });
+    evidence.modelled('CH-APPLY-01 receipt says durable');
     assert.ok(Object.isFrozen(receipt));
   });
 
@@ -253,8 +308,10 @@ describe('CH-APPLY change, receipt and duplicate (C02)', () => {
     const stored = readStoredEntry(path, 1);
     assert.equal(stored.prefix, sha256(stored.json));
     assert.equal(stored.value.digest, receipt.digest);
+    evidence.modelled('CH-APPLY-02 receipt after the stored bytes');
     assert.equal(fs.lstatSync(entryPath(slotDir(path, 1))).mode & 0o7777, 0o600);
     assert.equal(fs.lstatSync(slotDir(path, 1)).mode & 0o7777, 0o700);
+    evidence.modelled('CH-APPLY-02 entry and slot modes');
   });
 
   test('CH-APPLY-03 snapshot records and history rows have fixed shapes', () => {
@@ -367,6 +424,7 @@ describe('CH-CONFLICT stale base is preserved, never lost', () => {
     assert.equal(conflict.head, 1);
     assert.equal(conflict.slot, 2);
     assert.equal(conflict.durable, true);
+    evidence.modelled('CH-CONFLICT-01 receipt says durable');
   });
 
   test('CH-CONFLICT-02 the committed record survives and the rejected body is retained', () => {
@@ -624,6 +682,7 @@ describe('CH-COMPACT checkpoint retires slots, never facts', () => {
     assert.equal(result.compacted, true);
     assert.equal(result.verified, true);
     assert.equal(result.durable, true);
+    evidence.modelled('CH-COMPACT-01 result says durable');
     assert.equal(result.checkpoint, 3);
     assert.equal(result.slots, 4);
     assert.equal(result.retained, 1);
@@ -798,6 +857,7 @@ describe('CH-CORRUPT fail closed on damaged data', () => {
     const { path, store } = threeSlots('entry-mode');
     fs.chmodSync(entryPath(slotDir(path, 2)), 0o644);
     assert.throws(() => store.snapshot(), /Task store path has unsafe permissions/);
+    evidence.modelled('CH-CORRUPT-08 loosened entry refused');
     fs.chmodSync(entryPath(slotDir(path, 2)), 0o600);
   });
 
@@ -1009,6 +1069,76 @@ describe('CH-ARTIFACT synthetic snapshot for later reader cases', () => {
     const text = JSON.stringify(artifact, null, 2) + '\n';
     assert.equal(text.includes(os.tmpdir()), false, 'artifact must not carry filesystem paths');
     assert.equal(text.includes('/Users'), false, 'artifact must not carry private paths');
+
+    const places = [os.tmpdir(), TMP_ROOT, WORK];
+    // First plant paths: a search that finds none of them proves nothing below.
+    const planted = [
+      ...INVENTED_PATHS,
+      ...places.flatMap(place => [resolve(place), toNamespacedPath(resolve(place)), pathToFileURL(place).href]),
+    ];
+    for (const [index, local] of planted.entries()) {
+      const holders = { value: { local }, key: { [local]: 1 }, nested: { json: JSON.stringify({ local }) } };
+      for (const [form, extra] of Object.entries(holders)) {
+        assert.equal(localPathCount(JSON.stringify({ ...artifact, extra }), places), 1,
+          `planted path ${index} must be found as ${form}`);
+      }
+    }
+    assert.equal(localPathCount(text, places), 0, 'artifact must not carry a local path in any spelling');
     fs.writeFileSync(target, text);
   });
 });
+
+// ===========================================================================
+// 12. Windows only: what the host itself answers, and what the model must refuse
+// ===========================================================================
+
+if (evidence.onWindows) {
+  evidence.platformCases({
+    root: () => TMP_ROOT,
+    made: () => openStore(join(TMP_ROOT, 'native-store')).dir,
+  });
+
+  evidence.receiptCase(() => {
+    const store = freshStore('native-receipt');
+    return () => store.apply(change());
+  });
+
+  evidence.nativeCase('the captured store as it is gives no receipt', async (native) => {
+    const asItIs = await import(pathToFileURL(STORE_MODULE).href);
+    const path = freshPath('as-it-is');
+    native('as it is: create is refused at the directory mode', () =>
+      assert.throws(() => asItIs.openStore(path), { code: 'EPERM', syscall: 'fchmod' }));
+    native('as it is: nothing is stored', () => assert.deepEqual(fs.readdirSync(path), []));
+    native('as it is: open is refused without a numeric owner', () =>
+      assert.throws(() => asItIs.openStore(path, { openMode: 'existing' }), /getuid is not a function/));
+  });
+
+  evidence.modelCase('a foreign owner, a loose mode and altered bytes are refused', (modelled) => {
+    const existing = path => () => openStore(path, { openMode: 'existing' });
+    const foreign = freshPath('control-foreign');
+    asOtherUser(() => fs.mkdirSync(foreign, { mode: 0o700 }));
+    modelled('control: foreign owner refused', () =>
+      assert.throws(existing(foreign), /Task store path has a foreign owner/));
+    modelled('control: its own owner accepted', () => assert.equal(asOtherUser(existing(foreign)).dir, foreign));
+
+    const unrecorded = freshPath('control-unrecorded');
+    hostMkdirSync(unrecorded, { mode: 0o700 });
+    modelled('control: unrecorded owner refused', () =>
+      assert.throws(existing(unrecorded), /Task store path has a foreign owner/));
+
+    const loose = freshPath('control-loose');
+    fs.mkdirSync(loose, { mode: 0o750 });
+    modelled('control: loose mode refused', () =>
+      assert.throws(existing(loose), /Task store path has unsafe permissions/));
+
+    const altered = join(TMP_ROOT, 'control-altered-store.mjs');
+    fs.writeFileSync(altered, fs.readFileSync(STORE_MODULE, 'utf8') + '\n');
+    modelled('control: altered bytes not bound', () =>
+      assert.equal(capturedUrl(altered), pathToFileURL(altered).href));
+
+    // Were this one counted, the ledger would also find a check that nobody declared.
+    assert.throws(() => modelled('control: never counted', async () => {}), /must finish at once/);
+  });
+
+  evidence.close();
+}

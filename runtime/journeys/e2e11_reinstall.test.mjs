@@ -15,7 +15,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { op, cli, tmp, TREE, RUNTIME } from './_harness.mjs';
+import { answered, op, cli, tmp, TREE, RUNTIME } from './_harness.mjs';
 
 /** A cheap fingerprint of every source-managed file the verb could touch. */
 function fingerprint() {
@@ -60,7 +60,7 @@ test('E2E11 step 3 — untracked material in the work area is never in scope', (
   const keep = path.join(dir, 'edited-dummy.md');
   fs.writeFileSync(keep, 'dummy edit\n');
   const stamp = fs.statSync(keep).mtimeMs;
-  const answer = cli(['preflight'], dir);
+  const answer = answered(cli(['preflight'], dir));
   assert.ok([0, 1, 7].includes(answer.code), `preflight exited ${answer.code}`);
   assert.equal(fs.readFileSync(keep, 'utf8'), 'dummy edit\n', 'an untracked file was rewritten');
   assert.equal(fs.statSync(keep).mtimeMs, stamp, 'an untracked file was touched');

@@ -31,6 +31,9 @@ use aigentry_runtime::policy::{
 #[cfg(unix)]
 use aigentry_runtime::writer::{acquire, Cancel, LeaseError, Purpose};
 
+#[path = "support/scratch.rs"]
+mod scratch;
+
 // ── synthetic fixtures ──────────────────────────────────────────────────────
 
 fn verifier_id() -> VerifierId {
@@ -298,11 +301,13 @@ impl Scratch {
     fn new(tag: &str) -> Self {
         static SEQ: AtomicU32 = AtomicU32::new(0);
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        // Already canonical when it is handed over: on macOS the system temp
+        // directory is reached through `/var`, a symlink to `/private/var`,
+        // and `acquire` refuses a store path that is not its own canonical
+        // form. The helper still creates the directory in one shot, so a
+        // collision is an error and never a silent reuse of someone else's.
         let root =
-            std::env::temp_dir().join(format!("aigentry-m2-{}-{}-{}", tag, std::process::id(), n));
-        // create_dir fails if it already exists: a collision is an error, never
-        // a silent reuse of somebody else's directory.
-        fs::create_dir(&root).expect("private scratch dir must be creatable");
+            scratch::scratch_root(&format!("aigentry-m2-{}-{}-{}", tag, std::process::id(), n));
         set_owner_only(&root);
         Self { root }
     }

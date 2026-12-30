@@ -1,0 +1,346 @@
+import { evidence, initialization, receiptName } from './journal-lease.mjs';
+import * as fs from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
+import { isDeepStrictEqual, types } from 'node:util';
+import { createDeviceClient, safeSyncData } from './device-client.mjs';
+import { createPeerClient } from './peer-channel.mjs';
+
+const refused = () => new Error('Local device unavailable');
+function check(ok) {
+  if (!ok) throw refused();
+}
+
+function inspect(value) {
+  check(safeSyncData(value, { isProxy: types.isProxy }));
+}
+
+const { O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = fs.constants;
+const stat = path => fs.lstatSync(path, { bigint: true });
+const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
+function privateFile(path) {
+  const file = stat(path);
+  check(file.isFile() && file.nlink === 1n && file.uid === BigInt(process.geteuid()) &&
+    (file.mode & 0o7777n) === 0o600n);
+  return file;
+}
+
+function rootInfo(root) {
+  check(O_NOFOLLOW && O_DIRECTORY && root !== '/' && resolve(root) === root &&
+    fs.realpathSync.native(root) === root);
+  const info = stat(root);
+  const uid = BigInt(process.geteuid());
+  check(info.isDirectory() && info.uid === uid && (info.mode & 0o7777n) === 0o700n);
+  for (let path = dirname(root); ; path = dirname(path)) {
+    const parent = stat(path);
+    check(parent.isDirectory() && (parent.uid === uid || parent.uid === 0n) &&
+      (!(parent.mode & 0o022n) || (parent.mode & 0o1000n)));
+    if (path === dirname(path)) return info;
+  }
+}
+
+// Publish before scanning. A later contender always sees the live owner's
+// unique entry. Never unlink a shared lock name based on a stale PID check.
+function claim(root, directoryId, initialize) {
+  const info = rootInfo(root);
+  check(directoryId === String(info.dev) + ':' + String(info.ino));
+  const name = '.writer-' + process.pid + '-' + randomUUID();
+  const path = join(root, name);
+  const dir = fs.openSync(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  let marker, closed = false;
+  function owned() {
+    check(!closed && same(info, rootInfo(root)) && same(info, fs.fstatSync(dir, { bigint: true })));
+    if (marker !== undefined) {
+      const entry = privateFile(path);
+      check(entry.size === 0n && same(entry, fs.fstatSync(marker, { bigint: true })));
+    }
+  }
+  function close() {
+    if (closed) return;
+    try {
+      if (marker !== undefined) {
+        owned();
+        fs.unlinkSync(path);
+        fs.fsyncSync(dir);
+      }
+    } finally {
+      closed = true;
+      try { if (marker !== undefined) fs.closeSync(marker); }
+      finally { fs.closeSync(dir); }
+    }
+  }
+  try {
+    owned();
+    marker = fs.openSync(path, 'wx', 0o600);
+    owned();
+    const files = new Set();
+    for (const entry of fs.readdirSync(root)) {
+      if (entry === name) continue;
+      // An unknown writer remains a fence regardless of PID or age.
+      check(['state.json', '.next', '.initialized'].includes(entry) ||
+        (initialize && entry === receiptName));
+      privateFile(join(root, entry));
+      files.add(entry);
+    }
+    owned();
+    return { owned, close, files, info, name, flush: () => fs.fsyncSync(dir) };
+  } catch {
+    close();
+    throw refused();
+  }
+}
+
+function read(path) {
+  const entry = privateFile(path);
+  const fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    check(same(entry, fs.fstatSync(fd, { bigint: true })));
+    const bytes = fs.readFileSync(fd);
+    check(BigInt(bytes.length) === entry.size && same(entry, privateFile(path)));
+    return bytes;
+  } finally { fs.closeSync(fd); }
+}
+
+function create(path, data) {
+  const fd = fs.openSync(path, 'wx', 0o600);
+  try {
+    check(same(privateFile(path), fs.fstatSync(fd, { bigint: true })));
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function storage(root, lease, identity, privateKey, initialize, onFailure, generation) {
+  const path = join(root, 'state.json');
+  const temp = join(root, '.next');
+  const flag = join(root, '.initialized');
+  const binding = digest(JSON.stringify([identity, String(lease.info.dev), String(lease.info.ino)]));
+  const message = data => Buffer.from('local-device.v1\0' + binding + '\0' + JSON.stringify(data));
+  let data, expected, failed = false;
+
+  function current() {
+    check(!failed);
+    lease.owned();
+    check(read(flag).equals(Buffer.from(binding)) && digest(read(path)) === expected);
+    return data;
+  }
+
+  function encode(next) {
+    inspect(next);
+    const signature = sign(null, message(next), privateKey).toString('base64');
+    return Buffer.from(JSON.stringify({ signature, data: next }));
+  }
+
+  function save(next, initial) {
+    const bytes = encode(next);
+    if (expected !== undefined) current();
+    lease.owned();
+    failed = true;
+    let published = false;
+    try {
+      if (!initial?.staged) create(temp, bytes);
+      if (initial) {
+        initial.validate(true);
+        check(!fs.lstatSync(path, { throwIfNoEntry: false }));
+      }
+      lease.owned();
+      fs.renameSync(temp, path);
+      published = true;
+      lease.flush();
+      expected = digest(bytes);
+      data = next;
+      failed = false;
+      current();
+    } catch (error) {
+      if (!published && error.code === 'EIO') initial?.interrupted(true);
+      failed = true;
+      // A signed replacement may already be visible. Never roll it back.
+      throw onFailure(published);
+    }
+  }
+
+  if (!initialize) {
+    check(lease.files.has('state.json') && lease.files.has('.initialized'));
+    const bytes = read(path);
+    const record = JSON.parse(bytes.toString());
+    check(bytes.equals(Buffer.from(JSON.stringify(record))) &&
+      typeof record.signature === 'string' && record.signature.length === 88 &&
+      Object.keys(record).length === 2);
+    const signature = Buffer.from(record.signature, 'base64');
+    check(signature.toString('base64') === record.signature &&
+      verify(null, message(record.data), createPublicKey(privateKey), signature));
+    inspect(record.data);
+    data = record.data;
+    expected = digest(bytes);
+    current();
+    // A crash before rename leaves the previous signed snapshot authoritative.
+    if (lease.files.has('.next')) fs.unlinkSync(temp);
+  } else {
+    const empty = { doc: null, sides: [] };
+    const retry = lease.files.has(receiptName);
+    const staged = lease.files.has('.next');
+    check(retry || lease.files.size === 0);
+    const transaction = initialization(root, lease.owned, privateKey, ['local', identity, generation]);
+    function validate(withTemp) {
+      lease.owned();
+      const names = new Set(fs.readdirSync(root));
+      for (const name of [lease.name, '.initialized', ...(retry ? [receiptName] : []),
+        ...(withTemp ? ['.next'] : [])]) check(names.delete(name));
+      check(!names.size && privateFile(flag).size === 64n && read(flag).equals(Buffer.from(binding)));
+      if (withTemp) {
+        const bytes = encode(empty);
+        check(privateFile(temp).size === BigInt(bytes.length) && read(temp).equals(bytes));
+      }
+      return [evidence(flag), withTemp ? evidence(temp) : null];
+    }
+    function interrupted(withTemp) {
+      const prefix = validate(withTemp);
+      if (retry && staged === withTemp) return;
+      finish?.();
+      transaction.record(prefix);
+    }
+    let finish;
+    if (retry) {
+      finish = transaction.resume(validate(staged));
+      // The first sync of the binding may itself have failed.
+      for (const file of staged ? [flag, temp] : [flag]) {
+        const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        try {
+          check(same(privateFile(file), fs.fstatSync(fd, { bigint: true })));
+          fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
+      }
+      transaction.flush();
+    } else {
+      try { create(flag, binding); }
+      catch (error) {
+        if (error.code === 'EIO') interrupted(false);
+        throw error;
+      }
+    }
+    save(empty, { staged, validate, interrupted });
+    finish?.();
+  }
+  return { current, save };
+}
+
+const optionNames = new Set(['directory', 'directoryId', 'initialize', 'deviceId', 'source',
+  'serverId', 'storeId', 'generation', 'privateKey', 'serverKey', 'exchange', 'intervalMs']);
+
+export function openLocalDevice(options) {
+  let lease, client, publicationError;
+  let closed = false, writeFailed = false;
+  function onFailure(published) {
+    writeFailed = true;
+    // Cancel timer-driven wakes too. They bypass the public start wrapper.
+    client?.stop();
+    if (!published) return refused();
+    publicationError = Object.assign(refused(), { code: 'LOCAL_PUBLICATION_UNCERTAIN' });
+    return publicationError;
+  }
+  try {
+    check(options && typeof options === 'object' && !types.isProxy(options) &&
+      [Object.prototype, null].includes(Object.getPrototypeOf(options)) &&
+      Reflect.ownKeys(options).every(name => optionNames.has(name) &&
+        Object.hasOwn(Object.getOwnPropertyDescriptor(options, name), 'value')));
+    check(Object.hasOwn(options, 'directoryId'));
+    const initialize = Object.hasOwn(options, 'initialize') ? options.initialize : false;
+    check(typeof initialize === 'boolean');
+    const { directory, directoryId, deviceId, source = 'current', serverId, storeId, generation,
+      privateKey, serverKey, exchange, intervalMs } = options;
+    check(exchange === undefined || typeof exchange === 'function');
+    const peer = createPeerClient({ deviceId, serverId, storeId, generation, privateKey, serverKey,
+      exchange: exchange ?? (() => { throw refused(); }) });
+    check(source === 'current' || source === 'legacy');
+    inspect([deviceId, serverId, storeId, generation]);
+    const pin = digest(serverKey.export({ format: 'der', type: 'spki' }));
+    lease = claim(directory, directoryId, initialize);
+    const { current, save } = storage(directory, lease,
+      [deviceId, source, serverId, storeId, pin], privateKey, initialize, onFailure, generation);
+
+    // Only the device client's validated status transition can promote a
+    // transient authenticated ACK to a durable receipt.
+    let receipt;
+    client = createDeviceClient({
+      deviceId, source, intervalMs,
+      sign: bytes => sign(null, bytes, privateKey).toString('base64'),
+      async transport(request, active) {
+        const response = await peer(request, () => {
+          if (!active()) return false;
+          current();
+          return true;
+        });
+        receipt = undefined;
+        inspect(response);
+        if (request.op === 'push' && response?.ack &&
+            response.ack.changeId === request.delivery.changeId) {
+          const { changeId, seq, commit } = response.ack;
+          receipt = { changeId, seq, commit };
+        }
+        return response;
+      },
+      state: {
+        read: () => current().doc,
+        write(doc) {
+          const saved = current();
+          if (receipt) {
+            const row = doc.edits.find(item => item.delivery.changeId === receipt.changeId);
+            if (row && !row.ack && ['committed', 'unchanged', 'conflict'].includes(row.status)) {
+              row.ack = receipt;
+              receipt = undefined;
+            }
+          }
+          save({ ...saved, doc });
+        },
+      },
+      consume(side) {
+        const saved = current();
+        const last = saved.sides.at(-1);
+        // A crash can separate consume from the subsequent cursor write.
+        if (last && last.seq >= side.seq) {
+          check(isDeepStrictEqual(last, side));
+          return;
+        }
+        save({ ...saved, sides: [...saved.sides, side] });
+      },
+    });
+
+    const safe = fn => async (...args) => {
+      try { return await fn(...args); }
+      catch (error) {
+        if (publicationError && error === publicationError) throw publicationError;
+        throw refused();
+      }
+    };
+    // stop() can turn a failed save into a stopped flight.
+    const outcome = status => publicationError ? 'uncertain' : writeFailed ? 'retry' : status;
+    return Object.freeze({
+      enqueue: safe(edit => { inspect(edit); return client.enqueue(edit); }),
+      snapshot: safe(client.snapshot),
+      changes: safe(() => structuredClone(current().sides)),
+      reconnect() {
+        if (closed) return Promise.resolve('retry');
+        if (writeFailed) return Promise.resolve(outcome('retry'));
+        return client.reconnect().then(outcome);
+      },
+      start() {
+        if (!closed && publicationError) return Promise.resolve('uncertain');
+        try { current(); return client.start().then(outcome); }
+        catch { throw refused(); }
+      },
+      stop: client.stop,
+      close() {
+        closed = true;
+        client.stop();
+        try { lease.close(); }
+        catch { throw refused(); }
+      },
+    });
+  } catch {
+    try { lease?.close(); } catch { /* redact filesystem errors */ }
+    if (publicationError) throw publicationError;
+    throw refused();
+  }
+}

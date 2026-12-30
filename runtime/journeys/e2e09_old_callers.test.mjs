@@ -15,9 +15,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { op, cli, TREE, RUNTIME } from './_harness.mjs';
+import { answered, cli, load, op, store, tmp, TREE, RUNTIME } from './_harness.mjs';
 
 const route = (words, terminal) => op('cli-route', { words, terminal }).result;
+
+/** Every entry below `dir` with its bytes, so any change to a caller's data shows. */
+const contents = (dir) => fs.readdirSync(dir, { recursive: true }).map(String).sort()
+  .map((rel) => {
+    const at = path.join(dir, rel);
+    return [rel, fs.statSync(at).isDirectory() ? 'directory' : fs.readFileSync(at, 'hex')];
+  });
 
 test('E2E09 step 1 — channel, exit and "runs" are decided together, not guessed', () => {
   const good = route(['status'], true);
@@ -48,26 +55,26 @@ test('E2E09 step 2 — attachment is not one of the allowed differences', () => 
 
 // A measured difference, not a failure of either side: the engine's B02 route
 // kernel and the product CLI are two vocabularies, and the journey step that
-// needs one vocabulary is still not reachable. What the verb `backup` shows
-// has moved: it used to be a product verb the kernel refused, and on this tree
-// neither side offers it. The two vocabularies still do not meet; the example
-// is now a verb absent from both, and the case records that rather than the
-// old one.
+// needs one vocabulary is still not reachable. The verb `backup` shows it: the
+// product offers it and answers it, and the kernel refuses the same word.
 test('E2E09 (gap) — the engine router and the product CLI are different vocabularies', () => {
   const kernelSyntax = route(['status'], true);
   assert.ok(kernelSyntax, 'the kernel answered nothing');
   const refusal = route(['backup'], true);
   assert.equal(refusal.usage.refusal, 'UnknownCommand', JSON.stringify(refusal));
   const help = cli(['help']);
-  assert.doesNotMatch(help.stdout + help.stderr, /\bbackup\b/,
-    'the product CLI offers backup again: re-measure this row against that verb');
-  // The gap itself: a verb the kernel knows and the product does not name.
+  assert.equal(help.code, 0, help.stderr);
+  assert.match(help.stdout, /^ *aigentry backup\b/m,
+    'the product CLI does not offer backup: re-measure this row against that verb');
+  // An offer is a verb that answers, not only a line of help.
+  answered(cli(['backup']));
+  // The kernel does route words of its own, so its refusal above is about the verb.
   const known = route(['doctor'], true);
   assert.equal(known.usage_error, false, 'the kernel stopped routing doctor');
   assert.equal(known.route, 'query');
 });
 
-test('E2E09 step 3 — the product exit-code contract holds for an old caller', () => {
+test('E2E09 step 3 — the product exit-code contract holds for an old caller', async () => {
   const usage = cli(['nosuchverb-dummy']);
   // Measured: the product CLI answers an unknown verb with FAILED (1) while the
   // engine's route kernel answers the same words with USAGE (2). Both refuse
@@ -92,6 +99,39 @@ test('E2E09 step 3 — the product exit-code contract holds for an old caller', 
     declaring.length, 1,
     `the inconclusive code is declared ${declaring.length} times: ${declaring.join(', ')}`,
   );
+
+  // An old caller asks for a backup in its old words. A real verb answers,
+  // names what is missing and leaves everything the caller owns as it was, so
+  // the caller can ask again. Nobody states the offline window on its behalf.
+  const dir = fs.realpathSync(tmp('old-caller'));
+  const source = path.join(dir, 'source');
+  const copy = path.join(dir, 'copy');
+  const occupied = path.join(dir, 'occupied');
+  fs.mkdirSync(source, { mode: 0o700 });
+  const { slots, bytes } = (await store(source, 2)).snapshot();
+  fs.mkdirSync(occupied, { mode: 0o700 });
+  fs.writeFileSync(path.join(occupied, 'note.txt'), 'dummy\n', { mode: 0o600 });
+  const before = contents(dir);
+
+  const topic = cli(['help', 'backup']);
+  assert.equal(topic.code, 0, topic.stderr);
+  assert.match(topic.stdout, /aigentry backup\b/);
+  const bareBackup = answered(cli(['backup']));
+  assert.equal(bareBackup.code, 2, `${bareBackup.code}: ${bareBackup.stderr}`);
+  const noWindow = answered(cli(['backup', source, copy]));
+  const ontoData = answered(cli(['backup', source, occupied]));
+  for (const refused of [bareBackup, noWindow, ontoData]) {
+    assert.ok([1, 2].includes(refused.code), `${refused.code}: ${refused.stderr}`);
+    assert.equal(refused.stdout, '', 'a refused backup reported something as done');
+  }
+  assert.match(noWindow.stderr, /offline[_ -]window/i, 'the caller was not told what is missing');
+  assert.deepEqual(contents(dir), before, 'a refused backup changed something');
+
+  // The window was all that was missing: once the caller states it, the same
+  // store is copied and verified.
+  const { backup } = await load('modules/recovery/backup.mjs');
+  const stated = backup(source, copy, { window: 'dummy-window', sourceState: { slots, bytes } });
+  assert.equal(stated.verified, true, String(stated.reason));
 });
 
 test('E2E09 step 4 — the allowed-difference evidence is the recorded fixtures', () => {

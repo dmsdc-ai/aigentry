@@ -11,8 +11,9 @@
 // Division of labour, strictly:
 //   * every fact about the current store is read through
 //     `modules/tasks/store.mjs` (`openStore(...).snapshot()`), and every fact
-//     about a preserved copy through `modules/recovery/backup.mjs`
-//     (`backup` / `restore`). This file opens nothing itself;
+//     about a preserved copy, or the digest the store implies, through
+//     `modules/recovery/backup.mjs` (`inspectBackup` / `inspectStore`). This
+//     file opens nothing itself;
 //   * every decision goes to the engine's `downgrade-decide` op, which is pure;
 //   * **nothing here converts, switches, deletes, renumbers or merges
 //     anything.** There is no code path that writes to the current store. The
@@ -25,8 +26,11 @@
 // version number, and never defaulted.
 
 import os from 'node:os';
+import path from 'node:path';
 import { openStore } from '../../modules/tasks/store.mjs';
-import { backup } from '../../modules/recovery/backup.mjs';
+import {
+  completenessOf, holdsPin, inspectBackup, inspectStore, readPin
+} from '../../modules/recovery/backup.mjs';
 // Wave20 g7d (b): the backup kernel's own answers, rather than a label this
 // adapter composes from the module's boolean.
 import { backupStore, restoreStore } from './backup.mjs';
@@ -52,6 +56,38 @@ const plain = (value) =>
 export const present = (value) => ({ observed: true, value });
 export const absent = () => ({ observed: true, value: null });
 export const unobserved = () => ({ observed: false });
+
+/**
+ * The offline window, as the caller holding it states it. Writes, compaction
+ * and reclamation are stopped by an agreement this file is not party to, so a
+ * missing window is refused by name before anything is copied, and is never
+ * filled in here.
+ */
+function requireWindow(window, label) {
+  if (typeof window !== 'string' || window.length === 0) {
+    refuse('offline_window_absent', `${label} needs the offline window its caller holds`);
+  }
+}
+
+/**
+ * The state the window pinned, with its digest. A way back rests on the copy
+ * being the whole original. Neither the copy nor its manifest can show that,
+ * and counts alone do not tell two stores of one size apart, so a statement
+ * without the digest is refused like a missing one.
+ */
+function requirePin(sourceState, label) {
+  if (sourceState === undefined) {
+    refuse('source_state_absent', `${label} needs the state its window pinned`);
+  }
+  const pin = readPin(sourceState);
+  if (pin === null) {
+    refuse('invalid_argument', `${label} takes sourceState as { slots, bytes, digest }`);
+  }
+  if (pin.digest === undefined) {
+    refuse('source_state_absent', `${label} needs the digest its window pinned, not only counts`);
+  }
+  return pin;
+}
 
 function settle(batch) {
   const { settlements, truncated, exit } = batch;
@@ -133,18 +169,27 @@ export function readFormat(directory) {
  * Wave16 Fix 1. This used to send `matches: true` unconditionally, so the
  * kernel's "verified **and** still matching" rule had only one half to check
  * and the other half was a constant. The copy's digest and the digest the
- * source currently implies are now both reported, produced by two separate
- * runs of the module's own manifest derivation, and the *kernel* compares
- * them. `recheck` is a throwaway second copy, taken only to obtain that second
- * digest; it is never offered to anyone as a backup.
+ * source currently implies are now both reported, each read from its own
+ * directory by the module's own manifest derivation, and the *kernel* compares
+ * them. The fourth argument used to name a second copy taken for that digest;
+ * it keeps its place for existing calls, and nothing is written there.
  *
  * The module states `verified: true` whenever it does not throw, so that flag
  * alone is not evidence; it is passed through as the verdict it is, and a
  * throw becomes `absent()` — a copy that is not there — never a verdict this
  * adapter made up.
+ *
+ * The caller states the offline `window` it holds, and as `sourceState` the
+ * `{ slots, bytes, digest }` that `inspectStore()` read from the store when that
+ * window stopped the writers. A state read later, or from the copy, proves
+ * nothing, and this file cannot tell.
  */
 export async function preserveCurrentState(source, destination, artifact,
-  recheck = `${destination}-recheck`) {
+  _recheck, { window, sourceState } = {}) {
+  requireWindow(window, 'preserveCurrentState');
+  // Without a pinned state the module publishes a copy it cannot verify. This
+  // function could only report that as no copy at all, so none is made.
+  const pin = requirePin(sourceState, 'preserveCurrentState');
   // Wave20 g7d (b). This used to call the recovery module directly and write
   // `verdict: 'verified'` whenever the module's own `verified` flag was true —
   // a flag that is true whenever it does not throw. A label this adapter
@@ -152,34 +197,52 @@ export async function preserveCurrentState(source, destination, artifact,
   // states, and its answer is what must be carried. So the copy is made
   // through the backup engine route, which runs that same module and then has
   // the kernel judge what was published, and its `state` crosses verbatim.
-  const { state, verified, digest } =
-    await backupStore({ source, destination, intent: 'fresh', artifact });
-  if (verified !== true || typeof digest !== 'string' || digest.length === 0) {
-    return { preserved: absent(), storeDigest: unobserved(), digest: null, dest: null };
-  }
-  let implied;
-  try {
-    // The other half, from the other side: a second, independent derivation of
-    // the manifest the *current store* implies. It is deliberately not read
-    // out of the copy, and it is not written into the preserved fact.
-    implied = backup(source, recheck).digest;
-  } catch {
-    // What failed is deliberately not relayed: the store's own sentences carry
-    // paths. The caller learns only that this half was not obtained.
-    return { preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
-      storeDigest: unobserved(), digest, dest: destination };
-  }
-  return {
-    preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
-    storeDigest: present(implied),
-    digest,
-    dest: destination,
-  };
+  const { state, verified, digest } = await backupStore(
+    { source, destination, intent: 'fresh', artifact, window, sourceState: pin });
+  const facts = verified === true ? bothHalves(destination, source, state, digest, pin) : NO_COPY();
+  return facts.preserved.value === null
+    ? { ...facts, digest: null, dest: null }
+    : { ...facts, digest, dest: destination };
 }
 
-/** How many slots the current store holds, read through the unchanged store. */
-function slotsOf(source) {
-  return openStore(source, { openMode: 'existing' }).snapshot().slots;
+const NO_COPY = () => ({ preserved: absent(), storeDigest: unobserved() });
+
+/**
+ * The facts of one directory, or `undefined`. What failed is deliberately not
+ * relayed: the module's own sentences carry paths. The caller learns only that
+ * this half was not obtained.
+ */
+function read(inspect, directory) {
+  try {
+    return inspect(directory);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The copy, if it matches its manifest and holds what was pinned. */
+function pinnedCopy(copy, pin) {
+  const held = read(inspectBackup, copy);
+  return held !== undefined && holdsPin(held, pin) ? held : undefined;
+}
+
+/**
+ * The two halves the kernel compares, each from its own side. The digest and
+ * the slot count of the copy are read from the copy, after its manifest and the
+ * pinned state have been checked; the store's digest is read from the *current
+ * store* and is not written into the preserved fact. A copy that is not the one
+ * the engine answered for is reported as not there. `completeness` is for the
+ * caller: it stays outside the facts, which have a fixed form.
+ */
+function bothHalves(copy, source, verdict, digest, pin) {
+  const held = pinnedCopy(copy, pin);
+  if (held === undefined || held.digest !== digest) return NO_COPY();
+  const store = read(inspectStore, source);
+  return {
+    preserved: present({ verdict, digest, slots: held.slots }),
+    storeDigest: store === undefined ? unobserved() : present(store.digest),
+    completeness: completenessOf(pin),
+  };
 }
 
 /**
@@ -194,28 +257,28 @@ function slotsOf(source) {
  * matches the store. `source` is that store, and the digest it currently
  * implies is reported beside the copy's for the kernel to compare. A throw
  * reports the copy as absent rather than as a verdict of refusal: this adapter
- * has no verdicts of its own to give.
+ * has no verdicts of its own to give. The store itself is never a copy of
+ * itself, whatever it is called.
+ *
+ * The caller states the offline `window` it holds, and the `sourceState` that
+ * was pinned when the copy was made. That state is compared with the *copy*: a
+ * copy of a store that had already lost a change is whole in itself and agrees
+ * with that store, so nothing else would show the loss. A copy that does not
+ * hold it is reported as not there, and nothing is restored. The store is not
+ * held to it: one that has moved on must still give its digest, so that the
+ * kernel sees the two disagree.
  */
 export async function verifyPreservedCopy(copy, into, source, artifact,
-  recheck = `${into}-recheck`) {
+  _recheck, { window, sourceState } = {}) {
+  requireWindow(window, 'verifyPreservedCopy');
+  const pin = requirePin(sourceState, 'verifyPreservedCopy');
+  if (path.resolve(copy) === path.resolve(source)) return NO_COPY();
+  if (pinnedCopy(copy, pin) === undefined) return NO_COPY();
   // Wave20 g7d (b), as above: the restore goes through the engine route and
   // the kernel's own state is carried, never a label composed here.
   const { state, verified, digest } =
-    await restoreStore({ source: copy, destination: into, intent: 'fresh', artifact });
-  if (verified !== true || typeof digest !== 'string' || digest.length === 0) {
-    return { preserved: absent(), storeDigest: unobserved() };
-  }
-  let implied;
-  try {
-    implied = backup(source, recheck).digest;
-  } catch {
-    return { preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
-      storeDigest: unobserved() };
-  }
-  return {
-    preserved: present({ verdict: state, digest, slots: slotsOf(source) }),
-    storeDigest: present(implied),
-  };
+    await restoreStore({ source: copy, destination: into, intent: 'fresh', artifact, window });
+  return verified === true ? bothHalves(copy, source, state, digest, pin) : NO_COPY();
 }
 
 /**

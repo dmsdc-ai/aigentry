@@ -200,7 +200,7 @@ test('G08-X a head moved by another writer is refused and no commit is cleared',
     // being preserved rather than replaced.
     const behind = openJournal(dir, undefined, 'existing');
     behind.read();
-    await assert.rejects(() => behind.commit(document(2)), /stale or duplicate|head moved/);
+    await assert.rejects(async () => behind.commit(document(2)), /stale or duplicate|head moved/);
   });
 
 test('G08-X an unsupported layout is refused rather than committed', async () => {
@@ -373,9 +373,22 @@ test('G08-CH-04 layout 2: the compact denial restores the same meaning through b
     const answer = await resolveAck({ directory: dir, artifact: ARTIFACT, token });
     assert.equal(answer.answer, 'receipt');
 
+    // Leaving out the row of the blocked device would lift its block. That is
+    // refused by name, and the journal still holds what it held.
+    const before = census(dir);
+    const lifting = await planCommit({
+      directory: dir, artifact: ARTIFACT, document: document(2),
+      expectedHead: readState({ directory: dir }).head,
+    });
+    assert.equal(lifting.decision, 'refuse-discarded-state-reversed');
+    assert.deepEqual(lifting.detail, { device: 'd:dev000001' });
+    sameCensus(before, census(dir), 'a refused plan wrote something');
+    assert.deepEqual(readState({ directory: dir }).doc, doc, 'the held document changed');
+
     // And a layout-2 journal still decides normally.
     const plan = await planCommit({
-      directory: dir, artifact: ARTIFACT, document: document(2),
+      directory: dir, artifact: ARTIFACT,
+      document: document(2, { devices: throughAdapter.devices }),
       expectedHead: readState({ directory: dir }).head,
     });
     assert.equal(plan.decision, 'commit');
@@ -734,3 +747,526 @@ test('g8e three causes, three answers: no sequence, unreadable, not a sequence',
         `seq ${String(seq)} is not a sequence at all`);
     }
   });
+
+// ───────── the answer a commit waits for ───────────────────────────────────
+
+const { decideCommit, COMMIT_LIMITS } = await import(path.join(HERE, '..', 'adapter', 'sync-state.mjs'));
+const { requestBatch, requestBatchSync } = await import(path.join(HERE, '..', 'adapter', 'client.mjs'));
+const { resolveEngine, resolveEngineSync, ABSENT, PRESENT, UNUSABLE } =
+  await import(path.join(HERE, '..', '..', 'modules', 'sync', 'engine-artifact.mjs'));
+
+const LIMITS = Object.freeze({ timeoutMs: 5_000, maxOutputBytes: 64 * 1024 });
+const ECHO = Object.freeze([{ version: 1, id: 'one', op: 'echo', payload: { n: 1 } }]);
+
+/** A shell script standing in for an engine, with its own correct digest. */
+async function scripted(lines, mode = 0o755) {
+  const file = path.join(scratch(), 'engine.sh');
+  fs.writeFileSync(file, ['#!/bin/sh', ...lines, ''].join('\n'));
+  fs.chmodSync(file, mode);
+  return { path: file, platform: process.platform, arch: process.arch, sha256: await digestFile(file) };
+}
+
+/** Writes its process number to `pid`, ignores SIGTERM and never answers. */
+const hanging = (pid) => [
+  `echo $$ > '${pid}'`, "trap '' TERM", 'while :; do /bin/sleep 1; done',
+];
+
+const isGone = (pidFile) => {
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  assert.ok(Number.isSafeInteger(pid) && pid > 1, 'the stand-in did not start');
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the engine process was left behind');
+};
+
+/** Put `devices` into the record the journal holds, as another writer would. */
+async function holding(devices) {
+  const { dir } = await seeded(1);
+  const journal = openJournal(dir, undefined, 'existing');
+  const held = journal.read();
+  const row = journal.store.snapshot().records[0];
+  journal.store.apply({
+    changeId: 'another-writer', source: row.source, kind: row.kind, id: row.id,
+    base: row.revision, body: { ...row.body, doc: { ...held, devices } },
+  });
+  return dir;
+}
+
+const planOver = (dir, offered) => planCommit({
+  directory: dir, artifact: ARTIFACT, document: offered,
+  expectedHead: readState({ directory: dir }).head,
+});
+
+test('a commit decision is there when the call returns, and names a moved head', async () => {
+  const { dir } = await seeded(1);
+  const { journal, doc, head, seq } = readState({ directory: dir });
+  const ask = (expectedHead) => decideCommit({
+    journal, held: doc, head, seq, document: document(2), expectedHead, artifact: ARTIFACT,
+  });
+  const cleared = ask(head);
+  assert.equal(cleared.decision, 'commit');
+  assert.deepEqual([cleared.base, cleared.seq], [head, 2]);
+  assert.equal(ask(head - 1).decision, 'refuse-moved-head');
+  assert.ok(COMMIT_LIMITS.timeoutMs < 10_000, 'a peer gives up after ten seconds');
+  // Time the caller already used counts: with none left, the engine is not asked.
+  assert.throws(() => decideCommit({
+    journal, held: doc, head, seq, document: document(2), expectedHead: head,
+    artifact: ARTIFACT, deadline: performance.now(),
+  }), { code: 'engine_unavailable', message: 'engine_unavailable: timeout' });
+});
+
+test('both ways of asking settle the same answer', async () => {
+  const call = { artifact: ARTIFACT, cwd: path.dirname(scratch()), requests: ECHO };
+  assert.deepEqual(requestBatchSync({ ...call, limits: LIMITS }), await requestBatch(call));
+});
+
+test('a synchronous call refuses an engine that cannot be believed', async () => {
+  const call = (artifact, limits = LIMITS) =>
+    () => requestBatchSync({ artifact, cwd: path.dirname(artifact.path), requests: ECHO, limits });
+  const answer = `printf '{"version":1,"id":"one","result":1}\\n'`;
+
+  assert.throws(call(await scripted([answer], 0o644)), { code: 'not_executable' });
+  assert.throws(call({ ...await scripted([answer]), sha256: '0'.repeat(64) }), { code: 'digest_mismatch' });
+  assert.throws(call(await scripted(["printf 'not a result\\n'"])), { code: 'invalid_terminal' });
+  assert.throws(call(await scripted(["while :; do printf 'xxxxxxxxxxxxxxxx'; done"])),
+    { code: 'output_limit_exceeded' });
+  assert.throws(call(await scripted([answer]), { timeoutMs: 5_000 }), { code: 'invalid_argument' });
+
+  // Silence is unknown, never a yes. A bad exit is handed on for the caller to refuse.
+  assert.equal(call(await scripted(['exit 0']))().settlements[0].status, 'unknown');
+  assert.equal(call(await scripted([answer, 'exit 3']))().exit.code, 3);
+
+  // The file is replaced after its digest was checked.
+  const swapped = await scripted([answer, '/bin/mv "$0.next" "$0"']);
+  fs.writeFileSync(`${swapped.path}.next`, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  assert.throws(call(swapped), { code: 'artifact_changed' });
+});
+
+test('a synchronous call ends an engine that hangs and leaves no process', async () => {
+  const pid = path.join(scratch(), 'pid');
+  const artifact = await scripted(hanging(pid));
+  const began = performance.now();
+  assert.throws(() => requestBatchSync({
+    artifact, cwd: path.dirname(pid), requests: ECHO, limits: { ...LIMITS, timeoutMs: 1_500 },
+  }), { code: 'timeout' });
+  assert.ok(performance.now() - began < 5_000, 'the limit did not hold');
+  isGone(pid);
+});
+
+test('the engine lookup without waiting starts nothing, and the other one is bounded', async () => {
+  const at = (root) => path.join(root, 'runtime', 'target', 'release',
+    process.platform === 'win32' ? 'aigentry-runtime.exe' : 'aigentry-runtime');
+  assert.equal(resolveEngineSync(scratch()).state, ABSENT);
+
+  const broken = scratch();
+  fs.mkdirSync(path.join(broken, 'runtime'));
+  fs.writeFileSync(path.join(broken, 'runtime', 'target'), 'not a directory\n');
+  assert.equal(resolveEngineSync(broken).state, UNUSABLE);
+
+  const root = scratch();
+  const pid = path.join(root, 'pid');
+  const stuck = await scripted(hanging(pid));
+  fs.mkdirSync(path.dirname(at(root)), { recursive: true });
+  fs.copyFileSync(stuck.path, at(root));
+  const found = resolveEngineSync(root);
+  assert.equal(found.state, PRESENT);
+  assert.equal(found.artifact.sha256, stuck.sha256);
+  assert.equal(resolveEngineSync(root, performance.now() - 1).reason, 'timeout');
+  assert.equal(fs.existsSync(pid), false, 'looking for the engine started it');
+
+  const began = performance.now();
+  const probed = await resolveEngine(root);
+  assert.deepEqual({ ...probed }, { state: UNUSABLE, artifact: null, reason: 'timeout' });
+  assert.ok(performance.now() - began < 15_000, 'the probe has no limit');
+  isGone(pid);
+});
+
+test('a document without a readable device list is refused, and nothing is written', async () => {
+  const { dir } = await seeded(1);
+  const before = census(dir);
+  const { devices: _, ...missing } = document(2);
+  const offered = [missing, ...[null, [], 'none',
+    { 'd:alpha': device('beta') },
+    { 'd:alpha': null },
+    { 'd:alpha': device('alpha', { status: 'paused' }) },
+    { 'd:alpha': device('alpha', { quarantined: 1 }) },
+  ].map((devices) => document(2, { devices }))];
+  for (const one of offered) {
+    const plan = await planOver(dir, one);
+    assert.equal(plan.decision, 'cannot-decide', JSON.stringify(one.devices));
+    assert.equal(plan.detail.missing, 'the devices the document admits');
+  }
+  assert.equal((await planOver(dir, document(2))).decision, 'commit', 'an empty list is a list');
+  sameCensus(before, census(dir), 'deciding wrote something');
+});
+
+test('a held row that cannot be read is never taken for an unblocked device', async () => {
+  const reviving = document(2, { devices: { 'd:beta': device('beta') } });
+  for (const row of [
+    null,
+    device('beta', { quarantined: 1 }),
+    device('beta', { status: 'paused' }),
+    device('gamma', { status: 'revoked' }),
+  ]) {
+    const dir = await holding({ 'd:beta': row });
+    const plan = await planOver(dir, reviving);
+    assert.equal(plan.decision, 'cannot-decide', JSON.stringify(row));
+    assert.equal(plan.detail.missing, 'the discarded device state');
+    // Leaving the row out does not get round it.
+    assert.equal((await planOver(dir, document(2))).decision, 'cannot-decide');
+  }
+  const revoking = await holding({ 'd:beta': device('beta', { status: 'revoking' }) });
+  assert.equal((await planOver(revoking, reviving)).decision, 'refuse-discarded-state-reversed');
+});
+
+test('a document that drops a blocked device is refused by name', async () => {
+  for (const block of [{ status: 'revoked' }, { quarantined: true }]) {
+    const { dir } = await seeded(1, { devices: { 'd:beta': device('beta', block) } });
+    const before = census(dir);
+    const plan = await planOver(dir, document(2, { devices: { 'd:alpha': device('alpha') } }));
+    assert.equal(plan.decision, 'refuse-discarded-state-reversed');
+    assert.deepEqual(plan.detail, { device: 'd:beta' });
+    const kept = document(2, {
+      devices: { 'd:alpha': device('alpha'), 'd:beta': device('beta', block) },
+    });
+    assert.equal((await planOver(dir, kept)).decision, 'commit');
+    sameCensus(before, census(dir), 'deciding wrote something');
+  }
+});
+
+// ───────── a reviewed recovery ─────────────────────────────────────────────
+
+const ROOT = path.join(HERE, '..', '..');
+const { REQUIRED_PACKAGE_ROOTS } =
+  await import(path.join(ROOT, 'modules', 'installer', 'artifacts.mjs'));
+const { createCoordinator, takeRecovery } =
+  await import(path.join(ROOT, 'modules', 'sync', 'replica.mjs'));
+
+/**
+ * The journal and the coordinator of a copy of this product, with the file
+ * `engine` as its engine, or with none. What a commit does depends on that file.
+ */
+async function productWith(engine) {
+  const home = path.join(scratch(), 'package');
+  const parts = [...REQUIRED_PACKAGE_ROOTS.filter((part) => fs.existsSync(path.join(ROOT, part))),
+    'package.json', path.join('runtime', 'adapter')];
+  for (const part of parts) {
+    fs.cpSync(path.join(ROOT, part), path.join(home, part), { recursive: true });
+  }
+  if (engine !== null) {
+    const at = path.join(home, 'runtime', 'target', 'release',
+      process.platform === 'win32' ? 'aigentry-runtime.exe' : 'aigentry-runtime');
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.copyFileSync(engine, at);
+    fs.chmodSync(at, 0o755);
+  }
+  const { openJournal: open, createJournaledCoordinator } =
+    await import(path.join(home, 'modules', 'sync', 'journal.mjs'));
+  const { createCoordinator: coordinate } =
+    await import(path.join(home, 'modules', 'sync', 'replica.mjs'));
+  return { open, coordinate, createJournaledCoordinator };
+}
+
+const withEngine = await productWith(BIN);
+const withoutEngine = await productWith(null);
+
+const REVIEW = Object.freeze({ reviewedBy: 'controller', note: 'offline review' });
+const NOT_PERMITTED =
+  /the engine did not permit this commit \(refuse-discarded-state-reversed\)/;
+
+/** An identity whose only valid proof is the word `ok`. No key is involved. */
+const member = (deviceId) => ({
+  deviceId, source: 'current', verify: (_payload, proof) => proof === 'ok',
+});
+const MEMBERS = Object.freeze(['alpha', 'beta', 'gamma'].map(member));
+
+const edit = (deviceId, id, changeId, body = { title: changeId }) => ({
+  changeId, device: deviceId, source: 'current', kind: 'task', id, base: 0, body, proof: 'ok',
+});
+
+/**
+ * beta was revoked and then approved again, so only its review is missing. gamma
+ * stays revoked. `seam.commit` stands between the coordinator and the journal.
+ */
+function awaitingReview({ product = withEngine, lease, prepare = () => {} } = {}) {
+  const dir = scratch();
+  const journal = product.open(dir, lease, 'create');
+  const seam = { commit: (doc) => journal.commit(doc) };
+  const coordinator = product.coordinate({
+    store: { ...journal, commit: (doc) => seam.commit(doc) }, identities: MEMBERS,
+  });
+  prepare(coordinator);
+  coordinator.revokeDevice('gamma');
+  coordinator.revokeDevice('beta');
+  assert.equal(coordinator.registerDevice(member('beta')).quarantined, true);
+  return { product, dir, journal, coordinator, seam };
+}
+
+const recover = (one, options) =>
+  one.coordinator.recoverDevice('beta', { ...REVIEW, ...options });
+const heldIn = ({ product, dir }) => product.open(dir, undefined, 'existing').read();
+
+/** `act` fails that way, writes nothing, and beta stays as blocked as it was. */
+function refusedAndUntouched(one, act, how) {
+  const before = census(one.dir);
+  assert.throws(act, how);
+  sameCensus(before, census(one.dir), 'a refused recovery wrote something');
+  assert.equal(heldIn(one).devices['d:beta'].quarantined, true);
+}
+
+test('a reviewed recovery after a new approval is one commit, with an engine and without', () => {
+  const written = [];
+  for (const product of [withEngine, withoutEngine]) {
+    const one = awaitingReview({ product });
+    const { slots } = one.journal.store.snapshot();
+    assert.deepEqual(recover(one),
+      { status: 'recovered', deviceId: 'beta', reviewedBy: 'controller', released: 0 });
+    assert.equal(one.journal.store.snapshot().slots, slots + 1);
+
+    // The same after a restart, which decides nothing by itself.
+    const { coordinator } = product.createJournaledCoordinator(
+      { dir: one.dir, identities: MEMBERS, openMode: 'existing' });
+    const { devices, recoveries } = coordinator.snapshot();
+    assert.deepEqual(devices.map((row) => [row.deviceId, row.status, row.quarantined]),
+      [['alpha', 'approved', false], ['beta', 'approved', false], ['gamma', 'revoked', true]]);
+    assert.deepEqual(recoveries.map((row) => [row.deviceId, row.reviewedBy, row.note]),
+      [['beta', 'controller', 'offline review']]);
+    assert.equal(coordinator.apply(edit('beta', '1', 'after')).status, 'committed');
+    written.push(heldIn(one));
+  }
+  assert.deepEqual(written[0], written[1], 'the engine changed what is written');
+});
+
+test('a reviewed recovery releases held edits in order, or keeps them', () => {
+  for (const product of [withEngine, withoutEngine]) {
+    for (const replayHeld of [true, false]) {
+      const one = awaitingReview({ product, prepare(coordinator) {
+        coordinator.goOffline();
+        for (const id of ['1', '2']) coordinator.apply(edit('beta', id, `queued-${id}`));
+      } });
+      assert.equal(one.coordinator.reconnect().heldCount, 2);
+      assert.equal(recover(one, { replayHeld }).released, replayHeld ? 2 : 0);
+      const ids = (rows) => rows.map((row) => row.changeId);
+      assert.deepEqual(ids(replayHeld ? one.coordinator.pending() : one.coordinator.held()),
+        ['queued-1', 'queued-2']);
+      assert.deepEqual(one.coordinator.reconnect().flushed.map((row) => row.status),
+        replayHeld ? ['committed', 'committed'] : []);
+    }
+  }
+});
+
+test('no document lifts a block by what it says', async () => {
+  const one = awaitingReview();
+  // An equal copy of the reviewed document, taken from a recovery that stopped.
+  let copy;
+  one.seam.commit = (doc) => {
+    copy = structuredClone(doc);
+    throw new Error('stopped');
+  };
+  refusedAndUntouched(one, () => recover(one), /stopped/);
+  assert.equal(copy.recoveries.at(-1).reviewedBy, 'controller');
+  assert.equal(copy.devices['d:beta'].quarantined, false);
+  refusedAndUntouched(one, () => one.journal.commit(copy), NOT_PERMITTED);
+  refusedAndUntouched(one, () => one.journal.commit(copy, { recovery: true, ...REVIEW }),
+    NOT_PERMITTED);
+
+  // Asked about it, the engine names the device, and a plan takes no recovery.
+  const plan = await planOver(one.dir, copy);
+  assert.equal(plan.decision, 'refuse-discarded-state-reversed');
+  assert.deepEqual(plan.detail, { device: 'd:beta' });
+  await assert.rejects(planCommit({
+    directory: one.dir, artifact: ARTIFACT, document: copy, recovery: Object.freeze({}),
+  }), { code: 'invalid_arguments' });
+
+  // Approval and review in one document, and a document without the row.
+  const held = one.journal.read();
+  const next = (devices, over) => ({ ...held, seq: held.seq + 1, devices, ...over });
+  const { 'd:gamma': gamma, ...others } = held.devices;
+  refusedAndUntouched(one, () => one.journal.commit(next(
+    { ...others, 'd:gamma': { ...gamma, status: 'approved', quarantined: false } },
+    { recoveries: [{ seq: held.seq + 1, deviceId: 'gamma', ...REVIEW, released: 0 }] },
+  )), NOT_PERMITTED);
+  refusedAndUntouched(one, () => one.journal.commit(next(others)), NOT_PERMITTED);
+});
+
+test('a restart and a delivery that carries a review leave the device blocked', () => {
+  const one = awaitingReview();
+  const review = { recoveries: [{ deviceId: 'beta', ...REVIEW, released: 0 }] };
+  const { coordinator } = one.product.createJournaledCoordinator(
+    { dir: one.dir, identities: MEMBERS, openMode: 'existing' });
+  const blocked = coordinator.push({ ...edit('beta', '1', 'own', review), ...review });
+  assert.deepEqual([blocked.status, blocked.reason], ['quarantined', 'device-quarantined']);
+  const landed = coordinator.push({ ...edit('alpha', '2', 'for-beta', review), ...review });
+  assert.equal(landed.status, 'committed');
+  const held = heldIn(one);
+  assert.equal(held.devices['d:beta'].quarantined, true);
+  assert.deepEqual(held.recoveries, []);
+});
+
+test('an offered recovery is good for one attempt, and a new review for another', () => {
+  let owned = true;
+  const one = awaitingReview({ lease: {
+    assertOwned() { if (!owned) throw new Error('lease lost'); },
+  } });
+  // The first attempt fails before the engine is asked, the second one is late.
+  let last;
+  one.seam.commit = (doc) => {
+    last = doc;
+    owned = false;
+    assert.throws(() => one.journal.commit(doc), /lease lost/);
+    owned = true;
+    return one.journal.commit(doc);
+  };
+  refusedAndUntouched(one, () => recover(one), NOT_PERMITTED);
+  refusedAndUntouched(one, () => one.journal.commit(last), NOT_PERMITTED);
+
+  one.seam.commit = (doc) => {
+    last = doc;
+    return one.journal.commit(doc);
+  };
+  assert.equal(recover(one).status, 'recovered');
+  const { slots } = one.journal.store.snapshot();
+  assert.throws(() => one.journal.commit(last), /stale or duplicate/);
+  assert.equal(one.journal.store.snapshot().slots, slots);
+});
+
+test('an offered recovery with any other change is refused', () => {
+  const one = awaitingReview();
+  const changes = {
+    'a second device is let in': ({ devices }) => {
+      Object.assign(devices['d:gamma'], { status: 'approved', quarantined: false });
+    },
+    'a blocked device is left out': ({ devices }) => { delete devices['d:gamma']; },
+    'another device is changed': ({ devices }) => { devices['d:alpha'].source = 'legacy'; },
+    'the device itself is changed': ({ devices }) => { devices['d:beta'].source = 'legacy'; },
+    'an entity is added': ({ entities }) => { entities['current/task/s:1'] = { head: null }; },
+    'a change is added': ({ changes: rows }) => { rows['c:other'] = { seq: 1 }; },
+    'the review is rewritten': ({ recoveries }) => { recoveries.at(-1).reviewedBy = 'other'; },
+    'the revocation is forgotten': (doc) => { doc.quarantine = []; },
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    let reached = false;
+    one.seam.commit = (doc) => {
+      change(doc);
+      reached = true;
+      return one.journal.commit(doc);
+    };
+    refusedAndUntouched(one, () => recover(one), NOT_PERMITTED);
+    assert.ok(reached, what);
+  }
+  one.seam.commit = (doc) => one.journal.commit(doc);
+  assert.equal(recover(one).status, 'recovered', 'unchanged, the same review is accepted');
+});
+
+test('a recovery loses to a commit that lands first', () => {
+  const one = awaitingReview();
+  const other = one.product.open(one.dir, undefined, 'existing');
+  const held = other.read();
+  other.commit({ ...held, seq: held.seq + 1 });
+  refusedAndUntouched(one, () => recover(one), /concurrent write rejected/);
+
+  const two = awaitingReview();
+  two.seam.commit = (doc) => {
+    two.journal.commit({ ...two.journal.read(), seq: doc.seq });
+    return two.journal.commit(doc);
+  };
+  assert.throws(() => recover(two), /stale or duplicate/);
+  assert.equal(heldIn(two).devices['d:beta'].quarantined, true);
+});
+
+test('a lease that is lost while the engine answers stops the recovery', async () => {
+  const one = awaitingReview();
+  const lost = path.join(scratch(), 'lost');
+  const { path: engine } = await scripted([`: > '${lost}'`, `exec '${BIN}'`]);
+  const { createJournaledCoordinator } = await productWith(engine);
+  const { coordinator } = createJournaledCoordinator({
+    dir: one.dir, identities: MEMBERS, openMode: 'existing',
+    lease: { assertOwned() { if (fs.existsSync(lost)) throw new Error('lease lost'); } },
+  });
+  assert.equal(fs.existsSync(lost), false, 'opening the journal asked the engine');
+  refusedAndUntouched(one, () => coordinator.recoverDevice('beta', REVIEW), /lease lost/);
+  assert.equal(fs.existsSync(lost), true, 'the engine was never asked');
+});
+
+test('an engine that does not know recoveries still takes every ordinary commit', async () => {
+  // It answers a ninth fact as such an engine does, and passes on the rest.
+  const malformed = JSON.stringify({ version: 1, id: 'sync-decide', error: 'sync/facts-malformed' });
+  const { path: engine } = await scripted([
+    'read -r request',
+    `case "$request" in *'"recovery":'*) printf '%s\\n' '${malformed}'; exit 0;; esac`,
+    `printf '%s\\n' "$request" | '${BIN}'`,
+  ]);
+  const one = awaitingReview({ product: await productWith(engine) });
+  refusedAndUntouched(one, () => recover(one), { code: 'engine_refused' });
+  assert.equal(one.coordinator.apply(edit('alpha', '1', 'ordinary')).status, 'committed');
+
+  // Nothing is lifted from a device that is not quarantined, so nothing is sent.
+  const { slots } = one.journal.store.snapshot();
+  assert.equal(one.coordinator.recoverDevice('alpha', REVIEW).status, 'recovered');
+  assert.equal(one.journal.store.snapshot().slots, slots + 1);
+});
+
+test('a recovery works from a compact document and from an older one', () => {
+  const pin = 'ab'.repeat(32);
+  const revoked = (deviceId, seq) => ({
+    seq, deviceId, changeId: null, reason: 'revoked', payloadDigest: null,
+    deviceStateChanged: true, durable: true,
+  });
+  const beta = { deviceId: 'beta', source: 'current', status: 'approved', quarantined: true,
+    revokeRequestedAt: 1, revokedAt: 2 };
+  const older = { version: 2, seq: 5, entities: {}, changes: {}, conflicts: [], pending: [],
+    quarantine: [revoked('beta', 1)], devices: { 'd:beta': beta } };
+  const full = { ...older, held: [], recoveries: [], refusalsDropped: 0,
+    quarantine: [revoked('beta', 1), revoked('gamma', 3)],
+    devices: { 'd:beta': beta, 'd:gamma': { deviceId: 'gamma', source: 'current',
+      status: 'revoked', quarantined: true, spkiSha256: pin, revokeRequestedAt: 3, revokedAt: 4 } } };
+  const packed = { ...full, quarantine: [revoked('beta', 1), 1],
+    devices: { 'd:beta': beta, 'd:gamma': { status: 'revoked', quarantined: true,
+      data: ['current', Buffer.from(pin, 'hex').toString('base64url'), 3, 4] } } };
+
+  for (const [layout, doc, body] of [[1, older, older], [2, full, packed]]) {
+    const dir = scratch();
+    withEngine.open(dir, undefined, 'create').store.apply({
+      changeId: `j${JOURNAL_RECORD.layout}.5.${identityOf(5, doc)}`, base: 0,
+      source: JOURNAL_RECORD.source, kind: JOURNAL_RECORD.kind, id: JOURNAL_RECORD.id,
+      body: { layout, seq: 5, doc: body },
+    });
+    const { coordinator, journal } = withEngine.createJournaledCoordinator(
+      { dir, identities: [member('beta')], openMode: 'existing' });
+    assert.equal(journal.store.snapshot().records[0].body.layout, layout);
+    assert.deepEqual(journal.read(), doc);
+    assert.equal(coordinator.recoverDevice('beta', REVIEW).status, 'recovered');
+    const held = heldIn({ product: withEngine, dir });
+    assert.equal(held.devices['d:beta'].quarantined, false);
+    assert.deepEqual(held.devices['d:gamma'], doc.devices['d:gamma']);
+    assert.deepEqual(held.quarantine, doc.quarantine);
+  }
+});
+
+test('the adapter opens a ticket once and accepts nothing that looks like one', () => {
+  const { dir } = awaitingReview();
+  const ask = (document, recovery) => {
+    const { journal, doc: held, head, seq } = readState({ directory: dir });
+    return decideCommit({
+      journal, held, head, seq, document, expectedHead: head, artifact: ARTIFACT, recovery,
+    });
+  };
+  const before = census(dir);
+  const coordinator = createCoordinator({ store: {
+    read: () => readState({ directory: dir }).doc,
+    commit(doc) {
+      const values = { device: 'd:beta', status: 'approved', quarantined: true };
+      for (const forged of [true, 'controller', {}, Object.freeze({}), values, REVIEW, doc]) {
+        const { decision, detail } = ask(doc, forged);
+        assert.deepEqual([decision, detail], ['cannot-decide', { missing: 'the reviewed recovery' }]);
+      }
+      const ticket = takeRecovery(doc);
+      assert.deepEqual([Object.keys(ticket), Object.isFrozen(ticket)], [[], true]);
+      assert.equal(takeRecovery(doc), null, 'it can be taken once');
+      assert.equal(ask(doc, ticket).decision, 'commit');
+      assert.equal(ask(doc, ticket).decision, 'cannot-decide', 'it can be opened once');
+      assert.equal(ask(doc).decision, 'refuse-discarded-state-reversed');
+      throw new Error('every question was answered');
+    },
+  } });
+  assert.throws(() => coordinator.recoverDevice('beta', REVIEW), /every question was answered/);
+  sameCensus(before, census(dir), 'an answer wrote something');
+});

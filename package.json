@@ -1,14 +1,36 @@
 {
   "name": "@dmsdc-ai/aigentry",
-  "version": "0.2.0",
+  "version": "0.3.0-next.0",
   "description": "Sovereign Brain OS for AI Agents — meta package that installs the entire aigentry ecosystem",
   "bin": {
     "aigentry": "bin/aigentry.js"
   },
   "files": [
     "bin/",
-    "lib/"
+    "lib/",
+    "shared/",
+    "modules/",
+    "apps/",
+    "ecosystem.json",
+    "runtime/PACKAGED",
+    "runtime/engines/",
+    "runtime/adapter/backup.mjs",
+    "runtime/adapter/cli.mjs",
+    "runtime/adapter/client.mjs",
+    "runtime/adapter/records.mjs",
+    "runtime/adapter/runtime.mjs",
+    "runtime/adapter/store.mjs",
+    "runtime/adapter/sync-state.mjs",
+    "examples/one-ui/Aigentry-One-UI-306.html",
+    "examples/one-ui/LICENSE",
+    "examples/one-ui/README.md",
+    "examples/one-ui/SHA256SUMS",
+    "examples/one-ui/THIRD_PARTY_NOTICES"
   ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
+  },
   "scripts": {
     "prepublishOnly": "node scripts/gen-readme.mjs"
   },

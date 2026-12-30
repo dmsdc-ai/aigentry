@@ -3,6 +3,7 @@
 // the only way to keep it passing would be an exemption for itself.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -243,4 +244,197 @@ describe('no-private-names: the shared directories are accounted for, file by fi
       assert.ok(!ours.has(f), `${f} is on both lists`);
     }
   });
+});
+
+// A REVIEW TOOK FILES OFF THE LIST ON PURPOSE, and every case above stayed green: with a runner file
+// missing from the list, with an SDK file missing from it, and with a new file under .github/fixtures
+// that was never on it. A file on no list is scanned by nobody. .github/fixtures came later and
+// belongs to this revision as a whole, like the two directories above; of runtime/compat only the
+// runner does. So the fixtures, the runner and the release guard are held to the list here.
+//
+// ONE GROUP IS NOT ON THE LIST. readers/sources holds files of earlier releases, stored under their
+// sha256. They are records and may not be edited, so the name gate does not read them. The folder as
+// a whole is not exempt: it has to hold exactly the files that releases.tsv names, byte for byte, as
+// plain files that are not programs. The set is fixed here too, so a new row in that table does not
+// take a new file out of the scan. Whether these records may be published is decided elsewhere, not
+// by these cases.
+describe('no-private-names: the fixtures, the runner and the release guard are on the list', () => {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const root = path.resolve(here, '..', '..');
+  const owned = readOwnedFiles(readFileSync(path.join(here, 'owned-files.txt'), 'utf8'));
+  const FIXTURES = '.github/fixtures';
+  const TABLE = `${FIXTURES}/readers/releases.tsv`;
+  const SOURCES = `${FIXTURES}/readers/sources`;
+
+  // Named by hand. A file that is dropped together with its row is missing from the tree and from the
+  // list at once, and only a third place can still ask for it. New files need no entry here.
+  const KNOWN = [
+    '.github/fixtures/readers/.gitattributes',
+    '.github/fixtures/readers/README.md',
+    '.github/fixtures/readers/releases.tsv',
+    '.github/fixtures/readers/stage.mjs',
+    '.github/fixtures/readers/stage.test.mjs',
+    '.github/fixtures/sdk/README.md',
+    '.github/fixtures/sdk/archive.mjs',
+    '.github/fixtures/sdk/pins.json',
+    '.github/fixtures/sdk/projects/p1/anchor.mjs',
+    '.github/fixtures/sdk/projects/p1/package.json',
+    '.github/fixtures/sdk/projects/p2/anchor.mjs',
+    '.github/fixtures/sdk/projects/p2/package.json',
+    '.github/fixtures/sdk/stage.mjs',
+    '.github/fixtures/stdio/README.md',
+    '.github/fixtures/stdio/pins.json',
+    '.github/fixtures/stdio/stage.mjs',
+    'runtime/compat/evidence.mjs',
+    'runtime/compat/run.mjs',
+    'runtime/compat/run.sh',
+    'runtime/compat/suites.mjs',
+    'runtime/compat/suites.tsv',
+    'scripts/release-guard.mjs',
+  ];
+
+  const hash = (data) => createHash('sha256').update(data).digest('hex');
+
+  // The archived files: how many, and the sha256 of their names, sorted and joined by line feeds.
+  const ARCHIVED = { count: 97, names: '0d921ad6cca31b51f900620febe9b6758f05e40893d8e104cb5aa577795d2119' };
+
+  const isPlain = (at) => fs.lstatSync(at, { throwIfNoEntry: false })?.isFile() === true;
+
+  // A link is returned like a file and never followed, so nothing outside the folder is read.
+  const filesBelow = (base, rel) => {
+    const at = path.join(base, rel);
+    if (!fs.lstatSync(at).isDirectory()) return [rel];
+    return readdirSync(at).flatMap((name) => filesBelow(base, `${rel}/${name}`));
+  };
+
+  // The known files and every file their modules import, directly or not.
+  const withImports = (base) => {
+    const files = new Set(KNOWN);
+    for (const file of files) { // a Set also visits what is added on the way
+      if (!file.endsWith('.mjs') || !isPlain(path.join(base, file))) continue;
+      const text = readFileSync(path.join(base, file), 'utf8');
+      for (const [, to] of text.matchAll(/\b(?:from|import)\s*\(?\s*['"](\.[^'"]*)['"]/g)) {
+        files.add(path.posix.join(path.posix.dirname(file), to));
+      }
+    }
+    return [...files];
+  };
+
+  const isSource = (file) => file.startsWith(`${SOURCES}/`);
+
+  const archiveProblems = (base, found) => {
+    const problems = [];
+    const rows = readFileSync(path.join(base, TABLE), 'utf8').split('\n').slice(1).filter(Boolean);
+    const names = [...new Set(rows.map((row) => row.split('\t')[2]))].sort();
+    if (names.length !== ARCHIVED.count || hash(names.join('\n')) !== ARCHIVED.names) {
+      problems.push(`${TABLE}: not the fixed set of archived files`);
+    }
+    const archived = new Set(names.map((name) => `${SOURCES}/${name}.txt`));
+    for (const file of archived) {
+      if (!found.includes(file)) problems.push(`${file}: missing`);
+    }
+    for (const file of found.filter(isSource)) {
+      const at = path.join(base, file);
+      if (!archived.has(file)) problems.push(`${file}: not an archived file`);
+      else if (!isPlain(at)) problems.push(`${file}: not a plain file`);
+      else if (fs.lstatSync(at).mode & 0o111) problems.push(`${file}: marked as a program`);
+      else if (hash(readFileSync(at)) !== path.posix.basename(file, '.txt')) {
+        problems.push(`${file}: other bytes than its name says`);
+      }
+    }
+    return problems;
+  };
+
+  /** What is wrong with these files under `base`, for a given list. Empty when nothing is. */
+  const problemsIn = (base, list) => {
+    const listed = new Set(list);
+    const found = filesBelow(base, FIXTURES);
+    const problems = archiveProblems(base, found);
+    for (const file of new Set([...withImports(base), ...found])) {
+      if (isSource(file)) continue;
+      if (!isPlain(path.join(base, file))) problems.push(`${file}: not a plain file in the tree`);
+      if (!listed.has(file)) problems.push(`${file}: not on the list`);
+    }
+    return problems.sort();
+  };
+
+  it('every one of them is here and on the list, and the archive holds exactly its own files', () => {
+    assert.deepEqual(problemsIn(root, owned), []);
+  });
+
+  it('a known file that is taken off the list is noticed, whichever one it is', () => {
+    for (const file of KNOWN) {
+      assert.deepEqual(problemsIn(root, owned.filter((f) => f !== file)), [`${file}: not on the list`]);
+    }
+  });
+
+  // The same check on a private copy, with one fault at a time. The first row has none: it shows that
+  // the copy itself is in order, so each problem below comes from the fault.
+  const NAME = '07351420839145091d6a89ac7b6d1382d411c744115c61e9c4c7bf741a0d0977';
+  const SOURCE = `${SOURCES}/${NAME}.txt`;
+  const ADDED = `${SOURCES}/${hash('added')}.txt`;
+  const OTHER_SET = `${TABLE}: not the fixed set of archived files`;
+  const PLANTED = [
+    ['nothing at all', () => {}, []],
+    ['a new file beside the fixtures', ({ write }) => write(`${FIXTURES}/note.md`, 'new'),
+      [`${FIXTURES}/note.md: not on the list`]],
+    ['a new file in a new folder', ({ write }) => write(`${FIXTURES}/more/deep/tool.mjs`, ''),
+      [`${FIXTURES}/more/deep/tool.mjs: not on the list`]],
+    ['a hidden file in an SDK project', ({ write }) => write(`${FIXTURES}/sdk/projects/p1/.npmrc`, ''),
+      [`${FIXTURES}/sdk/projects/p1/.npmrc: not on the list`]],
+    ['a file beside the archive', ({ write }) => write(`${FIXTURES}/readers/sources.txt`, ''),
+      [`${FIXTURES}/readers/sources.txt: not on the list`]],
+    ['a new module that the runner imports', ({ write, edit }) => {
+      write('runtime/compat/more.mjs', '');
+      edit('runtime/compat/run.mjs', (text) => `${text}\nimport './more.mjs';\n`);
+    }, ['runtime/compat/more.mjs: not on the list']],
+    ['a listed file that is gone', ({ remove }) => remove(`${FIXTURES}/sdk/pins.json`),
+      [`${FIXTURES}/sdk/pins.json: not a plain file in the tree`]],
+    ['a file added to the archive', ({ write }) => write(ADDED, 'added'), [`${ADDED}: not an archived file`]],
+    ['a file added to the archive and to the list', ({ write }) => write(ADDED, 'added'),
+      [`${ADDED}: not an archived file`], [ADDED]],
+    ['a file added to the archive and to its table', ({ write, edit }) => {
+      write(ADDED, 'added');
+      edit(TABLE, (text) => `${text}ready49\tadded.js\t${hash('added')}\n`);
+    }, [OTHER_SET]],
+    ['an archived file that is gone', ({ remove }) => remove(SOURCE), [`${SOURCE}: missing`]],
+    ['an archived file that is gone with its row', ({ remove, edit }) => {
+      remove(SOURCE);
+      edit(TABLE, (text) => text.split('\n').filter((row) => !row.includes(NAME)).join('\n'));
+    }, [OTHER_SET]],
+    ['a row without the full sha256', ({ edit }) => edit(TABLE, (text) => text.replaceAll(NAME, NAME.slice(0, 12))),
+      [OTHER_SET, `${SOURCES}/${NAME.slice(0, 12)}.txt: missing`, `${SOURCE}: not an archived file`]],
+    ['an archived file under another name', ({ at }) => fs.renameSync(at(SOURCE), at(`${SOURCES}/${NAME}.mjs`)),
+      [`${SOURCE}: missing`, `${SOURCES}/${NAME}.mjs: not an archived file`]],
+    ['an archived file with other bytes', ({ edit }) => edit(SOURCE, (text) => `${text} `),
+      [`${SOURCE}: other bytes than its name says`]],
+    ['an archived file marked as a program', ({ at }) => fs.chmodSync(at(SOURCE), 0o755),
+      [`${SOURCE}: marked as a program`]],
+    ['a link in the place of an archived file', ({ at }) => {
+      fs.renameSync(at(SOURCE), at('moved'));
+      fs.symlinkSync(at('moved'), at(SOURCE));
+    }, [`${SOURCE}: not a plain file`]],
+  ];
+
+  for (const [fault, plant, expected, alsoListed = []] of PLANTED) {
+    it(`planted in a copy: ${fault}`, () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'npn-planted-'));
+      try {
+        const at = (file) => path.join(base, file);
+        const write = (file, data) => {
+          fs.mkdirSync(path.dirname(at(file)), { recursive: true });
+          fs.writeFileSync(at(file), data);
+        };
+        const edit = (file, change) => write(file, change(readFileSync(at(file), 'utf8')));
+        const remove = (file) => fs.rmSync(at(file));
+        for (const file of new Set([...withImports(root), ...filesBelow(root, FIXTURES)])) {
+          write(file, readFileSync(path.join(root, file)));
+        }
+        plant({ at, write, edit, remove });
+        assert.deepEqual(problemsIn(base, [...owned, ...alsoListed]), [...expected].sort());
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    });
+  }
 });

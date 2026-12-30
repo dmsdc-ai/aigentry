@@ -351,6 +351,10 @@ test('lifecycle: a non string/Buffer input is rejected before spawn', async () =
  * double ends itself anyway, so a missing behaviour shows up as a real
  * assertion failure instead of a test the runner has to cancel. The fallback
  * is cleared on any close, so a reaped double never fires it.
+ *
+ * The timer is deliberately not unref'd. A real child keeps the event loop
+ * alive until it closes, and so must the double: every timer of the runner is
+ * unref'd, and an empty loop would cancel the case before any of them fires.
  */
 function stubbornChild({ closeOn = 'SIGTERM', fallbackMs = 1000 } = {}) {
   const c = new EventEmitter();
@@ -366,7 +370,6 @@ function stubbornChild({ closeOn = 'SIGTERM', fallbackMs = 1000 } = {}) {
     c.emit('close', by === 'fallback' ? null : null, sig ?? null);
   };
   const fallback = setTimeout(() => close('fallback'), fallbackMs);
-  fallback.unref?.();
   c.once('close', () => clearTimeout(fallback));
   c.kill = (sig) => {
     c.kills.push(sig);
@@ -465,6 +468,56 @@ test('limits: a timeout ends the call as timeout after the child is reaped',
       (e) => e instanceof RuntimeError && e.code === 'timeout'
     );
     assert.deepEqual(child.kills, ['SIGTERM']);
+  });
+
+// A timer can fire before its delay has really passed. Here the callback of the
+// deadline always comes half way: the first timer of at least that length set
+// after the spawn is replaced, and the same call puts the real setTimeout back.
+//
+// An early callback must not signal the child, and it must not be lost either.
+// If it were dropped, or the whole budget started again, the double's fallback
+// at 1000ms would close the child first and the call would not reject.
+test('limits: a deadline callback that comes early does not cut the budget short',
+  { timeout: 5000 }, async () => {
+    const BUDGET_MS = 700;
+    const { artifact } = await makeArtifact(ECHO_CHILD);
+    const realSetTimeout = globalThis.setTimeout;
+    let child = null;
+    let started = 0;
+    let early = null;                      // what was seen right after the early callback
+    const earlyOnce = (fn, ms, ...args) => {
+      if (ms < BUDGET_MS) return realSetTimeout(fn, ms, ...args);
+      globalThis.setTimeout = realSetTimeout;
+      return realSetTimeout(() => {
+        fn(...args);
+        early ??= { ms: performance.now() - started, kills: [...child.kills] };
+      }, BUDGET_MS / 2);
+    };
+    try {
+      await assert.rejects(
+        runRuntime({
+          artifact, cwd: os.tmpdir(), input: 'x', limits: { timeoutMs: BUDGET_MS },
+          spawn: () => {
+            child = stubbornChild();
+            started = performance.now();
+            globalThis.setTimeout = earlyOnce;
+            return child;
+          }
+        }),
+        (e) => e instanceof RuntimeError && e.code === 'timeout'
+          && e.message.includes(`${BUDGET_MS}ms`)
+      );
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    const elapsed = performance.now() - started;
+
+    assert.ok(early, 'setup: the callback of the deadline was delivered');
+    // A machine that stood still can deliver it after the budget; a signal is right then.
+    assert.ok(early.kills.length === 0 || early.ms >= BUDGET_MS,
+      `${early.kills} after ${early.ms}ms of a ${BUDGET_MS}ms budget`);
+    assert.ok(elapsed >= BUDGET_MS, `the call ended after ${elapsed}ms of ${BUDGET_MS}ms`);
+    assert.deepEqual(child.kills, ['SIGTERM'], 'one timeout, one signal');
   });
 
 test('limits: a TERM-ignoring child is still bounded — escalation is the default',

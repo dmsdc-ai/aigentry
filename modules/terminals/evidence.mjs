@@ -29,7 +29,7 @@
  * Environment keys this module may read, grouped by what they witness.
  *
  * Provenance of each group is recorded in hosts.mjs. Keys whose host markers could
- * not be confirmed from documentation or from this machine are marked `unconfirmed`
+ * not be confirmed from documentation or observation are marked `unconfirmed`
  * there, and an unconfirmed marker can never by itself make a host "confirmed".
  */
 export const ENV_KEYS = Object.freeze([

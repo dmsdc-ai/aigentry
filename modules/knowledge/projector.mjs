@@ -17,7 +17,7 @@
  * What is projected is an allowlist, not a redaction. Only values that are
  * already public-safe by construction leave the store:
  *   - task ids, which the store guarantees are a queue number or a lowercase
- *     slug, rendered with their source scope (`current#7`, `legacy#642.2`)
+ *     slug, rendered with their source scope (`current#7`, `legacy#42.2`)
  *     so a reference can never be mistaken for the other namespace;
  *   - statuses, exactly `todo` `doing` `review` `done`;
  *   - priorities, exactly `high` `mid` `low`;

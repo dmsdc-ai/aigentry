@@ -1,4 +1,4 @@
-// A04 — the chosen root, binary and port, with the ground for each.
+// The chosen root, binary and port, with the ground for each.
 //
 // The engine's `root-resolve` already decides this and is on the allow-list;
 // what was missing is somebody to *observe* the facts it decides from. This

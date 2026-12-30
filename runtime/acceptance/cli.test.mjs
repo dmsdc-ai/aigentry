@@ -440,6 +440,26 @@ const sink = () => {
   return { write: (s) => parts.push(s), text: () => parts.join('') };
 };
 
+// The silent stream holds no handle, and the verb's own deadline timer is unref'd
+// on purpose: with an empty event loop the runner cancels this case, and every
+// case after it, before the deadline acts. This referenced timer stands in for
+// the pipe a real caller would hold open. It allows the last whole millisecond
+// the case accepts, and it only rejects, outside the verb: a failure, never a
+// result.
+const GUARD_MS = 9_999;
+
+/** Race `call` against the guard, whose timer is cleared on every outcome. */
+const withGuard = (call) => {
+  let timer;
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`guard: the verb did not settle within ${GUARD_MS}ms`)),
+      GUARD_MS
+    );
+  });
+  return Promise.race([call, guard]).finally(() => clearTimeout(timer));
+};
+
 test('an open, silent stdin is bounded by a finite deadline', async () => {
   const { runRuntimeVerb, STDIN_DEADLINE_MS } = await import(ADAPTER);
   assert.ok(Number.isInteger(STDIN_DEADLINE_MS) && STDIN_DEADLINE_MS > 0
@@ -448,11 +468,11 @@ test('an open, silent stdin is bounded by a finite deadline', async () => {
   const stdout = sink();
   const stderr = sink();
   const started = Date.now();
-  const code = await runRuntimeVerb({
+  const code = await withGuard(runRuntimeVerb({
     args: ['ready', '--sha256', 'c'.repeat(64)],
     metaRoot: PKG, stdin: silentStdin(), stdout, stderr,
     bounds: { stdinMs: 700 }                 // test-only seam, never from argv
-  });
+  }));
   assert.equal(code, 2, 'an unanswered stdin is an input problem, not a failure');
   assert.match(stderr.text(), /payload_deadline/, 'the reason says what expired');
   assert.equal(stdout.text(), '', 'nothing is printed');

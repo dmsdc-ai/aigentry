@@ -6,7 +6,7 @@
  * not match; none of them says "not supported" for something that was simply never
  * checked, and none of them invites the caller to retry with wider privilege.
  *
- * Localization: ko is the project language (AGENTS.md is written in Korean) and en
+ * Localization: ko is the project language and en
  * is carried alongside so a non-Korean reader sees the same fact rather than an
  * opaque code. The wire field is a single `error` string per the shared contract;
  * `code` is additive and stable for tests and logs.

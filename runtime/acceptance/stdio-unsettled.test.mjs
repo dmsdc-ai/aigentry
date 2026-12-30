@@ -3,9 +3,11 @@
 // a plain exit 1 with no success output and no internal detail.
 //
 // node --test, node built-ins only. No network, no services. The only real
-// child is a short self-expiring local dummy.
+// children are local dummies. One leaves a grandchild that ends by itself,
+// possibly after the run; nothing waits for that, and nothing signals it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -101,6 +103,14 @@ function sink() {
   return s;
 }
 
+// Only the folders this file made, by the exact paths mkdtemp returned. This runs
+// when the file ends, also after a failure. It waits for no descendant: one that
+// is still alive does not need its folder any more.
+const ownDirs = [];
+process.on('exit', () => {
+  for (const dir of ownDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 /**
  * A package root holding a dummy engine at the fixed path the CLI resolves:
  * `<metaRoot>/runtime/target/release/aigentry-runtime`. Real directories, a real
@@ -109,6 +119,7 @@ function sink() {
  */
 async function metaRootWithEngine(body) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'b06-cli-'));
+  ownDirs.push(root);
   const dir = path.join(root, 'runtime', 'target', 'release');
   await fsp.mkdir(dir, { recursive: true });
   const file = path.join(dir, 'aigentry-runtime');

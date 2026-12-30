@@ -7,7 +7,8 @@
 // BLOCKED, with the reason that was stated when it was found, and BLOCKED
 // is never counted as a pass.
 //
-// Top level: every `*.test.mjs`, as before.
+// Top level: every `*.test.mjs`, declared or not. A declared one that is gone
+// from the directory is reported as missing, at any depth.
 // One level down: only what `suites.tsv` declares, so a file that appears
 // there later is reported rather than quietly executed.
 //
@@ -16,9 +17,12 @@
 //   requires  ENV_VAR:relative/path that must exist, or `-`
 //   note      why it is excluded, or the stated reason it cannot run
 //
+// How many cases a suite holds is not said here: evidence.mjs keeps that number apart.
+//
 // Reads only. Spawns nothing.
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const SUITE = /\.test\.mjs$/;
 // A fixture is captured source: its own tests belong to the package it came
@@ -128,6 +132,7 @@ export function collect({ root, env = process.env, branchRoot = null }) {
       else run.push(path.join(root, rel));
     }
   }
+  const missing = [...table.keys()].filter((rel) => !fs.existsSync(path.join(root, rel)));
   const offBranch = [];
   if (branchRoot) {
     for (const file of run) {
@@ -135,14 +140,14 @@ export function collect({ root, env = process.env, branchRoot = null }) {
       if (why) offBranch.push({ path: path.relative(root, file), why });
     }
   }
-  return { run, blocked, excluded, undeclared, offBranch };
+  return { run, blocked, excluded, undeclared, missing, offBranch };
 }
 
 /**
  * `--list` gives the shell the files to hand to `node --test`; `--print`
  * gives a reader the whole picture without opening the shell script.
- * Exit 4 when a subdirectory holds a suite nobody declared: silence is the
- * failure mode this unit exists to remove.
+ * Exit 4 when a subdirectory holds a suite nobody declared, or the table names
+ * one that is gone: silence is the failure mode this unit exists to remove.
  */
 function cli(argv) {
   const [root, ...flags] = argv;
@@ -164,13 +169,15 @@ function cli(argv) {
     for (const e of got.undeclared) {
       process.stdout.write(`undeclared  ${e}  not in suites.tsv: declare it as suite or harness\n`);
     }
+    for (const e of got.missing) process.stdout.write(`missing  ${e}  in suites.tsv, not in the tree\n`);
     process.stdout.write(`\n${got.run.length} to run, ${got.blocked.length} BLOCKED `
       + `(never counted as a pass), ${got.offBranch.length} off-branch, `
-      + `${got.excluded.length} excluded, ${got.undeclared.length} undeclared\n`);
+      + `${got.excluded.length} excluded, ${got.undeclared.length} undeclared, `
+      + `${got.missing.length} missing\n`);
   }
-  return got.undeclared.length ? 4 : 0;
+  return got.undeclared.length || got.missing.length ? 4 : 0;
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exit(cli(process.argv.slice(2)));
 }

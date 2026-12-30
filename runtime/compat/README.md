@@ -71,6 +71,7 @@ a telepty 0.11.4 root of your own and both run again.
 | `telepty-plan-cli.test.mjs` | `telepty-plan.mjs` CLI behaviour — **not runnable from the public tree: fixture withheld** (`fixtures/pty`) |
 | `telepty-plan.mjs` | helper under test by the CLI suite |
 | `portability.test.mjs` | the guards below |
+| `support/` | Windows only: the POSIX model for the captured code, and the checks of Windows itself (see below) |
 | `run.sh` | the isolated runner |
 
 ## Portability guards
@@ -86,11 +87,55 @@ a telepty 0.11.4 root of your own and both run again.
   the package or a fixture root;
 - a fixture root that is unset or missing.
 
+## Windows: what a pass shows
+
+Windows has no numeric file owner, keeps no permission bits and refuses `fchmod` and `fsync`
+on a directory. The captured store, data API and backup need all of these. **Unmodified, they do
+not work on Windows:** they stop with an error before they give a receipt.
+
+To test their logic there anyway, the store, HTTP, surface and recovery suites run them over a
+test-only model in `support/`. Read a Windows result by its case name:
+
+| case name | what a pass shows |
+| --- | --- |
+| ends in `[POSIX model]` | the captured logic over the model. Nothing about Windows |
+| starts with `WIN-NATIVE` | what Windows itself answered. The model may have made the thing that is judged, see below |
+| starts with `WIN-MODEL` | the captured code refuses a foreign owner and a loose mode; the store suite also checks that altered bytes do not get the model |
+| starts with `WIN-LEDGER` | exactly the checks in `support/windows-evidence.tsv` ran |
+| anything else | an ordinary case. The HTTP case for the private run root also makes one native check |
+
+What this means on Windows:
+
+- **Durability is not shown.** A receipt says `durable: true` because the captured code always
+  says so. Windows flushes the file but refuses to flush the directory, so a new entry may be
+  lost in a crash. `WIN-NATIVE` asserts that refusal. One such case in the store suite and one in
+  the HTTP suite first make a receipt over the model. That receipt exists only because the model
+  turned the refusal into a success. Only the recorded answers of Windows count there.
+- **A mode protects nothing.** 0700 leaves the same bits and access rules as 0777. The scratch
+  directory is private only if the temp directory it inherits from is. If others may open yours,
+  the owner-only checks fail. Point `TEMP` at a directory of your own.
+- **Node cannot tell who owns a file.** The checks ask Windows for the real owner and access
+  rules. They start the built-in Windows PowerShell, which only reads. Where it is missing or
+  restricted, these checks fail. Unless `SystemRoot` is a plain absolute path, nothing is started.
+  The store directory they judge is real, but the captured code made it over the model.
+- **The parents of the scratch directory are not judged.** The backup code sees that directory
+  as the whole disk.
+- **The model has small limits of its own.** It also stands in for two open flags and for the
+  volume id of an open file. It remembers deleted entries until the process ends. If the process
+  is killed, a scratch copy of the captured modules stays in the temp directory. The header of
+  `support/legacy-posix.mjs` lists all of this.
+
+Each of the four suites ends with one `compat-windows-evidence` line that counts native and
+modelled cases and checks apart. A `--test-name-pattern` that selects `WIN-LEDGER` without the
+rest of its suite fails, because the other checks did not run. A `compat-platform-model` line names
+each stand-in in use and what the host answered. macOS and Linux use no model and print none of these.
+
 ## Optional artifact
 
 `CH-ARTIFACT-01` writes a synthetic `snapshot.json` to the suite's private temp
 root, which is deleted on exit. To keep it, set `AIGENTRY_SNAPSHOT_OUT` to a
-writable directory outside the source tree.
+writable directory outside the source tree. The case fails if the file would hold a
+local path, in Windows or POSIX spelling.
 
 ## Known fixture limitations
 

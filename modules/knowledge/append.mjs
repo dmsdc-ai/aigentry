@@ -1,10 +1,10 @@
 /**
- * modules/knowledge/append.mjs — storing a memory, once (E01).
+ * modules/knowledge/append.mjs — storing a memory, once.
  *
  * The write path already exists: `importer.mjs` opens the store
  * (`openKnowledgeStore:55`) and upserts records (`upsertRecords:130`), and
  * `mapping.mjs` derives a deterministic change id. What did not exist is the
- * one rule E01 states and the importer cannot enforce by itself:
+ * one rule the requirement states and the importer cannot enforce by itself:
  *
  *   > 동일 프로필의 변경을 직렬 처리한다. id 생략 생성 요청은 응답 유실 시
  *   > 자동 반복하지 않는다.
@@ -16,7 +16,7 @@
  *
  * It does NOT read or search memories (a reader does that), does not decide
  * the storage policy (that verdict is an input here), and makes no claim
- * about a real Brain profile: a synthetic one is used before P7.
+ * about a real Brain profile: a synthetic one is used for now.
  */
 import { openKnowledgeStore, upsertRecords } from './importer.mjs';
 import { randomUUID } from 'node:crypto';
@@ -136,7 +136,7 @@ function recordFor(request) {
  * @param {object} call.policy    the storage-protection verdict, as observed
  */
 export async function appendMemory({ data, request, policy, retryOf, dryRun = false, onPhase = () => {} }) {
-  // E01-R. A caller repeating an attempt whose answer it
+  // A caller repeating an attempt whose answer it
   // never received must say WHICH entry it means. Without an id there is no
   // ground to check against — "확인할 유일한 근거가 없으면" — so the attempt is
   // left UNKNOWN and no new entry is made. This is neither a success nor
@@ -177,7 +177,7 @@ export async function appendMemory({ data, request, policy, retryOf, dryRun = fa
     // An id the caller did not supply is MINTED here and handed back as the
     // attempt's only evidence. It is deliberately not derived from the content:
     // two genuinely different memories may read alike, and content-addressing
-    // would merge them silently — the opposite defect to the one E01 names.
+    // would merge them silently — the opposite defect to the one that rule names.
     const minted = request.id === undefined ? mintId() : undefined;
     const record = recordFor(minted === undefined ? request : { ...request, id: minted });
     onPhase('write');

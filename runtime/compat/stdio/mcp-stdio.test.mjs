@@ -140,23 +140,35 @@ test("C8 child exits on close; no stray process left behind", async () => {
   assert.throws(() => process.kill(pid, 0), /ESRCH/);
 });
 
-// C9 is the one case in this file that needs a *live* telepty root: it reads
-// the root's package file and its installed dependency versions. The packaged
-// fixture is a recorded replay and redistributes no telepty or dependency
-// bytes, so against it this case can only report blocked. Blocked is reported
-// as a skip with the reason named: node counts it under `# skipped`, never
-// under `# pass`, and the other eight cases in this file still run.
+// C9 reads package metadata only: the root's package file and its installed
+// dependency versions. It starts no server and says nothing about a connection.
+// The packaged fixture is a recorded replay and redistributes no telepty or
+// dependency bytes, so this one case takes a separate root of published
+// packages from AIGENTRY_STDIO_METADATA_FIXTURE, which
+// .github/fixtures/stdio/stage.mjs builds. Without that variable it reads the
+// stdio root itself, as a live telepty root carries these files. With neither,
+// it fails in CI; elsewhere it is a skip with the reason named: node counts it
+// under `# skipped`, never under `# pass`, and the other eight cases still run.
 test("C9 cached dependency versions differ from package.json declarations", (t) => {
-  const manifest = path.join(ROOT, "package.json");
-  if (!fs.existsSync(manifest)) {
+  const metadata = process.env.AIGENTRY_STDIO_METADATA_FIXTURE;
+  const given = metadata !== undefined;
+  const root = given ? metadata : ROOT;
+  if (given) {
+    assert.ok(path.isAbsolute(root), `AIGENTRY_STDIO_METADATA_FIXTURE must be absolute: ${root}`);
+    t.diagnostic(`C9 reads package metadata only, from ${root}: no server, no connection`);
+  }
+  const manifest = path.join(root, "package.json");
+  if (!given && !fs.existsSync(manifest)) {
+    assert.notEqual(process.env.CI, "true", "BLOCKED C9: AIGENTRY_STDIO_METADATA_FIXTURE is not "
+      + "set; in CI .github/fixtures/stdio/stage.mjs has to run before this suite");
     t.diagnostic(`BLOCKED C9: ${ROOT} carries no package.json, so it is not a live `
-      + "telepty root; this case needs one and never passes without it");
-    t.skip("BLOCKED: needs a live telepty root (no package.json at the fixture root)");
+      + "telepty root; this case needs one, or AIGENTRY_STDIO_METADATA_FIXTURE, to pass");
+    t.skip("BLOCKED: needs package metadata (no package.json at the fixture root)");
     return;
   }
   const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
   const read = (n) => JSON.parse(
-    fs.readFileSync(path.join(ROOT, "node_modules", n, "package.json"), "utf8")).version;
+    fs.readFileSync(path.join(root, "node_modules", n, "package.json"), "utf8")).version;
   // Recorded mismatch of this staged copy only; not a statement about any release.
   assert.equal(pkg.dependencies["@modelcontextprotocol/sdk"], "^1.32.0");
   assert.equal(read("@modelcontextprotocol/sdk"), "1.29.0");

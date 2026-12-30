@@ -1,7 +1,7 @@
 /**
  * The one place this product decides whether an engine is *there*.
  *
- * The controller's rule for this product: a user-facing command that works
+ * The rule for this product: a user-facing command that works
  * today without an engine keeps exactly today's behaviour when **no** engine
  * exists at the fixed package-local path; when an engine **is** there the
  * command asks it, and an engine that is present but unusable, never answers, or
@@ -19,14 +19,14 @@
  * first and only then hands over to it.
  */
 
-import fsp from 'node:fs/promises';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { enginePath, assertUnlinkedPath } from '../../runtime/adapter/cli.mjs';
+import { engineLocation, assertUnlinkedPath } from '../../runtime/adapter/cli.mjs';
 import { digestFile } from '../../runtime/adapter/runtime.mjs';
-import { requestBatch } from '../../runtime/adapter/client.mjs';
+import { digestFileSync, requestBatch } from '../../runtime/adapter/client.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -43,7 +43,7 @@ export const UNUSABLE = 'unusable';
  * `ENOENT` is also what a dangling symlink parent gives, so the errno alone
  * does not decide it. Every other errno is `unusable`, `ENOTDIR` included: a
  * parent that is a file means a broken installation, not an absence, and
- * reading it as one turns it into a bypass (w3c). A symlink parent, dangling
+ * reading it as one turns it into a bypass. A symlink parent, dangling
  * or not, is `unusable` too, because `lstat` does not follow it.
  *
  * Anything that exists is `present` and must then survive the bundle's own
@@ -51,80 +51,93 @@ export const UNUSABLE = 'unusable';
  * symlink, a directory, a file that cannot be read — and the caller must refuse
  * rather than quietly go back to writing by itself.
  *
- * (w3e: this header said `absent` covered `ENOTDIR`. That was the behaviour
- * w3c replaced; the code at the `code !== 'ENOENT'` test below has returned
- * `unusable` for it since. The text now says what the code does.)
+ * `absent` is an answer for a source checkout only. A published package declares
+ * its engine, so there a missing engine, a refused manifest and a host without an
+ * engine are all `unusable`.
  */
 export async function resolveEngine(packageRoot = PACKAGE_ROOT) {
-  const file = enginePath(packageRoot);
-  try {
-    await fsp.lstat(file);
-  } catch (error) {
-    const code = error && error.code;
-    // w3c (Review). `ENOENT` on the engine's own name is the only
-    // failure that *can* mean "nothing is installed", and even then only if
-    // the path above it is intact: `ENOENT` is also what a dangling symlink
-    // parent gives. Anything else — `ENOTDIR` (a parent is a file), `EACCES`,
-    // `ELOOP` — is a broken installation, and reading one as an absence turns
-    // it into a bypass. Cannot-determine is unusable and refuses.
-    if (code !== 'ENOENT') {
-      return Object.freeze({ state: UNUSABLE, artifact: null, reason: code || 'lstat failed' });
-    }
-    const broken = await brokenSubpath(packageRoot);
-    return broken === null
-      ? Object.freeze({ state: ABSENT, artifact: null, reason: null })
-      : Object.freeze({ state: UNUSABLE, artifact: null, reason: broken });
-  }
+  const place = lookForEngine(packageRoot);
+  if (place.state !== PRESENT) return place;
   let artifact;
   try {
     artifact = await engineArtifact(packageRoot);
   } catch (error) {
-    return Object.freeze({
-      state: UNUSABLE,
-      artifact: null,
-      reason: (error && error.code) || 'engine_unavailable',
-    });
+    return answer(UNUSABLE, (error && error.code) || 'engine_unavailable');
   }
   const answered = await answersAProbe(artifact);
-  return answered === true
-    ? Object.freeze({ state: PRESENT, artifact, reason: null })
-    : Object.freeze({ state: UNUSABLE, artifact: null, reason: answered });
+  return answered === true ? answer(PRESENT, null, artifact) : answer(UNUSABLE, answered);
 }
 
 /**
- * Why the path above the engine cannot be believed, or `null` if it can.
+ * The same three answers for a caller that cannot wait for a promise. It starts
+ * nothing, not even the probe: such a caller asks its real question next, and an
+ * engine that does not answer that one is refused there. `deadline` is on the
+ * `performance.now()` clock and ends the digest of a large or slow file.
+ */
+export function resolveEngineSync(packageRoot = PACKAGE_ROOT, deadline = Infinity) {
+  const place = lookForEngine(packageRoot);
+  if (place.state !== PRESENT) return place;
+  const { file, sha256 } = place.engine;
+  try {
+    return answer(PRESENT, null, describe(file, sha256 ?? digestFileSync(file, deadline)));
+  } catch (error) {
+    return answer(UNUSABLE, (error && error.code) || 'engine_unavailable');
+  }
+}
+
+const answer = (state, reason, artifact = null) => Object.freeze({ state, artifact, reason });
+
+/**
+ * What lies at the engine's place, by looking only: `absent`, `unusable` with the
+ * reason, or `present` with the located `engine`, whose digest is still unchecked.
  *
  * Walked from the package root down, one component at a time, with `lstat` so
- * nothing is followed. A component that is **absent** ends the walk saying
- * nothing is wrong: an unbuilt product has no `runtime/target` at all, and
- * everything below an absent directory is absent too. A component that exists
- * and is not a real directory — a file, a symlink, resolving or not — is a
- * broken installation. A component that cannot be read at all is the same
- * answer, because an unknown is not an absence.
+ * nothing is followed. In a checkout, a component that is **absent** below intact
+ * parents means that nothing is installed: an unbuilt product has no
+ * `runtime/target` at all. A component that exists and is not what belongs there
+ * — a file, a symlink, resolving or not — is a broken installation. A component
+ * that cannot be read at all is the same answer, because an unknown is not an
+ * absence, and reading one as an absence turns it into a bypass.
  */
-async function brokenSubpath(packageRoot) {
-  // The components are taken from `enginePath` itself rather than restated, so
-  // there is still exactly one definition of where the engine lives.
-  const parts = path
-    .relative(packageRoot, enginePath(packageRoot))
-    .split(path.sep)
-    .slice(0, -1);
+function lookForEngine(packageRoot) {
+  let engine;
+  try {
+    engine = engineLocation(packageRoot);
+  } catch (error) {
+    return answer(UNUSABLE, (error && error.code) || 'engine_unavailable');
+  }
+  const parts = path.relative(packageRoot, engine.file).split(path.sep);
   let at = packageRoot;
-  for (const part of parts) {
+  let st;
+  for (const [i, part] of parts.entries()) {
     at = path.join(at, part);
-    let st;
     try {
-      st = await fsp.lstat(at);
+      st = fs.lstatSync(at);
     } catch (error) {
       const code = error && error.code;
-      if (code === 'ENOENT') return null;        // nothing is installed below here
-      return code || 'lstat failed';             // ENOTDIR, EACCES, ELOOP, …
+      if (code !== 'ENOENT') return answer(UNUSABLE, code || 'lstat failed');
+      return engine.layout === 'packaged'
+        ? answer(UNUSABLE, 'engine_file_missing')
+        : answer(ABSENT, null);
     }
-    if (st.isSymbolicLink()) return 'engine_subpath_is_a_symlink';
-    if (!st.isDirectory()) return 'engine_subpath_is_not_a_directory';
+    if (st.isSymbolicLink()) return answer(UNUSABLE, 'engine_subpath_is_a_symlink');
+    if (i < parts.length - 1 && !st.isDirectory()) {
+      return answer(UNUSABLE, 'engine_subpath_is_not_a_directory');
+    }
   }
-  return null;
+  if (!st.isFile()) return answer(UNUSABLE, 'engine_is_not_a_regular_file');
+  if (engine.bytes !== null && st.size !== engine.bytes) {
+    return answer(UNUSABLE, 'engine_size_mismatch');
+  }
+  return Object.freeze({ state: PRESENT, engine });
 }
+
+/**
+ * How long the probe may take, and how much it may write. An `echo` is answered
+ * at once, so an engine still silent after this is stuck, not slow. The runner
+ * then ends it, and no caller is left waiting beside a process that hangs.
+ */
+const PROBE_LIMITS = Object.freeze({ timeoutMs: 10_000, maxOutputBytes: 1 << 20 });
 
 /**
  * Does this engine answer at all? `true`, or the reason it did not.
@@ -145,6 +158,7 @@ async function answersAProbe(artifact) {
       artifact,
       cwd: os.tmpdir(),
       requests: [{ version: 1, id: 'engine-probe', op: 'echo', payload: { probe: true } }],
+      limits: PROBE_LIMITS,
     });
     const settlement = batch.settlements?.[0];
     if (!settlement || settlement.status !== 'ok') return 'engine_unsettled';
@@ -157,18 +171,18 @@ async function answersAProbe(artifact) {
 
 /**
  * The engine descriptor: the fixed package-local path (the location cannot be
- * overridden) and a digest of the bytes about to run, which is an integrity
- * check and never an authority. Throws for an absent or unusable engine, which
+ * overridden) and its digest, which is an integrity check and never an
+ * authority: the one a published package declares or, in a source checkout, the
+ * one of the bytes about to run. Throws for an absent or unusable engine, which
  * is why callers go through `resolveEngine` instead.
  */
 export async function engineArtifact(packageRoot = PACKAGE_ROOT) {
   const file = await assertUnlinkedPath(packageRoot);
-  return Object.freeze({
-    path: file,
-    platform: process.platform,
-    arch: process.arch,
-    sha256: await digestFile(enginePath(packageRoot)),
-  });
+  return describe(file, engineLocation(packageRoot).sha256 ?? await digestFile(file));
 }
+
+const describe = (file, sha256) => Object.freeze({
+  path: file, platform: process.platform, arch: process.arch, sha256,
+});
 
 export { PACKAGE_ROOT };

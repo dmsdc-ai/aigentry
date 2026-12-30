@@ -22,8 +22,10 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const { openStore } = await import(path.join(HERE, '..', '..', 'modules', 'tasks', 'store.mjs'));
-const { backup, restore } =
+const { backup, restore, inspectBackup, inspectStore } =
   await import(path.join(HERE, '..', '..', 'modules', 'recovery', 'backup.mjs'));
+const { backupStore: backUp, restoreStore: restoreCopy } =
+  await import(path.join(HERE, '..', 'adapter', 'backup.mjs'));
 const { digestFile } = await import(path.join(HERE, '..', 'adapter', 'runtime.mjs'));
 const {
   readFormat, preserveCurrentState, verifyPreservedCopy, planDowngrade,
@@ -56,6 +58,19 @@ function change(n, extra = {}) {
   };
 }
 
+/** The offline window each case holds: it is the only writer of its own store. */
+const WINDOW = 'case:downgrade';
+
+/** What each seeded store held when its last seeding write ended. */
+const PINNED = new Map();
+
+/**
+ * The window, and the state pinned inside it. The state is the one recorded at
+ * seeding, never a reading taken when the copy is made, so a store that changes
+ * in between is still checked against what it held.
+ */
+const held = (store) => ({ window: WINDOW, sourceState: PINNED.get(store) });
+
 /**
  * A store with `before` applied changes, then a compaction, then `after` more.
  * `compact()` takes no argument — it always covers slots 1..next-2 — so the
@@ -73,6 +88,8 @@ function seeded(root, { before = 0, compact = false, after = 0, conflict = false
     // head: the store keeps it as a conflict in its own slot.
     handle.apply({ ...change(1), changeId: 'change-conflict', body: { title: 'rival' } });
   }
+  const { slots, bytes, digest } = inspectStore(root);
+  PINNED.set(root, { slots, bytes, digest });
   return handle;
 }
 
@@ -102,12 +119,16 @@ test('G07-CH-01 a preserved copy holds the latest records, conflicts and history
   const handle = seeded(store, { before: 6, compact: true, after: 3, conflict: true });
   const original = handle.snapshot();
 
-  const copy = backup(store, path.join(root, 'copy'));
+  // The receipts name their two sides and never say where they are.
+  const copyDir = path.join(root, 'copy');
+  const backDir = path.join(root, 'back');
+  const copy = backup(store, copyDir, held(store));
   assert.equal(copy.verified, true, 'the module verifies its own copy');
 
   // Restored into a third place; neither the store nor the copy is touched.
-  const back = restore(copy.dest, path.join(root, 'back'));
-  const restored = openStore(back.dest, { openMode: 'existing' }).snapshot();
+  const back = restore(copyDir, backDir, { window: WINDOW });
+  assert.equal(back.verified, true, 'and its own restore');
+  const restored = openStore(backDir, { openMode: 'existing' }).snapshot();
 
   assert.deepEqual(restored.records, original.records, 'the latest records survive');
   assert.deepEqual(restored.conflicts, original.conflicts, 'and so do the conflicts');
@@ -122,11 +143,13 @@ test('G07-CH-02 the original bytes are preserved, byte for byte', () => {
   seeded(store, { before: 6, compact: true, after: 3, conflict: true });
   const before = slotBytes(store);
 
-  const copy = backup(store, path.join(root, 'copy'));
-  const back = restore(copy.dest, path.join(root, 'back'));
+  const copyDir = path.join(root, 'copy');
+  const backDir = path.join(root, 'back');
+  backup(store, copyDir, held(store));
+  restore(copyDir, backDir, { window: WINDOW });
 
   assert.deepEqual(slotBytes(store), before, 'the source is unchanged by being copied');
-  const restored = slotBytes(back.dest);
+  const restored = slotBytes(backDir);
   for (const [name, value] of Object.entries(before)) {
     assert.deepEqual(restored[name], value, `${name} came back identical`);
   }
@@ -163,7 +186,8 @@ test('G07-N a stated capability and a verified copy yield a separate candidate',
   const handle = seeded(store, { before: 6, compact: true, after: 3 });
   const before = slotBytes(store);
 
-  const { preserved, storeDigest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { preserved, storeDigest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   const answer = await planDowngrade({
     artifact: ARTIFACT,
     format: readFormat(store),
@@ -195,7 +219,8 @@ test('G07-B the later records are the checkpointed ones plus the tail', async ()
   const format = readFormat(store);
   assert.deepEqual(format.checkpointThrough, present(5));
 
-  const { preserved, storeDigest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { preserved, storeDigest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   const answer = await planDowngrade({
     artifact: ARTIFACT,
     format,
@@ -224,7 +249,11 @@ test('G07-B a format nobody read blocks as undetermined', async () => {
   const root = workspace('b2');
   const store = path.join(root, 'store');
   seeded(store, { before: 6, compact: true, after: 3 });
-  const { preserved, storeDigest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { preserved, storeDigest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
+  // The copy is there and compared, so the format is the only thing missing.
+  assert.equal(preserved.value?.verdict, 'verified');
+  assert.equal(storeDigest.value, preserved.value.digest);
   const answer = await planDowngrade({
     artifact: ARTIFACT,
     // The format is simply not supplied: nothing is defaulted on its behalf.
@@ -250,7 +279,8 @@ test('G07-X a reader without checkpoints is blocked and the store stays active',
   seeded(store, { before: 6, compact: true, after: 3 });
   const before = slotBytes(store);
   const format = readFormat(store);
-  const { preserved, storeDigest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { preserved, storeDigest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
 
   const blocked = await planDowngrade({
     artifact: ARTIFACT,
@@ -295,7 +325,8 @@ test('G07-R a cancel before the switch leaves both the store and the copy as the
   const store = path.join(root, 'store');
   seeded(store, { before: 6, compact: true, after: 3 });
   const format = readFormat(store);
-  const { preserved, storeDigest, dest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { preserved, storeDigest, dest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   const storeBefore = slotBytes(store);
   const copyBefore = slotBytes(dest);
 
@@ -326,7 +357,8 @@ test('G07 a past reference point is never taken without the explicit choice', as
   const store = path.join(root, 'store');
   seeded(store, { before: 6, compact: true, after: 3 });
   const format = readFormat(store);
-  const { preserved, storeDigest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { preserved, storeDigest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   const base = {
     artifact: ARTIFACT,
     format,
@@ -356,9 +388,17 @@ test('G07 a preserved copy that fails verification blocks, and is reported as ab
   // copy is published and the adapter reports that there is none.
   fs.mkdirSync(path.join(root, 'taken'), { mode: 0o700 });
   fs.writeFileSync(path.join(root, 'taken', 'occupied'), 'x', { mode: 0o600 });
-  const { preserved, storeDigest, dest } = await preserveCurrentState(store, path.join(root, 'taken'), ARTIFACT);
+  const { preserved, storeDigest, dest } = await preserveCurrentState(
+    store, path.join(root, 'taken'), ARTIFACT, undefined, held(store));
   assert.deepEqual(preserved, absent(), 'observed, and there is no copy');
   assert.equal(dest, null);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'taken')), ['occupied'], 'nothing was added');
+  assert.equal(fs.existsSync(path.join(root, 'taken-recheck')), false);
+  // The same request to a free destination makes one, so what stopped the
+  // first was the occupied destination.
+  const free = await preserveCurrentState(
+    store, path.join(root, 'free'), ARTIFACT, undefined, held(store));
+  assert.equal(free.preserved.value?.verdict, 'verified');
 
   const answer = await planDowngrade({
     artifact: ARTIFACT,
@@ -378,6 +418,77 @@ test('G07 a preserved copy that fails verification blocks, and is reported as ab
   assert.equal(answer.reason, 'preserved-copy-not-verified');
 });
 
+test('G07 a missing window or pinned state is refused by name, and nothing is written', async () => {
+  const root = workspace('nowindow');
+  const store = path.join(root, 'store');
+  seeded(store, { before: 3 });
+  const kept = path.join(root, 'kept');
+  assert.equal(backup(store, kept, held(store)).verified, true);
+  const before = { names: fs.readdirSync(root).sort(), store: slotBytes(store) };
+  const { sourceState } = held(store);
+  const { slots, bytes, digest } = sourceState;
+
+  const preserve = (stated) =>
+    () => preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT, undefined, stated);
+  const verify = (stated) =>
+    () => verifyPreservedCopy(kept, path.join(root, 'back'), store, ARTIFACT, undefined, stated);
+  for (const [run, code] of [
+    [preserve(undefined), 'offline_window_absent'],
+    [preserve({ sourceState }), 'offline_window_absent'],
+    [preserve({ window: '', sourceState }), 'offline_window_absent'],
+    [preserve({ window: WINDOW }), 'source_state_absent'],
+    [verify(undefined), 'offline_window_absent'],
+    [verify({ window: '' }), 'offline_window_absent'],
+    [verify({ window: WINDOW }), 'source_state_absent'],
+    ...[preserve, verify].flatMap((ask) => [
+      // Counts that are right are still not enough to plan on.
+      [{ slots, bytes }, 'source_state_absent'],
+      [null, 'invalid_argument'],
+      [digest, 'invalid_argument'],
+      [{ digest }, 'invalid_argument'],
+      [{ slots, digest }, 'invalid_argument'],
+      [{ bytes, digest }, 'invalid_argument'],
+      [{ slots: String(slots), bytes, digest }, 'invalid_argument'],
+      [{ slots, bytes, digest: digest.slice(1) }, 'invalid_argument'],
+      [{ slots, bytes, digest: 'A'.repeat(64) }, 'invalid_argument'],
+      [{ slots, bytes, digest: 7 }, 'invalid_argument'],
+      [{ slots, bytes, digest: null }, 'invalid_argument'],
+      [{ slots, bytes, digest: undefined }, 'invalid_argument'],
+      [{ slots, bytes, digest, completeness: 'digest_pinned' }, 'invalid_argument'],
+    ].map(([stated, code]) => [ask({ window: WINDOW, sourceState: stated }), code])),
+  ]) {
+    await assert.rejects(run, (error) => {
+      assert.ok(error instanceof DowngradeError, String(error));
+      assert.equal(error.code, code);
+      assert.equal(error.message.includes('/'), false, 'a refusal carries no path');
+      return true;
+    });
+  }
+  assert.deepEqual(fs.readdirSync(root).sort(), before.names, 'a refused call wrote something');
+  // The same calls with the whole statement are answered.
+  const { preserved } = await verify({ window: WINDOW, sourceState })();
+  assert.equal(preserved.value?.verdict, 'verified');
+  assert.equal((await preserve({ window: WINDOW, sourceState })()).digest, digest);
+  assert.deepEqual(slotBytes(store), before.store);
+});
+
+test('G07 a store that changed after its state was pinned is not preserved', async () => {
+  const root = workspace('pin-moved');
+  const store = path.join(root, 'store');
+  const handle = seeded(store, { before: 4 });
+  // A write the window was supposed to stop.
+  handle.apply(change(5));
+  const before = slotBytes(store);
+
+  const { preserved, storeDigest, dest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
+  assert.deepEqual(preserved, absent());
+  assert.deepEqual(storeDigest, unobserved());
+  assert.equal(dest, null);
+  assert.deepEqual(fs.readdirSync(root), ['store'], 'an unverified copy was left behind');
+  assert.deepEqual(slotBytes(store), before);
+});
+
 test('G07 the adapter never creates the store it was asked to read', () => {
   const root = workspace('absent');
   const missing = path.join(root, 'not-a-store');
@@ -389,7 +500,8 @@ test('G07 a verified copy re-checked through the module reports verified', async
   const root = workspace('verify');
   const store = path.join(root, 'store');
   const handle = seeded(store, { before: 4 });
-  const { dest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { dest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   const slots = handle.snapshot().slots;
   // Wave16 Fix 1 changed this call: the third argument was the slot count the
   // caller expected, and the answer carried `matches: true`. It is now the live
@@ -398,7 +510,8 @@ test('G07 a verified copy re-checked through the module reports verified', async
   // kernel's own state, and the store's implied digest is a separate fact
   // rather than a second field inside the copy's.
   const { preserved: checked, storeDigest } =
-    await verifyPreservedCopy(dest, path.join(root, 'back'), store, ARTIFACT);
+    await verifyPreservedCopy(
+      dest, path.join(root, 'back'), store, ARTIFACT, undefined, held(store));
   assert.equal(checked.value.verdict, 'verified');
   assert.equal(checked.value.slots, slots);
   assert.equal(Object.hasOwn(checked.value, 'expectedDigest'), false);
@@ -411,14 +524,17 @@ test('G07 Fix 1 a copy of a store that moved on is not a verified copy of it', a
   const root = workspace('verify-moved');
   const store = path.join(root, 'store');
   const handle = seeded(store, { before: 4 });
-  const { dest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { dest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   // The copy is whole and restores cleanly; the store it was taken from has
   // since gained a record. Before the fix the adapter answered `verified` with
   // `matches: true` for exactly this, because restoring did not throw.
   handle.apply(change(5));
   const { preserved: checked, storeDigest } =
-    await verifyPreservedCopy(dest, path.join(root, 'back'), store, ARTIFACT);
+    await verifyPreservedCopy(
+      dest, path.join(root, 'back'), store, ARTIFACT, undefined, held(store));
   assert.equal(checked.value.verdict, 'verified', 'the module still restores it');
+  assert.equal(storeDigest.observed, true, 'the store as it is now was read');
   assert.notEqual(checked.value.digest, storeDigest.value,
     'but it no longer matches the state it would be risking');
 
@@ -447,7 +563,8 @@ test('G07 Fix 2 a reference point past the last slot is refused, not planned for
   const store = path.join(root, 'store');
   const handle = seeded(store, { before: 4 });
   const slots = handle.snapshot().slots;
-  const { preserved, storeDigest } = await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+  const { preserved, storeDigest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   const before = slotBytes(store);
 
   // Before the fix both subtractions saturated, so "nothing after the reference
@@ -488,10 +605,15 @@ test('g7d the preserved verdict is the backup engine\'s answer, not a composed l
     const store = path.join(root, 'store');
     seeded(store, { before: 3 });
 
+    const ask = () => preserveCurrentState(
+      store, path.join(root, 'copy'), undefined, undefined, held(store));
     await assert.rejects(
-      () => preserveCurrentState(store, path.join(root, 'copy')),
+      ask,
       'with no engine to ask there is no verdict to carry',
     );
+    // The window was stated, so the missing engine is what was refused.
+    await assert.rejects(ask, { name: 'BackupStateError', code: 'invalid_argument' });
+    assert.equal(fs.existsSync(path.join(root, 'copy')), false, 'and nothing was copied');
   });
 
 test('g7d the verdict carried is the state the engine answered', async () => {
@@ -500,11 +622,13 @@ test('g7d the verdict carried is the state the engine answered', async () => {
   seeded(store, { before: 3 });
 
   const { preserved, storeDigest } =
-    await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+    await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
   assert.equal(preserved.observed, true);
   const { backupStore } = await import(path.join(HERE, '..', 'adapter', 'backup.mjs'));
   const asked = await backupStore({
     source: store, destination: path.join(root, 'copy-2'), intent: 'fresh', artifact: ARTIFACT,
+    ...held(store),
   });
   assert.equal(preserved.value.verdict, asked.state,
     'the label is the kernel\'s own state, verbatim');
@@ -530,8 +654,8 @@ test('g7e a proven reverse conversion turns each of the three refusals into a pl
     seeded(store, { before: 6, compact: true, after: 3 });
     const before = slotBytes(store);
     const format = readFormat(store);
-    const { preserved, storeDigest } =
-      await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+    const { preserved, storeDigest } = await preserveCurrentState(
+      store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
 
     // The reader states this layout and nothing else about the new format.
     const unable = {
@@ -577,7 +701,8 @@ test('g7e a proven reverse conversion excuses nothing else', async () => {
   const before = slotBytes(store);
   const format = readFormat(store);
   const { preserved, storeDigest } =
-    await preserveCurrentState(store, path.join(root, 'copy'), ARTIFACT);
+    await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
 
   const proven = {
     layouts: [format.layout.value], readsCheckpoints: false, readsDelta: false,
@@ -618,4 +743,241 @@ test('g7e a proven reverse conversion excuses nothing else', async () => {
   assert.equal(cancelled.decision, 'cancelled');
 
   assert.deepEqual(slotBytes(store), before, 'and none of them touched the store');
+});
+
+// ── What the preserved facts are read from ─────────────────────────────────
+
+test('G07 preserving and re-checking leave no second copy behind', async () => {
+  const root = workspace('leftover');
+  const store = path.join(root, 'store');
+  seeded(store, { before: 6, compact: true, after: 3 });
+  const before = slotBytes(store);
+  // What an earlier run could have left there. It is not this run's to use,
+  // to remove or to stumble over.
+  const old = path.join(root, 'copy-recheck');
+  fs.mkdirSync(old, { mode: 0o700 });
+  fs.writeFileSync(path.join(old, 'left'), 'x', { mode: 0o600 });
+
+  const made = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
+  assert.equal(made.preserved.value?.verdict, 'verified');
+  assert.deepEqual(made.storeDigest, present(made.digest), 'the store\'s own digest was read');
+
+  // A caller that still names a place for a second copy gets none there.
+  const checked = await verifyPreservedCopy(
+    made.dest, path.join(root, 'back'), store, ARTIFACT, path.join(root, 'named'),
+    held(store));
+  assert.equal(checked.preserved.value?.verdict, 'verified');
+  assert.deepEqual(checked.storeDigest, present(made.digest));
+
+  assert.deepEqual(fs.readdirSync(root).sort(), ['back', 'copy', 'copy-recheck', 'store']);
+  assert.deepEqual(fs.readdirSync(old), ['left']);
+  assert.deepEqual(slotBytes(store), before);
+});
+
+test('G07 the slot count reported for a copy is counted in the copy', async () => {
+  const root = workspace('count');
+  const store = path.join(root, 'store');
+  const handle = seeded(store, { before: 4 });
+  const { preserved: made, dest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
+  assert.equal(made.value.slots, 4);
+
+  let n = 4;
+  for (const total of [5, 7]) {
+    while (n < total) handle.apply(change((n += 1)));
+    const { preserved } = await verifyPreservedCopy(
+      dest, path.join(root, `back-${total}`), store, ARTIFACT, undefined, held(store));
+    assert.equal(preserved.value.slots, 4, `the store holds ${total}, the copy still 4`);
+
+    // The slot rule on its own. The digests are made equal here, so only the
+    // count can stop the plan; with the store's count in its place nothing does.
+    const plan = (slots) => planDowngrade({
+      artifact: ARTIFACT,
+      format: readFormat(store),
+      target: present({
+        layouts: [1], readsCheckpoints: true, readsDelta: true,
+        readsUnknownFields: true, reverseConversionProven: false,
+      }),
+      referencePoint: present(total),
+      preserved: present({ ...preserved.value, slots }),
+      storeDigest: present(preserved.value.digest),
+      writersStopped: present(true),
+      explicitChoice: present(true),
+      cancelled: present(false),
+    });
+    const answer = await plan(preserved.value.slots);
+    assert.equal(answer.decision, 'blocked-lossless-impossible');
+    assert.equal(answer.reason, 'preserved-copy-not-verified');
+    assert.equal((await plan(total)).decision, 'plan', 'the count is what stopped it');
+  }
+});
+
+test('G07 a copy without its manifest, or the store itself, is not a preserved copy', async () => {
+  const root = workspace('nocopy');
+  const store = path.join(root, 'store');
+  seeded(store, { before: 3 });
+  const { dest } = await preserveCurrentState(
+    store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
+  const into = path.join(root, 'back');
+  const none = { preserved: absent(), storeDigest: unobserved() };
+  const check = (source) =>
+    verifyPreservedCopy(dest, into, source, ARTIFACT, undefined, held(store));
+
+  // Compared with itself, any copy would agree.
+  assert.deepEqual(await check(dest), none);
+  fs.rmSync(path.join(dest, 'manifest'));
+  assert.deepEqual(await check(store), none);
+  assert.equal(fs.existsSync(into), false, 'something was restored from it');
+});
+
+// ── What a plan needs to know about the original ───────────────────────────
+
+const NO_COPY = { preserved: absent(), storeDigest: unobserved() };
+
+/** Everything but the copy is in order, so the copy decides the answer. */
+const decide = (store, { preserved, storeDigest }, reference, chosen = false) => planDowngrade({
+  artifact: ARTIFACT,
+  format: readFormat(store),
+  target: present({
+    layouts: [1], readsCheckpoints: true, readsDelta: true,
+    readsUnknownFields: true, reverseConversionProven: false,
+  }),
+  referencePoint: present(reference),
+  preserved,
+  storeDigest,
+  writersStopped: present(true),
+  explicitChoice: present(chosen),
+  cancelled: present(false),
+});
+
+async function blocked(...args) {
+  const answer = await decide(...args);
+  assert.equal(answer.decision, 'blocked-lossless-impossible');
+  assert.equal(answer.reason, 'preserved-copy-not-verified');
+}
+
+/** A backup that nobody pinned, as an earlier version or another caller left it. */
+async function unpinnedCopy(store, destination) {
+  const made = await backUp({
+    source: store, destination, intent: 'fresh', artifact: ARTIFACT, window: WINDOW,
+  });
+  assert.equal(made.reason, 'copy_unverified');
+  assert.equal(inspectBackup(destination).digest, inspectStore(store).digest,
+    'the copy agrees with its store');
+  return destination;
+}
+
+/** Same counts, other bytes in the first change. */
+function changeAtEqualSize(root, store) {
+  const other = path.join(root, 'other');
+  openStore(other).apply({ ...change(1), body: { title: 'TASK 1' } });
+  fs.writeFileSync(path.join(store, 'change-1', 'entry'),
+    fs.readFileSync(path.join(other, 'change-1', 'entry')));
+  const { slots, bytes, digest } = inspectStore(store);
+  const pinned = PINNED.get(store);
+  assert.deepEqual([slots, bytes], [pinned.slots, pinned.bytes], 'the counts do not show the change');
+  assert.notEqual(digest, pinned.digest);
+}
+
+test('a copy of a store that had already lost a change never leads to a plan', async () => {
+  const root = workspace('lost-before');
+  const store = path.join(root, 'store');
+  seeded(store, { before: 3 });
+  fs.rmSync(path.join(store, 'change-3'), { recursive: true });
+  const copy = await unpinnedCopy(store, path.join(root, 'copy'));
+  const names = fs.readdirSync(root).sort();
+
+  // Copy and store agree, and both are short of what was pinned. With reference
+  // point 2 nothing would even ask about the change that is gone.
+  const facts = await verifyPreservedCopy(
+    copy, path.join(root, 'back'), store, ARTIFACT, undefined, held(store));
+  assert.deepEqual(facts, NO_COPY);
+  await blocked(store, facts, 2);
+  assert.deepEqual(await preserveCurrentState(
+    store, path.join(root, 'copy-2'), ARTIFACT, undefined, held(store)),
+  { ...NO_COPY, digest: null, dest: null });
+  assert.deepEqual(fs.readdirSync(root).sort(), names, 'something was written');
+
+  // The restore of that copy stands for its bytes, and says no more than that.
+  const restored = await restoreCopy({
+    source: copy, destination: path.join(root, 'bytes'), intent: 'fresh', artifact: ARTIFACT,
+    window: WINDOW,
+  });
+  assert.deepEqual([restored.state, restored.completeness], ['verified', 'not_examined']);
+
+  // A store that really holds two changes gets its plan from the same steps.
+  const two = path.join(root, 'two');
+  seeded(two, { before: 2 });
+  const sound = await verifyPreservedCopy(await unpinnedCopy(two, path.join(root, 'two-copy')),
+    path.join(root, 'two-back'), two, ARTIFACT, undefined, held(two));
+  assert.equal((await decide(two, sound, 2)).decision, 'plan');
+});
+
+test('an old copy leads to a plan once the state from its time is stated', async () => {
+  for (const [name, shape, version] of [
+    ['old-dense', { before: 3 }, 1],
+    ['old-compacted', { before: 6, compact: true, after: 3, conflict: true }, 2],
+  ]) {
+    const root = workspace(name);
+    const store = path.join(root, 'store');
+    const { slots } = seeded(store, shape).snapshot();
+    const copy = await unpinnedCopy(store, path.join(root, 'copy'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(copy, 'manifest'), 'utf8'));
+    assert.equal(manifest.schemaVersion, version);
+
+    const facts = await verifyPreservedCopy(
+      copy, path.join(root, 'back'), store, ARTIFACT, undefined, held(store));
+    assert.equal(facts.preserved.value?.verdict, 'verified');
+    assert.equal(facts.completeness, 'digest_pinned');
+    assert.equal((await decide(store, facts, slots)).decision, 'plan');
+    assert.deepEqual(slotBytes(path.join(root, 'back')), slotBytes(store), 'restored as it was');
+  }
+});
+
+test('a store changed at equal size after its state was pinned is not preserved', async () => {
+  const root = workspace('equal-size');
+  const store = path.join(root, 'store');
+  seeded(store, { before: 3 });
+  const sound = await preserveCurrentState(
+    store, path.join(root, 'sound'), ARTIFACT, undefined, held(store));
+  assert.equal(sound.completeness, 'digest_pinned');
+  assert.equal((await decide(store, sound, 3)).decision, 'plan');
+
+  changeAtEqualSize(root, store);
+  const late = await unpinnedCopy(store, path.join(root, 'late'));
+  const names = fs.readdirSync(root).sort();
+  assert.deepEqual(await verifyPreservedCopy(
+    late, path.join(root, 'late-back'), store, ARTIFACT, undefined, held(store)), NO_COPY);
+  assert.deepEqual(await preserveCurrentState(
+    store, path.join(root, 'late-2'), ARTIFACT, undefined, held(store)),
+  { ...NO_COPY, digest: null, dest: null });
+  assert.deepEqual(fs.readdirSync(root).sort(), names, 'something was written');
+
+  // The copy from before the change is still the pinned one. The store is not,
+  // so the plan is what stops.
+  const checked = await verifyPreservedCopy(
+    sound.dest, path.join(root, 'back'), store, ARTIFACT, undefined, held(store));
+  assert.equal(checked.preserved.value?.verdict, 'verified');
+  assert.equal(checked.completeness, 'digest_pinned');
+  await blocked(store, checked, 3);
+});
+
+test('a store that loses or gains a change after the copy is not planned over', async () => {
+  for (const [name, alter, reference] of [
+    ['loses', (store) => fs.rmSync(path.join(store, 'change-3'), { recursive: true }), 2],
+    ['gains', (store) => openStore(store, { openMode: 'existing' }).apply(change(4)), 4],
+  ]) {
+    const root = workspace(`after-${name}`);
+    const store = path.join(root, 'store');
+    seeded(store, { before: 3 });
+    const { dest } = await preserveCurrentState(
+      store, path.join(root, 'copy'), ARTIFACT, undefined, held(store));
+    alter(store);
+    const checked = await verifyPreservedCopy(
+      dest, path.join(root, 'back'), store, ARTIFACT, undefined, held(store));
+    assert.equal(checked.preserved.value?.slots, 3, 'the copy is still the pinned one');
+    assert.equal(checked.storeDigest.observed, true, 'the store as it is now was read');
+    await blocked(store, checked, reference, true);
+  }
 });

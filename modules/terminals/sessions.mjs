@@ -31,11 +31,11 @@
  *
  * ── Honest limit, stated on purpose ───────────────────────────────────────────
  * These are *binding consistency* checks against the launcher's own statements and
- * the adapter's declaration. They are not a cryptographic attestation: this task has
+ * the adapter's declaration. They are not a cryptographic attestation: this module has
  * no credentials and must not acquire any, so the runtime cannot prove that the
  * authority grant itself is genuine. It can only prove that an operator bound an
  * adapter whose placement matches this process exactly, and refuse otherwise.
- * Strengthening 'authority' into a signed grant needs a key the controller owns and
+ * Strengthening 'authority' into a signed grant needs a key held outside this module and
  * is therefore out of scope here.
  */
 import { collectEvidence, identifier } from './evidence.mjs';

@@ -1,0 +1,594 @@
+name: release
+
+# EVERY BRANCH PUSH IS A REHEARSAL: build the four engines, pack the package once, inspect
+# that tarball, install it on each host, compare it with 0.2.0 and dry-run the publish.
+# Nothing leaves the run.
+#
+# A `v*` TAG DOES THE SAME, runs CI and CT for the same commit, waits for a person to approve
+# the `npm-publish` environment, publishes that one tarball under the dist-tag `next`, and
+# checks the registry and a clean install afterwards.
+#
+# npm's trusted publisher is registered for this file name and that environment name:
+# renaming either one breaks the publish. Setup and recovery: tools/release/README.md.
+#
+# A tag runs the copy of this file in the commit it names, and a changed copy need not check
+# anything. Only the rule on who may create a v* tag, and the reviewer, protect against that.
+#
+# There is no pull_request, workflow_run or manual trigger, and no stored credential.
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+# A newer push replaces a rehearsal. Every tag shares ONE queue, and a tag run is never
+# cancelled: a release is published and verified before the next one starts.
+concurrency:
+  group: ${{ github.ref_type == 'tag' && 'release-tags' || format('release-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    # The steps are POSIX shell on every host, Windows included.
+    shell: bash
+
+env:
+  RUST_TOOLCHAIN: 1.94.0
+  REGISTRY: https://registry.npmjs.org
+  PACKAGE: '@dmsdc-ai/aigentry'
+  # The only branch a release is cut from. Once it is merged and gone, every tag is refused
+  # until a reviewed commit names the next branch here.
+  RELEASE_BRANCH: feature/1384-v6-runtime
+  # What npm holds, compared with what this run packed. The answer is one line:
+  # "<state> <latest> <next> <next once this run is done>", and the state is
+  #   absent      not published, and higher than both `latest` and `next`
+  #   identical   published already with exactly these bytes, so there is nothing to publish
+  #   different   published already with other bytes
+  #   behind      not published, and `latest` or `next` is as high or higher
+  #   unreadable  a version here is neither X.Y.Z nor X.Y.Z-next.N, or `latest` is no release
+  # Before the first prerelease npm has no `next`: it reads "none", and only `latest` counts.
+  NPM_STATE: |
+    def rank:
+      capture("^(?<x>[0-9]+)[.](?<y>[0-9]+)[.](?<z>[0-9]+)(-next[.](?<n>[0-9]+))?$")
+      | [.x, .y, .z, (.n // "999999999")]
+      | map(tonumber);
+    (."dist-tags".latest // "none") as $latest
+    | (."dist-tags".next // "none") as $next
+    | (if $next == "none" then $latest else $next end) as $newest
+    | .versions[$version].dist.integrity as $published
+    | [$version, $latest, $newest]
+    | map([rank] | first) as [$mine, $stable, $highest]
+    | (if $mine == null or $stable == null or $highest == null or ($latest | contains("-"))
+       then "unreadable"
+       elif $published == $integrity then "identical"
+       elif $published != null then "different"
+       elif $stable >= $mine or $highest >= $mine then "behind"
+       else "absent" end) as $state
+    | (if $state == "identical" and $highest >= $mine then $next else $version end) as $after
+    | "\($state) \($latest) \($next) \($after)"
+
+jobs:
+  guard:
+    if: github.repository == 'dmsdc-ai/aigentry'
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.decide.outputs.mode }}
+      version: ${{ steps.decide.outputs.version }}
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - name: The release tools' own cases, before any of them is trusted
+        # Node ends with 0 over a skipped case, so the verdict is read from the log, as in ci.yml.
+        run: |
+          status=0
+          node --test --test-reporter=tap tools/release/release-tools.test.mjs tools/release/old-caller-contract.test.mjs | tee "$RUNNER_TEMP/release-tools.tap" || status=$?
+          node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/release-tools.tap"
+      - name: The commit this run is about
+        id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: No engine is committed
+        # Engines come from this run's build legs only; a committed one would ship unbuilt.
+        run: |
+          tracked="$(git ls-files -- runtime/engines runtime/PACKAGED)"
+          if [ "$tracked" != "runtime/engines/README.md" ]; then
+            echo "::error::only runtime/engines/README.md may be committed there, found: $tracked"
+            exit 1
+          fi
+      - name: A tag must name this commit, and the release branch must contain it
+        if: github.ref_type == 'tag'
+        env:
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          if [ "$(git rev-parse --verify "$GITHUB_REF^{commit}")" != "$COMMIT" ]; then
+            echo "::error::$GITHUB_REF no longer names the commit this run checked out"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$COMMIT" "refs/remotes/origin/$RELEASE_BRANCH"; then
+            echo "::error::$COMMIT is not on $RELEASE_BRANCH"
+            exit 1
+          fi
+      - name: What this ref may do
+        id: decide
+        # The existing guard decides: tag equals version, prerelease only, `next` only, and no
+        # content row still awaiting. It answers `rehearsal` for a branch and writes `mode`.
+        run: |
+          node .github/ci/content-gate.mjs scan .github/ci/expected-content.tsv . > "$RUNNER_TEMP/flags.txt"
+          flag() { sed -n "s/^$1=//p" "$RUNNER_TEMP/flags.txt" | head -n 1; }
+          awaiting="$(node .github/ci/content-gate.mjs awaiting .github/ci/expected-content.tsv | cut -f 1 | paste -sd , -)"
+          version="$(node -p "require('./package.json').version")"
+          if [ -n "$awaiting" ]; then
+            echo "::warning::a tag is refused while .github/ci/expected-content.tsv says awaiting for: $awaiting"
+          fi
+          node scripts/release-guard.mjs \
+            --ref "$GITHUB_REF" \
+            --version "$version" \
+            --dist-tag next \
+            --compat-fixtures "$(flag compat-fixtures)" \
+            --journeys "$(flag journeys)" \
+            --entry-rehomed "$(flag entry-rehomed)" \
+            --engine-manifest "$(flag engine-manifest)" \
+            --awaiting "$awaiting"
+
+  # CI and CT for this exact commit: the same jobs, called and not copied.
+  ci:
+    needs: guard
+    if: needs.guard.outputs.mode == 'publish'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  ct:
+    needs: guard
+    if: needs.guard.outputs.mode == 'publish'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ct.yml
+
+  # GitHub creates a missing environment on first use, with no protection at all: the publish
+  # job would then start by itself. So the rules are read before anything can wait for them.
+  environment:
+    needs: guard
+    if: needs.guard.outputs.mode == 'publish'
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: npm-publish must require a reviewer and admit v* tags only
+        run: |
+          api="repos/$GITHUB_REPOSITORY/environments/npm-publish"
+          if ! gh api "$api" > "$RUNNER_TEMP/environment.json"; then
+            echo "::error::the environment npm-publish cannot be read; create it as tools/release/README.md says"
+            exit 1
+          fi
+          problems="$(jq -r '
+            (if ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length) == 0
+              then "it has no required reviewer, so a tag alone would publish" else empty end),
+            (if .deployment_branch_policy.custom_branch_policies != true
+              then "it is not limited to selected tags" else empty end),
+            (if .can_admins_bypass == true
+              then "administrators may bypass its rules" else empty end)' "$RUNNER_TEMP/environment.json")"
+          if [ -n "$problems" ]; then
+            echo "::error::the environment npm-publish is not ready: ${problems//$'\n'/; }"
+            exit 1
+          fi
+          if ! gh api "$api/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/policies.json" \
+            || ! jq -e '(.branch_policies | length) as $count
+              | $count > 0 and $count == .total_count
+              and all(.branch_policies[]; .type == "tag" and .name == "v*")' "$RUNNER_TEMP/policies.json" > /dev/null; then
+            echo "::error::the environment npm-publish must admit the tag pattern v* and nothing else"
+            exit 1
+          fi
+          # Only an explicit answer is repeated. GitHub does not always report this setting.
+          bypass="$(jq -r 'if .can_admins_bypass == false then "off" else "not reported by GitHub: look at the setting before you approve" end' "$RUNNER_TEMP/environment.json")"
+          {
+            echo "## The environment npm-publish"
+            echo
+            echo "| rule | read just now |"
+            echo "| --- | --- |"
+            echo "| required reviewer | yes |"
+            echo "| admitted refs | tags v* only |"
+            echo "| administrator bypass | $bypass |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  engine:
+    needs: guard
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: darwin-arm64, os: macos-15, target: aarch64-apple-darwin }
+          - { host: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { host: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { host: win32-x64, os: windows-2022, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    # One output per host: each leg writes only its own. The digests travel here and not
+    # beside the binaries, so a changed artifact cannot bring a matching digest with it.
+    outputs:
+      darwin-arm64: ${{ steps.record.outputs.darwin-arm64 }}
+      linux-x64: ${{ steps.record.outputs.linux-x64 }}
+      linux-arm64: ${{ steps.record.outputs.linux-arm64 }}
+      win32-x64: ${{ steps.record.outputs.win32-x64 }}
+    env:
+      HOST: ${{ matrix.host }}
+      IMAGE: ${{ matrix.os }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - name: Build the engine
+        # No cache: it would bring bytes from another run into a release build.
+        working-directory: runtime
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          checkout="$GITHUB_WORKSPACE"
+          if [ "$RUNNER_OS" = Windows ]; then
+            CARGO_HOME="$(cygpath -w "$CARGO_HOME")"
+            checkout="$(cygpath -w "$checkout")"
+          fi
+          case "$CARGO_HOME$checkout" in
+            *[[:space:]]*) echo "::error::RUSTFLAGS cannot carry a folder with a space: $CARGO_HOME, $checkout"; exit 1 ;;
+          esac
+          # The compiler writes the path of each source file into the engine. Two plain words
+          # replace this machine's folders. They have no slash: Git Bash could rewrite one.
+          export RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=cargo --remap-path-prefix=$checkout=aigentry"
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Link the C runtime in. A clean Windows has no Visual C++ runtime DLL to load.
+            RUSTFLAGS="-C target-feature=+crt-static $RUSTFLAGS"
+          fi
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+          cargo "+$RUST_TOOLCHAIN" build --release --locked --target "$TARGET"
+          {
+            echo "## Tools that built the $HOST engine"
+            echo
+            echo '```'
+            rustc "+$RUST_TOOLCHAIN" --version --verbose
+            cargo "+$RUST_TOOLCHAIN" --version
+            echo "image: $IMAGE, version ${ImageVersion:-not reported}"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check the file and publish its digest
+        id: record
+        # Also refuses an engine that still holds a folder of this machine.
+        run: |
+          file=aigentry-runtime
+          if [ "$RUNNER_OS" = Windows ]; then file=aigentry-runtime.exe; fi
+          mkdir release-engine
+          cp "runtime/target/$TARGET/release/$file" "release-engine/$file"
+          node tools/release/assemble-engines.mjs record "$HOST" "release-engine/$file" "$IMAGE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        with:
+          # `release-` keeps these apart from the engine-* artifacts of the called ci.yml.
+          name: release-engine-${{ matrix.host }}
+          path: release-engine/
+          if-no-files-found: error
+          overwrite: true
+
+  # ONE pack. Every later job installs, dry-runs or publishes this file and checks its digest.
+  assemble:
+    needs: [guard, engine]
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+      files: ${{ steps.pack.outputs.files }}
+      bytes: ${{ steps.pack.outputs.bytes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # actions/download-artifact v4.3.0
+        with:
+          pattern: release-engine-*
+          path: ${{ runner.temp }}/release-engines
+      - name: Place the four engines and their manifest
+        env:
+          ENGINE_BUILDS: ${{ toJSON(needs.engine.outputs) }}
+        run: |
+          SOURCE_COMMIT_SECONDS="$(git show -s --format=%ct HEAD)"
+          export SOURCE_COMMIT_SECONDS
+          node tools/release/assemble-engines.mjs assemble "$RUNNER_TEMP/release-engines" .
+      - name: The engines are the only change to the commit
+        run: |
+          changed="$(git status --porcelain --untracked-files=all | cut -c 4-)"
+          stray="$(grep -Ev '^runtime/(engines/.+|PACKAGED)$' <<< "$changed" || true)"
+          if [ -n "$stray" ]; then
+            echo "::error::the tree differs from the commit beyond the engines: $stray"
+            exit 1
+          fi
+      - name: Pack once, and inspect the tarball
+        id: pack
+        # Internal names in the packed text are warnings on a branch and stop a tag.
+        env:
+          MODE: ${{ needs.guard.outputs.mode }}
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/release"
+          node tools/release/inspect-package.mjs inspect "$RUNNER_TEMP/release" . "$MODE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release/${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          overwrite: true
+
+  install:
+    needs: [guard, assemble]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # actions/download-artifact v4.3.0
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release
+      - name: Install the inspected tarball into a clean prefix and use it
+        env:
+          TARBALL: ${{ needs.assemble.outputs.tarball }}
+          SHA256: ${{ needs.assemble.outputs.sha256 }}
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          node tools/release/inspect-package.mjs digest "$RUNNER_TEMP/release/$TARBALL" "$SHA256"
+          npm install --global --ignore-scripts --no-audit --no-fund \
+            --prefix "$RUNNER_TEMP/prefix" "$RUNNER_TEMP/release/$TARBALL"
+          node tools/release/check-install.mjs "$RUNNER_TEMP/prefix" "$VERSION"
+
+  # What somebody who uses 0.2.0 today would notice. Both builds are packed, installed and asked
+  # in this run. 0.2.0 comes from one fixed commit and never from a tag, which could be moved.
+  old-callers:
+    needs: assemble
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    env:
+      PREVIOUS_COMMIT: 91295df3c97ef179ff04797dc35c29b8324c639b
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ env.PREVIOUS_COMMIT }}
+          path: previous
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # actions/download-artifact v4.3.0
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release
+      - name: Install both and compare the ten answers old callers rely on
+        env:
+          TARBALL: ${{ needs.assemble.outputs.tarball }}
+          SHA256: ${{ needs.assemble.outputs.sha256 }}
+        run: |
+          node tools/release/inspect-package.mjs digest "$RUNNER_TEMP/release/$TARBALL" "$SHA256"
+          if [ "$(git -C previous rev-parse HEAD)" != "$PREVIOUS_COMMIT" ]; then
+            echo "::error::the 0.2.0 checkout is not $PREVIOUS_COMMIT"
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/previous"
+          (cd previous && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/previous")
+          npm install --global --ignore-scripts --no-audit --no-fund \
+            --prefix "$RUNNER_TEMP/previous-prefix" "$RUNNER_TEMP/previous/dmsdc-ai-aigentry-0.2.0.tgz"
+          npm install --global --ignore-scripts --no-audit --no-fund \
+            --prefix "$RUNNER_TEMP/prefix" "$RUNNER_TEMP/release/$TARBALL"
+          node tools/release/old-caller-contract.mjs "$RUNNER_TEMP/prefix" "$RUNNER_TEMP/previous-prefix"
+
+  # Also the page a person reads before approving: everything they would be approving is in
+  # this job's summary, and the publish job cannot ask before this job has finished.
+  dry-run:
+    needs: [guard, engine, assemble]
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      TARBALL: ${{ needs.assemble.outputs.tarball }}
+      SHA256: ${{ needs.assemble.outputs.sha256 }}
+      INTEGRITY: ${{ needs.assemble.outputs.integrity }}
+      VERSION: ${{ needs.guard.outputs.version }}
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '24.11.0' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # actions/download-artifact v4.3.0
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release
+      - name: What would be published, and what npm holds now
+        id: npm
+        env:
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          ENGINES: ${{ toJSON(needs.engine.outputs) }}
+          FILES: ${{ needs.assemble.outputs.files }}
+          BYTES: ${{ needs.assemble.outputs.bytes }}
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 60 \
+            --output "$RUNNER_TEMP/npm.json" "$REGISTRY/${PACKAGE/\//%2F}"
+          answer="$(jq -r --arg version "$VERSION" --arg integrity "$INTEGRITY" "$NPM_STATE" "$RUNNER_TEMP/npm.json")"
+          read -r state latest next after <<< "$answer"
+          {
+            echo "## $PACKAGE $VERSION"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| commit | $COMMIT |"
+            echo "| ref | $GITHUB_REF |"
+            echo "| tarball | $TARBALL, $FILES files, $BYTES bytes |"
+            echo "| SHA-256 | $SHA256 |"
+            echo "| SHA-512 | $INTEGRITY |"
+            jq -r 'to_entries[] | "| engine \(.key), SHA-256 and build image | \(.value) |"' <<< "$ENGINES"
+            echo "| $VERSION on npm now | $state |"
+            echo "| latest on npm, now and afterwards | $latest |"
+            echo "| next on npm now | $next |"
+            echo "| next on npm afterwards | $after |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$state" in
+            absent | identical) echo "state=$state" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::$VERSION cannot be published: $state (latest is $latest, next is $next). Set the next version in package.json"
+              exit 1
+              ;;
+          esac
+      - name: What npm would publish
+        if: steps.npm.outputs.state == 'absent'
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          printf '%s  %s\n' "$SHA256" "$TARBALL" | sha256sum --check --strict -
+          npm publish "./$TARBALL" --dry-run --tag next --access public --ignore-scripts --registry "$REGISTRY"
+
+  # THE ONLY JOB THAT CAN PUBLISH. It holds the OIDC permission and therefore runs no checkout,
+  # no repository script and nothing from the package: it moves one inspected file.
+  publish:
+    needs: [guard, ci, ct, environment, assemble, install, old-callers, dry-run]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.guard.outputs.mode == 'publish'
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    environment: npm-publish
+    permissions:
+      id-token: write
+    outputs:
+      latest: ${{ steps.registry.outputs.latest }}
+      next: ${{ steps.registry.outputs.next }}
+    env:
+      TARBALL: ${{ needs.assemble.outputs.tarball }}
+      SHA256: ${{ needs.assemble.outputs.sha256 }}
+      INTEGRITY: ${{ needs.assemble.outputs.integrity }}
+      VERSION: ${{ needs.guard.outputs.version }}
+    steps:
+      # Without `registry-url`, setup-node writes no npmrc: npm has the OIDC exchange or nothing.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '24.11.0' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # actions/download-artifact v4.3.0
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release
+      - name: This is the inspected file, and it is this release
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          printf '%s  %s\n' "$SHA256" "$TARBALL" | sha256sum --check --strict -
+          if [ "sha512-$(openssl dgst -sha512 -binary "$TARBALL" | base64 --wrap=0)" != "$INTEGRITY" ]; then
+            echo "::error::the sha512 integrity is not the one recorded at packing"
+            exit 1
+          fi
+          if ! tar -xzOf "$TARBALL" package/package.json | jq -e --arg name "$PACKAGE" --arg version "$VERSION" '
+            .name == $name and .version == $version and ((.scripts // {} | keys) - ["prepublishOnly"] == [])' > /dev/null; then
+            echo "::error::the tarball is not $PACKAGE $VERSION, or it declares a script that may not ship"
+            exit 1
+          fi
+      - name: What npm holds at this moment
+        id: registry
+        # Asked again after the approval, which can come days after the summary was written.
+        # `next` never moves back: a version that is not the highest is refused here.
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 60 \
+            --output "$RUNNER_TEMP/npm.json" "$REGISTRY/${PACKAGE/\//%2F}"
+          answer="$(jq -r --arg version "$VERSION" --arg integrity "$INTEGRITY" "$NPM_STATE" "$RUNNER_TEMP/npm.json")"
+          read -r state latest next after <<< "$answer"
+          echo "$VERSION is $state; latest is $latest, next is $next" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$state" in
+            absent | identical) ;;
+            *) echo "::error::$VERSION is not published: $state (latest is $latest, next is $next)"; exit 1 ;;
+          esac
+          {
+            echo "state=$state"
+            echo "latest=$latest"
+            echo "next=$after"
+          } >> "$GITHUB_OUTPUT"
+      - name: Publish it under next
+        # Skipped when the registry already holds these exact bytes, so a re-run is safe.
+        if: steps.registry.outputs.state == 'absent'
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          npm_version="$(npm --version)"
+          if ! printf '%s\n' 11.5.1 "$npm_version" | sort --version-sort --check=quiet; then
+            echo "::error::npm $npm_version cannot publish with OIDC; 11.5.1 is the first that can"
+            exit 1
+          fi
+          npm publish "./$TARBALL" --tag next --access public --provenance --ignore-scripts --registry "$REGISTRY"
+
+  # From here on nothing holds a permission. A red job below means the registry needs a person:
+  # see "After a failed verification" in tools/release/README.md.
+  verify-registry:
+    needs: [guard, assemble, publish]
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      SHA256: ${{ needs.assemble.outputs.sha256 }}
+      INTEGRITY: ${{ needs.assemble.outputs.integrity }}
+      VERSION: ${{ needs.guard.outputs.version }}
+      EXPECTED_LATEST: ${{ needs.publish.outputs.latest }}
+      # This version, or a higher one when a re-run found that `next` had moved on.
+      EXPECTED_NEXT: ${{ needs.publish.outputs.next }}
+    steps:
+      - name: The registry holds the inspected bytes under next, and latest did not move
+        run: |
+          # The package document is cached for minutes, so the version is waited for.
+          for attempt in $(seq 1 30); do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 60 \
+              --output "$RUNNER_TEMP/after.json" "$REGISTRY/${PACKAGE/\//%2F}"
+            next="$(jq -r '."dist-tags".next // ""' "$RUNNER_TEMP/after.json")"
+            if [ "$next" = "$EXPECTED_NEXT" ]; then break; fi
+            echo "attempt $attempt: next is '$next'"
+            sleep 20
+          done
+          read_field() { jq -r --arg version "$VERSION" "$1" "$RUNNER_TEMP/after.json"; }
+          expect() {
+            if [ "$2" != "$3" ]; then echo "::error::$1 is '$2', expected '$3'"; exit 1; fi
+            echo "- $1: \`$2\`" >> "$GITHUB_STEP_SUMMARY"
+          }
+          expect 'next' "$next" "$EXPECTED_NEXT"
+          expect 'latest' "$(read_field '."dist-tags".latest // ""')" "$EXPECTED_LATEST"
+          expect 'integrity' "$(read_field '.versions[$version].dist.integrity // ""')" "$INTEGRITY"
+          expect 'provenance' "$(read_field '.versions[$version].dist.attestations.provenance.predicateType // ""')" \
+            'https://slsa.dev/provenance/v1'
+          tarball="$(read_field '.versions[$version].dist.tarball // ""')"
+          case "$tarball" in
+            "$REGISTRY"/*) ;;
+            *) echo "::error::the registry serves the tarball from '$tarball'"; exit 1 ;;
+          esac
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 120 \
+            --output "$RUNNER_TEMP/published.tgz" "$tarball"
+          expect 'sha256 of the served tarball' "$(sha256sum "$RUNNER_TEMP/published.tgz" | cut -d ' ' -f 1)" "$SHA256"
+
+  verify-install:
+    needs: [guard, verify-registry]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # actions/checkout v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
+        with: { node-version: '20.11.0' }
+      - name: Install the published version into a clean prefix and use it
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          npm install --global --ignore-scripts --no-audit --no-fund --registry "$REGISTRY" \
+            --prefix "$RUNNER_TEMP/prefix" "$PACKAGE@$VERSION"
+          node tools/release/check-install.mjs "$RUNNER_TEMP/prefix" "$VERSION"

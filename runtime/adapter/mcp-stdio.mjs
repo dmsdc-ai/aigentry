@@ -17,6 +17,7 @@
 // the additive tool prefix are the user's decision before any release.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 
 /** The single place every provisional public name lives. */
@@ -52,7 +53,7 @@ export function mask(text, env = process.env) {
     if (v) out = out.split(v).join("[redacted]");
   }
   // any remaining absolute path, and any long opaque token
-  out = out.replace(/(?:\/[A-Za-z0-9._-]+){2,}/g, "[redacted]");
+  out = out.replace(/(?:[\\/][A-Za-z0-9._-]+){2,}/g, "[redacted]");
   out = out.replace(/\b[A-Za-z0-9]{8,}-[A-Za-z0-9-]{4,}\b/g, "[redacted]");
   return out;
 }
@@ -234,7 +235,7 @@ export function containsSession(root, id) {
  * Which project roots this tool may read **at all**.
  *
  * Only roots the operator configured in the process environment:
- * `AIGENTRY_MCP_PROJECT_ROOTS` (`:`-separated) or the single
+ * `AIGENTRY_MCP_PROJECT_ROOTS` (separated as `PATH` is: `:`, or `;` on Windows) or the single
  * `AIGENTRY_MCP_PROJECT_ROOT`. Each must be an absolute path and is resolved
  * once here. A caller cannot add one: with none configured the tool answers
  * `found: false` and reads nothing. The MCP client is not an authority on which
@@ -242,7 +243,7 @@ export function containsSession(root, id) {
  */
 export function configuredRoots(env) {
   const raw = env.AIGENTRY_MCP_PROJECT_ROOTS ?? env.AIGENTRY_MCP_PROJECT_ROOT ?? "";
-  return raw.split(":").filter(Boolean).filter((r) => path.isAbsolute(r))
+  return raw.split(path.delimiter).filter(Boolean).filter((r) => path.isAbsolute(r))
     .map((r) => path.resolve(r));
 }
 
@@ -280,6 +281,26 @@ export function selectRoot(project, env) {
  */
 export function rootSelector(root) {
   return path.basename(root);
+}
+
+/**
+ * Open a file for reading without following a final link.
+ *
+ * Windows has no `O_NOFOLLOW`, and an undefined flag would drop the refusal in
+ * silence. There the name is inspected first and the opened file must be the one
+ * inspected. That is not atomic, as the flag is. `noFollow` is a parameter so a
+ * case can reach the second route on any system.
+ */
+export function openUnlinked(file, noFollow = fs.constants.O_NOFOLLOW ?? null) {
+  if (noFollow !== null) return fs.openSync(file, fs.constants.O_RDONLY | noFollow);
+  const named = fs.lstatSync(file, { bigint: true });
+  if (!named.isFile()) throw new Error("not a plain file");
+  const handle = fs.openSync(file, fs.constants.O_RDONLY);
+  if (fs.fstatSync(handle, { bigint: true }).ino !== named.ino) {
+    fs.closeSync(handle);
+    throw new Error("the file changed while it was opened");
+  }
+  return handle;
 }
 
 /** Read-only context lookup for the additive tool (case 10, B04-N). */
@@ -330,7 +351,7 @@ export function sessionContext(args, env) {
   let text;
   let handle;
   try {
-    handle = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    handle = openUnlinked(file);
     text = fs.readFileSync(handle, "utf8");
   } catch (error) {
     if (error && error.code === "ENOENT") return { found: false, session_id: id, project: selector };
@@ -546,6 +567,17 @@ export function serve({ input = process.stdin, output = process.stdout, env = pr
   return server;
 }
 
-const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) ===
-  path.resolve(new URL(import.meta.url).pathname);
-if (invokedDirectly) serve();
+/**
+ * Was this file started as the program, rather than imported? The loader names
+ * a module by its real path, so both sides are compared with links resolved. A
+ * name that does not resolve is not a file anyone started.
+ */
+function startedAs(program) {
+  if (!program) return false;
+  try {
+    return fs.realpathSync(program) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (startedAs(process.argv[1])) serve();

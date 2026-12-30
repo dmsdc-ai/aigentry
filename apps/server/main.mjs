@@ -1,5 +1,5 @@
 /**
- * Local product server for the aigentry task/note web UI (task #1366).
+ * Local product server for the aigentry task/note web UI.
  *
  *   node apps/server/main.mjs --data <private root> [--port <n>] [--sync-config FILE]
  *   import { startServer } from './apps/server/main.mjs';

@@ -14,14 +14,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cli, tmp, store, listing } from './_harness.mjs';
+import { answered, cli, tmp, store, listing } from './_harness.mjs';
 
-/** A local artifact root with a malformed-free but empty index. */
+/**
+ * A local artifact root whose index the product accepts: its own schema and one
+ * declared entry. Nothing installs from it, so the entry's tree is never read.
+ */
 function artifactRoot() {
   const dir = tmp('e2e15-artifacts');
   fs.writeFileSync(
     path.join(dir, 'index.json'),
-    `${JSON.stringify({ schema: 'aigentry.artifacts/1', artifacts: [] }, null, 2)}\n`,
+    `${JSON.stringify({
+      schema: 'aigentry.artifacts/v1',
+      artifacts: [{ pkg: 'dummy-package', version: '0.0.1', path: 'dummy-package', digest: '0'.repeat(64) }],
+    }, null, 2)}\n`,
   );
   return dir;
 }
@@ -29,8 +35,10 @@ function artifactRoot() {
 test('E2E15 step 1 — a local artifact root is read without reaching anywhere', () => {
   const root = artifactRoot();
   const before = fs.readFileSync(path.join(root, 'index.json'), 'utf8');
-  const answer = cli(['preflight', '--artifacts', root]);
-  assert.ok([0, 1, 7].includes(answer.code), `${answer.code}: ${answer.stderr}`);
+  const answer = answered(cli(['preflight', '--artifacts', root]));
+  // Not 1: a refused artifact root blocks the check, and that is not a read.
+  assert.ok([0, 7].includes(answer.code), `${answer.code}: ${answer.stdout}${answer.stderr}`);
+  assert.match(answer.stdout, /✓ installer\.artifacts/, answer.stdout);
   // The check decided the artifact question one way or the other — it is no
   // longer among the undecided ones — and it acquired nothing.
   assert.equal(
@@ -64,7 +72,7 @@ test('E2E15 step 4 — a finished check leaves no child behind', () => {
   // started would still be holding the pipe open. The run returning at all is
   // the evidence, and the work area holds no pid or lock file afterwards.
   const dir = tmp('e2e15-children');
-  const answer = cli(['preflight'], dir);
+  const answer = answered(cli(['preflight'], dir));
   assert.ok(typeof answer.code === 'number', 'the run never returned');
   assert.deepEqual(listing(dir), [], `the check left files behind: ${listing(dir).join(', ')}`);
 });

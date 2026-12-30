@@ -18,11 +18,14 @@
 // still resolves on `'close'`, with stdout fully drained.
 //
 // node --test, node built-ins only. No network, no services, no sessions. The
-// only real process is a short-lived local synthetic executable; nothing is
-// signalled except this test's own direct child, and no orphan outlives it.
+// only real processes are local synthetic executables and the grandchildren some
+// of them start. Nothing is signalled except this test's own direct child. A
+// grandchild ends by itself, possibly after the run; nothing waits for that.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,9 +35,18 @@ import { runRuntime } from '../adapter/runtime.mjs';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
+// Only the folders this file made, by the exact paths mkdtemp returned. This runs
+// when the file ends, also after a failure. It waits for no descendant: one that
+// is still alive does not need its folder any more.
+const ownDirs = [];
+process.on('exit', () => {
+  for (const dir of ownDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 /** Write a controlled dummy child into an isolated TMPDIR and describe it. */
 async function makeArtifact(body, { mode = 0o755, name = 'rt' } = {}) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'b06-pipes-'));
+  ownDirs.push(dir);
   const file = path.join(dir, name);
   await fsp.writeFile(file, `#!${process.execPath}\n${body}`, { mode });
   const bytes = await fsp.readFile(file);
@@ -52,16 +64,18 @@ async function realArtifact() {
 /** A test fails loudly instead of hanging: every wait here is bounded. */
 const GUARD_MS = 15000;
 
-const withGuard = (promise, label) => Promise.race([
-  promise,
-  new Promise((_, reject) => {
-    const t = setTimeout(
+// The timer stays referenced until the wait is over. Every other timer a case
+// waits on can be unref'd, and an empty event loop would cancel the case.
+const withGuard = (promise, label) => {
+  let timer;
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(
       () => reject(new Error(`B06 guard: ${label} did not settle within ${GUARD_MS}ms`)),
       GUARD_MS
     );
-    t.unref?.();
-  })
-]);
+  });
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
+};
 
 /**
  * A fake direct child that really exits but whose stdout never reaches EOF —
@@ -207,13 +221,13 @@ test('B06-R: the output budget settles when the pipe outlives the child', async 
 // exits immediately. The kernel keeps the pipe open for the grandchild, so the
 // parent's `'close'` never arrives.
 //
-// The grandchild is a short-lived local dummy that exits on its own well
-// inside this test's guard, so nothing is orphaned and nothing is signalled
+// The grandchild is a local dummy that outlives its parent and exits on its own,
+// possibly after this test. Nothing waits for that, and nothing is signalled
 // except our own direct child.
 
 test('B06-X real: a grandchild holding stdout detaches, bounded, and says so', async () => {
-  // The grandchild self-expires well inside the guard; nothing is orphaned and
-  // nothing is signalled but our own direct child.
+  // The grandchild ends by itself, possibly after this test. Nothing waits for
+  // that, and nothing is signalled but our own direct child.
   const GRANDCHILD_MS = 1500;
   const { dir, artifact } = await makeArtifact(`
     const { spawn } = require('node:child_process');
@@ -267,6 +281,68 @@ test('B06-N real: a slow child that closes its own stdio still reports normally'
   assert.equal(res.code, 0);
   assert.equal(res.canceled, false);
   assert.equal(res.stdout.toString(), 'late\n', 'all stdout drained on the normal path');
+});
+
+// Stdio can close after the exit while this process is too busy to notice. The
+// settlement timer is then due before the pipes are read again, but everything
+// has arrived, so the read is complete. A writer that still holds its pipe at
+// that point is the detached case above.
+//
+// Two files fix the order. The writer keeps stdout open until this process has
+// seen the exit (`go`), and this process stays blocked until the writer has
+// closed its copy (`done`). Both limits only end a broken run.
+test('real: stdio that closes while this process is stalled is a complete read', async () => {
+  const STALL_MS = 200;
+  const MAX_STALLS = 25;
+  const writer = `
+    const fs = require('node:fs');
+    const cell = new Int32Array(new SharedArrayBuffer(4));
+    for (let left = 2000; !fs.existsSync('go'); left -= 1) {
+      if (left === 0) process.exit(1);
+      Atomics.wait(cell, 0, 0, 5);
+    }
+    fs.writeSync(1, 'tail\\n');
+    fs.closeSync(1);
+    fs.writeFileSync('done', '');
+  `;
+  const { dir, artifact } = await makeArtifact(`
+    const { spawn } = require('node:child_process');
+    spawn(process.execPath, ['-e', ${JSON.stringify(writer)}], {
+      stdio: ['ignore', 'inherit', 'ignore']
+    }).unref();
+    require('node:fs').writeSync(1, 'head\\n');
+    process.exit(7);
+  `);
+
+  let closedInStall = false;
+  const stall = () => {
+    const cell = new Int32Array(new SharedArrayBuffer(4));
+    fs.writeFileSync(path.join(dir, 'go'), '');
+    for (let i = 0; i < MAX_STALLS && !closedInStall; i += 1) {
+      Atomics.wait(cell, 0, 0, STALL_MS);   // blocks this process without spinning
+      closedInStall = fs.existsSync(path.join(dir, 'done'));
+    }
+  };
+  const res = await withGuard(
+    runRuntime({
+      artifact, cwd: dir, input: '',
+      spawn: (...args) => {
+        const child = spawn(...args);
+        // After every exit listener, before the pipes are read again.
+        child.once('exit', () => setImmediate(stall));
+        return child;
+      }
+    }),
+    'stdio closed during a stall'
+  );
+
+  assert.equal(closedInStall, true, 'setup: the writer closed stdout during the stall');
+  const { code, signal, canceled, stdioDetached } = res;
+  assert.deepEqual(
+    { stdout: res.stdout.toString(), code, signal, canceled, stdioDetached },
+    { stdout: 'head\ntail\n', code: 7, signal: null, canceled: false, stdioDetached: false },
+    'all bytes and the exit status, reported as a complete read'
+  );
 });
 
 // ─────────────────────────────────────────────────── B06.md B2

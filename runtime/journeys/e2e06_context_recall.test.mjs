@@ -85,20 +85,26 @@ test('E2E06 step 3 — a stale generation is refused, not silently served', () =
 });
 
 test('E2E06 step 4 — a revoked or out-of-generation item is excluded with a reason', () => {
+  // Each item states every access fact and differs from the live one in a single
+  // fact. A fact left unstated would exclude it first, under another name.
+  const permitted = { visibility: 'permitted', revoked: false };
   const answer = select({
+    budget_tokens: 100,
     items: [
-      item('item-live'),
-      item('item-revoked', { revoked: true }),
-      item('item-old', { generation: 0 }),
+      item('item-live', permitted),
+      item('item-revoked', { ...permitted, revoked: true }),
+      item('item-old', { ...permitted, generation: 0 }),
     ],
   });
   assert.ok(answer.result, JSON.stringify(answer));
-  const excluded = JSON.stringify(answer.result.excluded ?? []);
-  for (const id of ['item-revoked', 'item-old']) {
-    assert.ok(excluded.includes(id), `${id} was not excluded: ${excluded}`);
-  }
+  // The live item is recalled, so the other two are not out for a shared cause.
+  assert.deepEqual(answer.result.included.map((row) => row.id), ['item-live'],
+    JSON.stringify(answer.result));
   // An exclusion says why; it is not a silent omission.
-  assert.match(excluded, /"reason"/, excluded);
+  assert.deepEqual(answer.result.excluded, [
+    { id: 'item-revoked', reason: 'revoked' },
+    { id: 'item-old', reason: 'stale_generation' },
+  ]);
 });
 
 test('E2E06 step 5 — an item with no estimate is refused, never counted as zero', () => {
@@ -111,11 +117,20 @@ test('E2E06 step 5 — an item with no estimate is refused, never counted as zer
 
   const answer = select({
     budget_tokens: 100,
-    // Live in every other respect — owned, in scope, current generation — so
-    // it reaches the estimate check instead of being scoped out before it.
+    // Live in every other respect — owned, in scope, current generation, and
+    // observed as permitted and not revoked — so it reaches the estimate check
+    // instead of being scoped out before it. A fact left unstated is itself a
+    // ground for exclusion.
     items: [
-      item('item-1'),
-      { id: 'item-nocost', project: 'project-p', owner: 'owner-dummy', generation: 1 },
+      item('item-1', { visibility: 'permitted', revoked: false }),
+      {
+        id: 'item-nocost',
+        project: 'project-p',
+        owner: 'owner-dummy',
+        generation: 1,
+        visibility: 'permitted',
+        revoked: false,
+      },
     ],
   });
   assert.equal(answer.error, 'item_estimate_required', JSON.stringify(answer));

@@ -1,5 +1,5 @@
 /**
- * Optional session provider bridge (task #1366).
+ * Optional session provider bridge.
  *
  * Sessions, hosts and devices are not this server's business: they are supplied
  * by a separately owned sibling module, apps/server/sessions.mjs, which must

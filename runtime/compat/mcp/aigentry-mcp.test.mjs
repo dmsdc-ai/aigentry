@@ -290,7 +290,9 @@ test("U6-10 absent synthetic project -> found=false with the id echoed (B04-N)",
     assert.equal(res.error, undefined, "an absent context is not an error");
     assert.equal(res.result.isError, false);
     const body = JSON.parse(res.result.content[0].text);
-    assert.deepEqual(body, { found: false, session_id: "no-such-session" });
+    // the answer names the root it looked in by its selector, never by its path
+    assert.deepEqual(body,
+      { found: false, session_id: "no-such-session", project: path.basename(project) });
     // the pre-prefix name of the spec is accepted as an alias, same answer
     const alias = await call(c, 41, "brain_get_session_context", { session_id: "no-such-session" });
     assert.deepEqual(JSON.parse(alias.result.content[0].text), body);
@@ -300,24 +302,47 @@ test("U6-10 absent synthetic project -> found=false with the id echoed (B04-N)",
   fs.rmSync(project, { recursive: true, force: true });
 });
 
+/**
+ * Wait until the journal holds a record, and return what it holds. A write
+ * records its intent before anything is sent, so no record means the write has
+ * not started and a record means it has. Bounded: a write that never gets there
+ * fails here by name.
+ */
+async function journalled(journal, boundMs = 2000) {
+  const deadline = Date.now() + boundMs;
+  for (;;) {
+    const records = readLines(journal);
+    if (records.length > 0) return records;
+    if (Date.now() >= deadline) throw new Error(`no write was recorded within ${boundMs} ms`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 test("U6-11 a cut transport replays no write before a receipt comparison", async () => {
   const dir = tmpRoot("jrnl");
   const journal = path.join(dir, "journal.ndjson");
   const env = {
     AIGENTRY_MCP_JOURNAL: journal,
-    AIGENTRY_MCP_TEST_DELAY: JSON.stringify({ telepty_inject_session: 1500 }),
+    // the delay after the intent; the other one is before it, and a cut there
+    // hits a write that never started
+    AIGENTRY_MCP_TEST_SEND_DELAY: JSON.stringify({ telepty_inject_session: 1500 }),
   };
   const args = { session_id: "s1", text: "dummy" };
   // first attempt: cut the transport while the write is in flight
-  const a = new Client(env);
-  await handshake(a);
-  const lost = call(a, 50, "telepty_inject_session", args, 1000).catch((e) => e.message);
-  await new Promise((r) => setTimeout(r, 200));
-  a.child.stdin.destroy();
-  await new Promise((r) => setTimeout(r, 300));
-  assert.match(await lost, /timeout on id=50|exited/, "the answer never arrived");
-  assert.equal(a.messages.filter((m) => m.id === 50).length, 0);
-  await a.close();
+  await withClient(async (a) => {
+    await handshake(a);
+    const closed = new Promise((r) => a.child.once("close", r));
+    // the limit is longer than the delay, so an answer despite the cut is seen
+    const lost = call(a, 50, "telepty_inject_session", args, 3000).then(
+      () => "answered", (e) => e.message);
+    const atCut = await journalled(journal);
+    assert.deepEqual(atCut.map((r) => r.phase), ["intent"], "the write is past its intent");
+    assert.equal(a.messages.filter((m) => m.id === 50).length, 0, "and still in flight");
+    a.child.stdin.destroy();
+    assert.match(await lost, /entry exited \(code=0 signal=null\)/, "the answer never arrived");
+    await closed; // everything the entry wrote has been read
+    assert.equal(a.messages.filter((m) => m.id === 50).length, 0);
+  }, env);
   const afterCut = readLines(journal);
   assert.deepEqual(afterCut.map((r) => r.phase), ["intent"], "the intent is recorded, nothing applied");
 

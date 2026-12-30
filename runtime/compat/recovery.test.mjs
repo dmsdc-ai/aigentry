@@ -12,25 +12,33 @@
  * records what happens today and the gap is listed in Evidence.md instead of
  * being asserted as if the goal were met.
  */
-import test from 'node:test';
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import { join as hostJoin } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { asOtherUser } from './support/legacy-posix.mjs';
+import { privateRoot } from './support/private-root.mjs';
+import { windowsEvidence } from './support/windows-evidence.mjs';
+
+const evidence = windowsEvidence('recovery', nodeTest);
+const { test } = evidence; // node:test itself, except on Windows
 
 const WORK = process.env.AIGENTRY_WORK_FIXTURE;
 assert.ok(
-  WORK && fs.existsSync(WORK),
+  WORK && existsSync(WORK),
   'AIGENTRY_WORK_FIXTURE must point at the WORK tree that contains modules/recovery/backup.mjs',
 );
-const workModule = rel => pathToFileURL(join(fs.realpathSync.native(WORK), rel)).href;
+// On Windows the captured modules run inside one private directory that they see
+// as /; elsewhere these are node:fs, the system temp dir and the fixture itself.
+const { fs, join, scratchRoot, workModule, hostPath } = privateRoot(realpathSync.native(WORK));
 
 const { backup, restore } = await import(workModule('modules/recovery/backup.mjs'));
 const { openStore } = await import(workModule('modules/tasks/store.mjs'));
 
 // Scratch lives in the system temp dir only: the staged WORK tree is read-only.
-const SCRATCH_ROOT = fs.realpathSync.native(tmpdir());
+const SCRATCH_ROOT = scratchRoot;
 
 /** A fresh owner-only scratch root per test, removed afterwards. */
 function scratch(t) {
@@ -161,3 +169,38 @@ test('REC12 Unicode bodies round-trip byte-exact and keep NFC/NFD apart', t => {
   assert.deepEqual(after, before);
   assert.equal(after.slots, 3);
 });
+
+// Windows only: what the host itself answers, and what the model must refuse.
+if (evidence.onWindows) {
+  evidence.platformCases({
+    root: () => hostPath('/'),
+    made: () => hostPath(openStore('/native-store').dir),
+  });
+
+  evidence.nativeCase('the captured backup as it is copies nothing', async (native) => {
+    const asItIs = await import(pathToFileURL(hostJoin(WORK, 'modules/recovery/backup.mjs')).href);
+    const [source, target] = ['source', 'target'].map(name => hostJoin(hostPath('/'), `as-it-is-${name}`));
+    mkdirSync(source, { mode: 0o700 });
+    native('as it is: source refused without a numeric owner', () =>
+      assert.throws(() => asItIs.backup(source, target), /getuid is not a function/));
+    native('as it is: nothing is stored', () => {
+      assert.equal(existsSync(target), false);
+      assert.deepEqual(readdirSync(source), []);
+    });
+  });
+
+  evidence.modelCase('a destination under an unsafe parent is refused', (modelled, t) => {
+    const at = scratch(t);
+    const store = seedStore(at('store'));
+    const refused = parent => () =>
+      assert.throws(() => backup(store, at(`${parent}/backup`)), /Unsafe backup destination parent/);
+    asOtherUser(() => fs.mkdirSync(at('foreign'), { mode: 0o700 }));
+    modelled('control: foreign parent refused', refused('foreign'));
+    mkdirSync(hostPath(at('unrecorded')), { mode: 0o700 });
+    modelled('control: unrecorded parent refused', refused('unrecorded'));
+    fs.mkdirSync(at('loose'), { mode: 0o777 });
+    modelled('control: loose parent refused', refused('loose'));
+  });
+
+  evidence.close();
+}

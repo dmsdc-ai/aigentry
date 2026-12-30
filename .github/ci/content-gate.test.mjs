@@ -7,22 +7,56 @@ import { readFileSync } from 'node:fs';
 import fsmod from 'node:fs';
 import nodeOs from 'node:os';
 import nodePath from 'node:path';
-import { readExpectations, scan, gate, checkLegs, requiredJobs, cli, parseLegSets } from './content-gate.mjs';
+import { spawnSync } from 'node:child_process';
+import { readExpectations, scan, gate, checkLegs, requiredJobs, cli as commandLine, parseLegSets } from './content-gate.mjs';
+import { readJobs } from './workflow-read.mjs';
+
+// The command line writes its table and its errors into the log and the summary of the job it runs
+// in. Here it is handed made-up tables, so this process forgets the summary, and what is printed
+// is kept from the log. The case that is about both brings a summary of its own.
+delete process.env.GITHUB_STEP_SUMMARY;
+let printed = '';
+const cli = (...args) => {
+  const { log, error } = console;
+  const lines = [];
+  console.log = (line) => lines.push(line);
+  console.error = (line) => lines.push(line);
+  try {
+    return commandLine(...args);
+  } finally {
+    Object.assign(console, { log, error });
+    printed = lines.join('\n');
+  }
+};
 
 // The file this repository actually commits, read from beside this one. Revision 5c's
 // first item is a claim about THAT file on a real branch, so a hand-written copy here
 // would be the one thing the case must not trust.
 const COMMITTED = readFileSync(new URL('./expected-content.tsv', import.meta.url), 'utf8');
 
-// THIS COPY OF THE TABLE TRAVELS WITH THE TESTER'S COMMIT: compat-fixtures, journeys and
-// compat-nested-fixtures all read `landed`, and the nested row's marker and floor changed
-// with it. Cases below that are about the commits BEFORE it derive that copy here — only
-// those three rows differ — rather than carrying a second fixture that could drift.
-const BEFORE_THE_TESTER = COMMITTED
-  .replace(/^(compat-nested-fixtures\t)[^\t]*\t([^\t]*\t[^\t]*\t)[^\t]*\t/m, '$1runtime/compat/run.mjs\t$23\t')
-  .replace(/^(compat-nested-fixtures\t(?:[^\t]*\t){5})landed\t-\t/m, '$1awaiting\t2027-01-31\t')
-  .replace(/^(compat-fixtures\t(?:[^\t]*\t){5})landed\t-\t/m, '$1awaiting\t2027-01-15\t')
-  .replace(/^(journeys\t(?:[^\t]*\t){5})landed\t-\t/m, '$1awaiting\t2027-01-15\t');
+// EVERY ROW OF THE COMMITTED TABLE READS `landed`. Cases below that are about the commits
+// before the content arrived derive that earlier copy here — the state, the expiry, and the
+// nested row's old marker, dir and floor — rather than carrying a second fixture that could
+// drift.
+const awaitingUntil = (piece, date) => [
+  new RegExp(`^(${piece}\\t(?:[^\\t]*\\t){5})landed\\t-\\t`, 'm'), `$1awaiting\t${date}\t`,
+];
+const BEFORE_THE_TESTER = [
+  [/^(compat-nested-fixtures\t)[^\t]*\t([^\t]*\t)[^\t]*\t[^\t]*\t/m,
+    '$1runtime/compat/run.mjs\t$2runtime/compat/fixtures/work/apps/server\t3\t'],
+  awaitingUntil('compat-nested-fixtures', '2027-01-31'),
+  awaitingUntil('compat-fixtures', '2027-01-15'),
+  awaitingUntil('journeys', '2027-01-15'),
+  awaitingUntil('entry-rehomed', '2027-01-31'),
+  awaitingUntil('engine-manifest', '2027-01-31'),
+  awaitingUntil('v6-acceptance', '2027-01-31'),
+  awaitingUntil('workbench-suites', '2027-01-31'),
+  awaitingUntil('archived-readers', '2027-01-31'),
+].reduce((text, [from, to]) => {
+  // A derivation that matches nothing would leave the case reading the committed table.
+  assert.match(text, from);
+  return text.replace(from, to);
+}, COMMITTED);
 
 const TSV = [
   '# comment',
@@ -378,7 +412,7 @@ const BRANCH = {
 describe('every committed row is absent or landed on the branch (revision 5c)', () => {
   it('names the real rows, so this case cannot pass by reading a stale file', () => {
     const rows = readExpectations(COMMITTED);
-    assert.equal(rows.length, 7);
+    assert.equal(rows.length, 8);
     assert.ok(rows.some((r) => r.piece === 'v6-acceptance'));
   });
 
@@ -547,9 +581,13 @@ describe('a red job with no register entry is red and UNKNOWN (revision 5c)', ()
 // with its own commit; in THIS commit the row carries the gap as its reason, so the controller
 // flipping the row reads it first. Silence is what was not allowed; the recipe or the reason
 // were both offered, and a half-set recipe would be worse than either.
+//
+// The recipe has landed in the job since. The cases stay: they hold the row to whatever the job
+// does not set, so taking a variable out again is not silent either.
 describe('the node-v6 env gap is named by the row, not silent (revision 5c)', () => {
   const WORKFLOW_ENV = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
-  const NEEDED = ['AIGENTRY_RUNTIME_BIN', 'AIGENTRY_BASE_TREE', 'AIGENTRY_ADAPTER_DIR'];
+  const NEEDED = ['AIGENTRY_RUNTIME_BIN', 'AIGENTRY_BASE_TREE', 'AIGENTRY_ADAPTER_DIR',
+    'AIGENTRY_HUB_DIR', 'AIGENTRY_HUB_FIXTURE'];
 
   it('reads the real row, and the row is the v6-acceptance one', () => {
     const row = readExpectations(COMMITTED).find((r) => r.piece === 'v6-acceptance');
@@ -650,6 +688,23 @@ describe('content-gate: the job conclusions come from the runner temp directory'
     assert.notEqual(withTemp(() => cli(['gate', 'table.tsv', nodePath.join(tmp, 'jobs.json'), '.'], root)), 3);
   });
 
+  it('a refusal is printed and written to the summary of its run, and these cases have none', () => {
+    assert.equal(process.env.GITHUB_STEP_SUMMARY, undefined);
+    fsmod.writeFileSync(nodePath.join(root, 'gone.tsv'),
+      `${TSV.split('\n').find((line) => line.startsWith('piece\t'))}\ngone\tno/such/file\t1\t-\t0\t-\tlanded\t-\tnobody\ta sample\n`);
+    const summary = nodePath.join(tmp, 'summary.md');
+    process.env.GITHUB_STEP_SUMMARY = summary;
+    try {
+      assert.equal(withTemp(() => cli(['gate', 'gone.tsv', nodePath.join(tmp, 'jobs.json'), '.'], root)), 1);
+    } finally {
+      delete process.env.GITHUB_STEP_SUMMARY;
+    }
+    const written = fsmod.readFileSync(summary, 'utf8');
+    for (const text of [printed, written]) assert.match(text, /^\| gone \| landed \| no \|/m);
+    assert.match(printed, /^::error::content gate: gone is landed but is not present/m);
+    assert.match(written, /^::error:: gone is landed but is not present/m);
+  });
+
   it('still refuses a conclusions file somewhere else entirely', () => {
     assert.equal(withTemp(() => cli(['required', nodePath.join(nodePath.dirname(root), 'cg-elsewhere.json'), 'detect'], root)), 3);
   });
@@ -690,11 +745,11 @@ describe('the CT bundles are governed by the same table as the CI jobs', () => {
   });
 
   it('and still refuses a skipped bundle once its row says landed', () => {
-    const landed = COMMITTED.replace(
+    const landed = BEFORE_THE_TESTER.replace(
       /^(v6-acceptance\t(?:[^\t]*\t){5})awaiting\t[^\t]*\t/m,
       '$1landed\t-\t'
     );
-    assert.notEqual(landed, COMMITTED);
+    assert.notEqual(landed, BEFORE_THE_TESTER);
     const tree = { lib: { files: 14 }, 'lib/runtime.js': { bytes: 1858 } };
     const s = scan({ expected: landed, fs: look(tree) });
     const jobs = { detect: { result: 'success' } };
@@ -813,9 +868,9 @@ describe('the merged v6-acceptance row keeps both halves', () => {
   });
 
   it('with the un-merged marker it would read present and the gate would refuse', () => {
-    const unmerged = COMMITTED.replace(/^(v6-acceptance\t)[^\t]*\t[^\t]*\t[^\t]*\t/m,
+    const unmerged = BEFORE_THE_TESTER.replace(/^(v6-acceptance\t)[^\t]*\t[^\t]*\t[^\t]*\t/m,
       '$1modules/terminals/evidence.mjs\t500\tmodules\t');
-    assert.notEqual(unmerged, COMMITTED);
+    assert.notEqual(unmerged, BEFORE_THE_TESTER);
     const s = scan({ expected: unmerged, fs: look(MODULES_COMMIT) });
     assert.equal(s.states['v6-acceptance'], 'present');
     const jobs = { detect: { result: 'success' } };
@@ -878,11 +933,9 @@ describe('a leg with no complete measurement is named as unmeasured, not as a kn
     assert.match(v.problems.join('\n'), /unmeasurd/);
   });
 
-  it('the committed register says exactly that about the Linux leg', () => {
+  it('the committed register no longer says that about the Linux leg, which has been measured', () => {
     const text = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8');
-    const row = text.split('\n').find((l) => l.startsWith('rust\tubuntu-latest\t'));
-    assert.ok(row, 'the Linux leg has no row at all');
-    assert.equal(row.split('\t')[5], 'unmeasured');
+    assert.equal(/^rust\tubuntu-latest\t/m.test(text), false);
   });
 });
 
@@ -905,6 +958,8 @@ const TESTER_SET = {
   'runtime/compat/run.mjs': { bytes: 8446 },
   'runtime/compat/fixtures/work/apps/server': { files: 2 },
   'runtime/compat/fixtures/work/apps/server/http.mjs': { bytes: 8065 },
+  'runtime/compat/fixtures/http-source/apps/server': { files: 8 },
+  'runtime/compat/fixtures/http-source/apps/server/main.mjs': { bytes: 20275 },
   'runtime/journeys/run.mjs': { bytes: 9388 },
   'runtime/journeys': { files: 24 },
   lib: { files: 6 },
@@ -957,21 +1012,17 @@ describe("the tester's set, against the rows this commit lands", () => {
     for (const p of THREE) assert.equal(s.states[p], 'present', `${p}: ${s.reasons[p]}`);
   });
 
-  // THE CONTROLLER'S DECISION AFTER THE FIRST HOSTED RUN OF THESE LEGS. Two of the three rows
-  // are HELD awaiting — the content is on the branch, and the entry and adapter commits its
-  // consumers need are not — and `journeys` stays landed and red. The cases that asserted all
-  // three landed now assert the decision, and name what it costs: while a row is held and its
-  // piece is present, the gate says so on every run, so the hold cannot sit unread.
-  it('journeys stays landed, and the two compat rows are held awaiting', () => {
-    assert.equal(row('journeys').state, 'landed');
-    for (const p of ['compat-fixtures', 'compat-nested-fixtures']) {
-      assert.equal(row(p).state, 'awaiting', p);
-      assert.match(row(p).note, /entry and adapter commits are not on the branch/);
-      assert.notEqual(row(p).expiry, '-', `${p} is held with nothing that makes it expire`);
+  // Two of the three were once HELD awaiting while their content was on the branch. A held row
+  // does not require its job, so the hold is over: what the tree holds is landed and required.
+  it('all three read landed, with no expiry left to extend', () => {
+    for (const p of THREE) {
+      assert.equal(row(p).state, 'landed', p);
+      assert.equal(row(p).expiry, null, p);
     }
   });
 
-  it('the hold is reported on every run, naming the piece, and never silently', () => {
+  it('no committed row waits, so no job can be skipped behind a green gate', () => {
+    for (const r of readExpectations(COMMITTED)) assert.equal(r.state, 'landed', r.piece);
     const s = scan({ expected: COMMITTED, fs: look(TESTER_SET) });
     const jobs = { detect: { result: 'success' } };
     for (const r of readExpectations(COMMITTED)) {
@@ -980,10 +1031,10 @@ describe("the tester's set, against the rows this commit lands", () => {
     const v = gate({ expected: COMMITTED, flags: s.flags, reasons: s.reasons, states: s.states, jobs, today: '2026-12-22' });
     assert.equal(v.ok, false);
     const text = v.problems.join('\n');
-    for (const p of ['compat-fixtures', 'compat-nested-fixtures']) {
-      assert.match(text, new RegExp(`${p} is present in the checkout but its row says awaiting`));
+    for (const p of ['entry-rehomed', 'engine-manifest', 'v6-acceptance', 'workbench-suites', 'archived-readers']) {
+      assert.match(text, new RegExp(`${p} is landed but is not present in the checkout`));
     }
-    assert.equal(/journeys is present in the checkout/.test(text), false, 'journeys is landed, not held');
+    for (const p of THREE) assert.equal(text.includes(`${p} is landed but`), false, p);
   });
 
   it('and still refuses if one of those jobs is skipped now that its row is landed', () => {
@@ -1003,12 +1054,18 @@ describe("the tester's set, against the rows this commit lands", () => {
     assert.ok(row('compat-nested-fixtures').marker.startsWith(`${row('compat-nested-fixtures').dir}/`));
   });
 
-  it('its floor is the number of files the suites actually reference, which is two', () => {
-    assert.equal(row('compat-nested-fixtures').minFiles, 2);
+  it('it is the file the nested HTTP suite opens, not one only the top-level suites read', () => {
+    const suite = readFileSync(new URL('../../runtime/compat/http/handler.test.mjs', import.meta.url), 'utf8');
+    assert.ok(suite.includes("path.join(FIXTURE, 'apps/server/main.mjs')"));
+    assert.equal(row('compat-nested-fixtures').marker, 'runtime/compat/fixtures/http-source/apps/server/main.mjs');
   });
 
-  it('and a dir holding only one of those two is still partial, not present', () => {
-    const short = Object.assign({}, TESTER_SET, { 'runtime/compat/fixtures/work/apps/server': { files: 1 } });
+  it('its floor is the whole directory that suite copies, which is eight files', () => {
+    assert.equal(row('compat-nested-fixtures').minFiles, 8);
+  });
+
+  it('and a dir holding only seven of those eight is still partial, not present', () => {
+    const short = Object.assign({}, TESTER_SET, { 'runtime/compat/fixtures/http-source/apps/server': { files: 7 } });
     const s = scan({ expected: COMMITTED, fs: look(short) });
     assert.equal(s.states['compat-nested-fixtures'], 'partial');
   });
@@ -1057,40 +1114,25 @@ describe('an unmeasured entry is not cover for a red nobody has accounted for', 
   });
 });
 
-// THE FIRST COMPLETE HOSTED WINDOWS RESULT. The register described a leg whose test build did
-// not compile. It compiles: the leg ran to the end and FAILED, with a count. An entry that
-// describes a defect the leg no longer has is a register that has rotted quietly — the reader
-// is told the wrong thing about a leg that is still red. These cases hold the entry to the
-// measurement and to a condition a reader can check against the next run.
-describe('the windows entry states the measured fact, not the old one', () => {
-  const row = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8')
-    .split('\n').find((l) => l.startsWith('rust\twindows-latest\t'));
-  const reason = (row || '').split('\t')[4] || '';
+// THE REGISTER CARRIES NO ENTRY. An entry names a red leg; it never excused one. The ones it
+// held described runs that later runs overtook, and a register that is wrong about a red leg is
+// worse than none. With it empty every red leg is refused as unaccounted, and the Windows leg
+// that used to have an entry stays in the matrix.
+describe('the committed register accepts no red leg', () => {
+  const register = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8');
+  const legs = readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8');
 
-  it('there is still an entry, and it is still a red one', () => {
-    assert.ok(row, 'the leg lost its entry while it is still failing');
-    assert.equal(row.split('\t')[5], 'red');
+  it('holds its header and nothing else', () => {
+    const lines = register.split('\n').filter((l) => l.trim() && !l.startsWith('#'));
+    assert.deepEqual(lines, ['job\tleg\towner\texpiry\treason\tstate']);
   });
 
-  it('it carries the measured numbers, not a compile failure', () => {
-    assert.match(reason, /1243 passed/);
-    assert.match(reason, /37 failed/);
-    assert.match(reason, /68 (test )?binaries/);
-    assert.equal(/does not compile/.test(reason), false, 'the entry still describes the old defect');
-  });
-
-  it('and it names the condition that removes it', () => {
-    assert.match(reason, /zero failed/i);
-  });
-
-  it('nothing about it is an excuse: the leg stays in the matrix and the run stays red', () => {
-    const legs = readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8');
+  it('so a red rust job is refused as UNKNOWN, with every leg it could be', () => {
     assert.match(legs, /^rust\tos\t[^\n]*windows-latest/m);
     const v = gate({ expected: 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
-      flags: {}, states: {}, jobs: { rust: { result: 'failure' } }, today: '2026-12-22',
-      knownRed: readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8'),
-      legs: readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8') });
+      flags: {}, states: {}, jobs: { rust: { result: 'failure' } }, today: '2026-12-22', knownRed: register, legs });
     assert.equal(v.ok, false);
+    assert.match(v.problems.join('\n'), /red and UNKNOWN: rust \/ one of [^\n]*windows-latest/);
   });
 });
 
@@ -1099,7 +1141,7 @@ describe('the windows entry states the measured fact, not the old one', () => {
 // and journeys are CT bundles, and the leg list was CI-only, so no entry could cover them and
 // no leg of theirs was pinned. A job nothing pins cannot be covered, and a red nobody has
 // accounted for is exactly what that message is for; the fix is the declarations, not silence.
-describe('the CT bundles are declared, and their reds are owned', () => {
+describe('the CT bundles are declared, and none of their reds is excused', () => {
   const legs = readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8');
   const register = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8');
   const rowsOf = (text) => text.split('\n').filter((l) => l.trim() && !l.startsWith('#') && !l.startsWith('job\t')).map((l) => l.split('\t'));
@@ -1119,13 +1161,20 @@ describe('the CT bundles are declared, and their reds are owned', () => {
     for (const c of rowsOf(legs)) assert.match(c[3] || '', /^c[it]\.yml$/, c.join(' '));
   });
 
-  it('each red CT bundle has a register entry with an owner and an expiry', () => {
+  it('a red CT bundle is refused as unaccounted, naming the legs it declares', () => {
     for (const job of ['compat-all', 'compat-nested', 'journeys']) {
-      const row = rowsOf(register).find((c) => c[0] === job);
-      assert.ok(row, `${job} ran, failed, and no entry names it`);
-      assert.ok(row[2] && row[2] !== '-', `${job} has no owner`);
-      assert.match(row[3], /^\d{4}-\d{2}-\d{2}$/, `${job} has no expiry date`);
-      assert.ok(row[4] && row[4].length > 20, `${job} has no stated reason`);
+      const v = gate({ expected: 'piece\tmarker\tmin_bytes\tdir\tmin_files\tjobs\tstate\texpiry\towner\tnote',
+        flags: {}, states: {}, jobs: { [job]: { result: 'failure' } }, today: '2026-12-22', knownRed: register, legs });
+      assert.equal(v.ok, false, job);
+      assert.match(v.problems.join('\n'), new RegExp(`red and UNKNOWN: ${job} / one of `));
+    }
+  });
+
+  it('any entry the register ever carries has an owner, an expiry and a reason', () => {
+    for (const row of rowsOf(register)) {
+      assert.ok(row[2] && row[2] !== '-', `${row[0]} has no owner`);
+      assert.match(row[3], /^\d{4}-\d{2}-\d{2}$/, `${row[0]} has no expiry date`);
+      assert.ok(row[4] && row[4].length > 20, `${row[0]} has no stated reason`);
     }
   });
 
@@ -1144,4 +1193,106 @@ describe('the CT bundles are declared, and their reds are owned', () => {
     assert.equal(v.ok, false);
     assert.match(v.problems.join('\n'), /compat-all/);
   });
+});
+
+// NEITHER GATE COULD PASS. A row names every job its flag gates, in both workflows, and a gate
+// holds the results of its own jobs only. So CI refused for CT's compat-all and CT refused for
+// CI's compat, each with "(nothing)", whatever had run. The gate now takes the workflow as an
+// argument; cross-workflow.test.mjs holds that rule. These cases hold the two gate steps to it:
+// they run the step's own script, then ask both halves of the verdict, the rows and the jobs
+// required by name.
+describe('each gate answers for its own jobs, and for all of them', () => {
+  const REGISTER = readFileSync(new URL('./known-red.tsv', import.meta.url), 'utf8');
+  const LEGS = readFileSync(new URL('./expected-legs.tsv', import.meta.url), 'utf8');
+  const ROWS = readExpectations(COMMITTED);
+  const WORKFLOWS = Object.fromEntries(['ci.yml', 'ct.yml']
+    .map((file) => [file, readFileSync(new URL(`../workflows/${file}`, import.meta.url), 'utf8')]));
+  // The tree with every piece in it, at exactly the committed floors.
+  const WHOLE = {};
+  for (const r of ROWS) {
+    WHOLE[r.marker] = { bytes: r.minBytes };
+    if (r.dir) WHOLE[r.dir] = { files: Math.max(r.minFiles, WHOLE[r.dir]?.files ?? 0) };
+  }
+  const without = (key, all) => Object.fromEntries(Object.entries(all).filter(([k]) => k !== key));
+
+  for (const [file, text] of Object.entries(WORKFLOWS)) {
+    const jobs = readJobs(text);
+    const steps = jobs.find((j) => j.name === 'gate').steps;
+    const lines = steps.flatMap((s) => s.run.split('\n'));
+    const inline = /node -e '\n([\s\S]*?)\n'\n/.exec(steps.find((s) => /node -e '/.test(s.run)).run)[1];
+    const required = /content-gate\.mjs required "\$RUNNER_TEMP\/needs\.json" (.+)/
+      .exec(lines.join('\n'))[1].trim().split(' ');
+    const block = text.slice(text.indexOf('\n  gate:'));
+    const needs = /\n    needs:\s*(\[[^\]]*\]|(?:\n {6}- \S+)+)/.exec(block)[1].match(/[a-z][a-z0-9-]*/g);
+
+    const ask = (results, { expected = COMMITTED, tree: at = WHOLE } = {}) => {
+      const dir = fsmod.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gate-step-'));
+      const raw = Object.fromEntries(Object.entries(results).map(([job, result]) => [job, { result, outputs: {} }]));
+      fsmod.writeFileSync(nodePath.join(dir, 'needs.json'), JSON.stringify(raw));
+      const step = spawnSync(process.execPath, ['-e', inline],
+        { cwd: dir, env: { ...process.env, RUNNER_TEMP: dir }, encoding: 'utf8' });
+      assert.equal(step.status, 0, step.stderr);
+      const answered = JSON.parse(fsmod.readFileSync(nodePath.join(dir, 'jobs.json'), 'utf8'));
+      fsmod.rmSync(dir, { recursive: true, force: true });
+      const s = scan({ expected, fs: look(at) });
+      const rows = gate({ expected, flags: s.flags, reasons: s.reasons, states: s.states, jobs: answered,
+        today: '2026-12-30', knownRed: REGISTER, legs: LEGS, workflow: file, workflows: WORKFLOWS });
+      const named = requiredJobs({ jobs: raw, unconditional: required });
+      return { ok: rows.ok && named.ok, problems: [...rows.problems, ...named.problems] };
+    };
+    const refused = (verdict, name, what) => {
+      assert.equal(verdict.ok, false, what);
+      assert.match(verdict.problems.join('\n'), new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`, 'm'), what);
+    };
+    const all = (result) => Object.fromEntries(needs.map((job) => [job, result]));
+
+    it(`${file}: the gate waits for every other job of the file`, () => {
+      assert.deepEqual([...needs].sort(), jobs.map((j) => j.name).filter((n) => n !== 'gate').sort());
+    });
+
+    it(`${file}: the verdict is read from the committed table, for this workflow by name`, () => {
+      assert.deepEqual(lines.filter((l) => /content-gate\.mjs gate /.test(l)),
+        [`node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" . ${file.slice(0, 2)}`]);
+      // A second table made during the run could say anything.
+      assert.equal(/expected-content\.(?!tsv\b)/.test(text), false);
+      assert.equal(steps.some((s) => s.if !== undefined || s['continue-on-error'] !== undefined), false);
+    });
+
+    it(`${file}: it passes when every job succeeded and every piece is there`, () => {
+      const v = ask(all('success'));
+      assert.equal(v.ok, true, v.problems.join('\n'));
+    });
+
+    it(`${file}: it refuses when any one job failed, was skipped or was cancelled, and names it`, () => {
+      for (const job of needs) {
+        for (const result of ['failure', 'skipped', 'cancelled']) {
+          refused(ask({ ...all('success'), [job]: result }), job, `${job} ${result}`);
+        }
+      }
+    });
+
+    it(`${file}: it refuses when any one job left no conclusion, and names it`, () => {
+      for (const job of needs) refused(ask(without(job, all('success'))), job, job);
+    });
+
+    it(`${file}: it refuses when any one piece is not in the tree, although every job succeeded`, () => {
+      for (const r of ROWS) refused(ask(all('success'), { tree: without(r.marker, WHOLE) }), r.piece, r.piece);
+    });
+
+    it(`${file}: it refuses a piece that is there while its row is held back`, () => {
+      for (const { piece } of ROWS) {
+        const held = COMMITTED.replace(...awaitingUntil(piece, '2099-12-31'));
+        assert.notEqual(held, COMMITTED, piece);
+        refused(ask(all('success'), { expected: held }), piece, piece);
+      }
+    });
+
+    it(`${file}: it compares the declared legs, and a leg taken out of a matrix is refused`, () => {
+      assert.ok(lines.includes(`node .github/ci/content-gate.mjs legs .github/ci/expected-legs.tsv .github/workflows/${file}`));
+      const short = text.replace(', windows-latest]', ']');
+      assert.notEqual(short, text);
+      assert.deepEqual(checkLegs({ workflow: text, expected: LEGS, which: file }), []);
+      assert.match(checkLegs({ workflow: short, expected: LEGS, which: file }).join('\n'), /windows-latest/);
+    });
+  }
 });

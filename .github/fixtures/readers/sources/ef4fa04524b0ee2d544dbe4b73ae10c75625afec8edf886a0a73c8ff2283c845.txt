@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+/**
+ * modules/knowledge/cli.mjs — the local knowledge importer CLI.
+ *
+ * Local only: it reads one queue file, writes one private staging directory, and
+ * opens no socket, starts no daemon, spawns no process, contacts no service and
+ * installs nothing. Every path is explicit - there is no default queue, no
+ * default data directory and no discovery step, so it can never find and ingest
+ * something it was not pointed at.
+ *
+ *   node modules/knowledge/cli.mjs import  --queue <file> --data <dir> [--dry-run] [--json]
+ *   node modules/knowledge/cli.mjs context --data <dir> --project <Name>
+ *                                          --loader <module.mjs> [--store] [--json]
+ *   node modules/knowledge/cli.mjs restore --data <dir> [--json]
+ *   node modules/knowledge/cli.mjs help
+ *
+ * Exit codes: 0 ok · 1 failed (including a recorded conflict) · 2 usage.
+ */
+import { pathToFileURL } from 'node:url';
+
+import { importQueue, openKnowledgeStore } from './importer.mjs';
+import { refreshWorkContext, restoreWorkContext, resolveLoader, CONTEXT_FILE } from './context.mjs';
+
+const USAGE = `aigentry knowledge importer - local queue to task store bridge
+
+  import   project a queue snapshot onto the shared contract and upsert it
+  context  refresh the approved work context for one project, atomically
+  restore  print the staged work context
+  help     this text
+
+usage
+  node modules/knowledge/cli.mjs import  --queue <file> --data <dir> [--dry-run] [--json]
+  node modules/knowledge/cli.mjs context --data <dir> --project <Name> --loader <module.mjs> [--store] [--json]
+  node modules/knowledge/cli.mjs restore --data <dir> [--json]
+
+options
+  --queue <file>     queue snapshot to read: a JSON object { "tasks": [...], "completed": [...] }.
+                     Opened read-only (O_NOFOLLOW) and never modified. Must be a regular,
+                     owner-owned file that is not group or world writable, and must not live
+                     inside --data.
+  --data <dir>       private staging directory. Created mode 0700 if absent and refused unless
+                     it is owner-only 0700 and its own realpath. Holds <dir>/store (the task
+                     store) and <dir>/${CONTEXT_FILE}. Nothing is written outside it.
+  --project <Name>   project whose approved work decisions to restore (letters and digits).
+  --loader <module>  absolute path to the supplied control wrapper exporting loadKnowledgeTurn.
+                     Refused unless it is a regular, owner-owned, non-world-writable file that is
+                     its own realpath. Without it no work context is restored - never a weaker one.
+  --store            also upsert the approved summaries as one contract note record.
+  --dry-run          classify every row and write no change slot (the store directory is still
+                     created so the current revisions can be read).
+  --json             machine-readable report on stdout.
+
+what it writes
+  Queue rows become task records { title, project, status, priority, note } keyed by
+  (source, kind, id): the tasks array is source 'current', completed is 'legacy'. The two are
+  separate namespaces, so #12 in both stays two records and nothing is renumbered. Each body
+  carries a knowledgeImport marker; on the next run a record whose marker is missing or whose
+  digest no longer matches was touched locally and is reported as protected instead of being
+  overwritten. Unchanged rows write nothing at all.
+
+what it never writes
+  No queue file, no vault, no repository, no network destination, no credential, and no raw
+  queue text: descriptions, notes, bodies, reports, logs, owners, paths and endpoints are never
+  read. A title is stored only when it passes the privacy filter; otherwise the record keeps a
+  neutral '#<id>' label and the refusal is reported without the refused text.
+
+examples
+  node modules/knowledge/cli.mjs import --queue ~/queues/task-queue.json --data ~/.aigentry-knowledge --dry-run
+  node modules/knowledge/cli.mjs import --queue ~/queues/task-queue.json --data ~/.aigentry-knowledge --json
+  node modules/knowledge/cli.mjs context --data ~/.aigentry-knowledge --project Telepty --loader /abs/path/knowledge-turn.mjs --store
+  node modules/knowledge/cli.mjs restore --data ~/.aigentry-knowledge --json
+`;
+
+const FLAGS = Object.freeze({
+  import: { value: ['--queue', '--data'], boolean: ['--dry-run', '--json'], required: ['--queue', '--data'] },
+  context: { value: ['--data', '--project', '--loader'], boolean: ['--store', '--json'], required: ['--data', '--project', '--loader'] },
+  restore: { value: ['--data'], boolean: ['--json'], required: ['--data'] },
+});
+
+class UsageError extends Error {}
+
+function parse(argv) {
+  const [verb, ...rest] = argv;
+  if (verb === undefined || verb === 'help' || verb === '-h' || verb === '--help') return { verb: 'help' };
+  const spec = FLAGS[verb];
+  if (spec === undefined) throw new UsageError(`unknown verb '${verb}'`);
+  const options = {};
+  for (let index = 0; index < rest.length; index++) {
+    const flag = rest[index];
+    if (spec.boolean.includes(flag)) {
+      options[flag] = true;
+      continue;
+    }
+    if (!spec.value.includes(flag)) throw new UsageError(`unknown option '${flag}' for '${verb}'`);
+    const value = rest[++index];
+    if (value === undefined || value.startsWith('--')) throw new UsageError(`'${flag}' needs a value`);
+    if (Object.hasOwn(options, flag)) throw new UsageError(`'${flag}' was given twice`);
+    options[flag] = value;
+  }
+  for (const flag of spec.required) {
+    if (!Object.hasOwn(options, flag)) throw new UsageError(`'${verb}' needs ${flag}`);
+  }
+  return { verb, options };
+}
+
+const line = (label, text) => `${(label + ':').padEnd(10)} ${text}`;
+
+function renderImport(report) {
+  const counts = report.counts;
+  const lines = [
+    line('queue', `${report.queue.path} (tasks ${report.queue.tasks}, completed ${report.queue.completed})`),
+    line('store', report.store + (report.dryRun ? '  [dry run: nothing written]' : '')),
+    line('scanned', `${counts.scanned} rows, ${counts.mapped} mapped, ${counts.skipped} skipped`),
+    line('applied', `created ${counts.created}  updated ${counts.updated}  unchanged ${counts.unchanged}`),
+    line('held', `local-edit ${counts['protected-local-edit']}  foreign ${counts['protected-foreign']}  ` +
+      `conflicted ${counts.conflicted}  titles withheld ${counts.withheld}`),
+  ];
+  for (const row of report.records) {
+    if (row.outcome === 'protected-local-edit' || row.outcome === 'protected-foreign' || row.outcome === 'conflicted') {
+      lines.push(line(row.outcome === 'conflicted' ? 'conflict' : 'protected',
+        `${row.source}:${row.id} at revision ${row.revision ?? 0} (${row.outcome})`));
+    }
+  }
+  for (const row of report.skipped) {
+    lines.push(line('skipped', `${row.source}${row.id ? ':' + row.id : ''} (${row.reason})`));
+  }
+  for (const row of report.withheld) {
+    lines.push(line('withheld', `${row.source}:${row.id} ${row.fields.join(',')}`));
+  }
+  return lines.join('\n');
+}
+
+const renderDecisions = decisions => decisions.map(row =>
+  line('decision', `${row.id} r${row.revision} ${row.date} ${row.project} ${row.source} ${row.link}`));
+
+function renderContext(report) {
+  return [
+    line('project', report.project),
+    line('staged', `${report.file} (${report.bytes} bytes, replaced by atomic rename)`),
+    line('context', `${report.decisions.length} approved decisions`),
+    ...renderDecisions(report.decisions),
+    ...report.records.map(row => line('record', `${row.source}:${row.kind}:${row.id} ${row.outcome} revision ${row.revision ?? 0}`)),
+  ].join('\n');
+}
+
+function renderRestore(data, context) {
+  return [
+    line('project', context.project),
+    line('restored', `${data}/${CONTEXT_FILE} (${context.decisions.length} approved decisions)`),
+    ...renderDecisions(context.decisions),
+  ].join('\n');
+}
+
+async function run(verb, options) {
+  if (verb === 'import') {
+    const report = importQueue({
+      queue: options['--queue'],
+      data: options['--data'],
+      dryRun: options['--dry-run'] === true,
+    });
+    return {
+      report,
+      text: renderImport(report),
+      // A recorded conflict means a record was not written: it is reported, never forced.
+      code: report.counts.conflicted > 0 ? 1 : 0,
+    };
+  }
+  if (verb === 'context') {
+    const load = await resolveLoader(options['--loader']);
+    const store = options['--store'] === true ? openKnowledgeStore(options['--data']) : null;
+    const report = refreshWorkContext({ data: options['--data'], project: options['--project'], load, store });
+    return { report, text: renderContext(report), code: report.records.some(row => row.outcome === 'conflicted') ? 1 : 0 };
+  }
+  const context = restoreWorkContext(options['--data']);
+  if (context === undefined) {
+    return { report: { schemaVersion: 1, staged: false }, text: line('context', 'nothing staged yet'), code: 0 };
+  }
+  return {
+    report: { schemaVersion: 1, staged: true, ...context },
+    text: renderRestore(options['--data'], context),
+    code: 0,
+  };
+}
+
+async function main(argv) {
+  let parsed;
+  try {
+    parsed = parse(argv);
+  } catch (error) {
+    process.stderr.write(`knowledge: ${error.message}\n\n${USAGE}`);
+    return 2;
+  }
+  if (parsed.verb === 'help') {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  try {
+    const { report, text, code } = await run(parsed.verb, parsed.options);
+    process.stdout.write((parsed.options['--json'] === true ? JSON.stringify(report, null, 2) : text) + '\n');
+    return code;
+  } catch (error) {
+    // Fail closed and say what was refused. No restriction is relaxed on error.
+    process.stderr.write(`knowledge: ${error?.message ?? 'failed'}\n`);
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main(process.argv.slice(2));
+}

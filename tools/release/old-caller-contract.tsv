@@ -1,0 +1,21 @@
+# What a caller of 0.2.0 depends on: ten questions, asked of the installed candidate and of an
+# installed 0.2.0. old-caller-contract.mjs reads this table.
+#
+#   argv      the arguments, separated by spaces; - means none
+#   compare   exit     the exit code
+#             wording  the text
+#             both     the exit code and the text
+#             kept     the exit code, and every line 0.2.0 prints still begins a line now
+#   allowed   yes      a difference is reported and is not an error
+#   expect    a regular expression both answers must match, or -
+id	argv	compare	allowed	expect	note
+unknown-verb	nosuchverb-dummy	both	no	Unknown command	the refusal and the wording a caller searches for
+bare	-	exit	no	-	a wrapper reads this code
+version	--version	exit	no	-	the code may not change; the version itself does
+version-text	--version	wording	yes	^[0-9]+\.[0-9]+\.[0-9]+	both print a version first, and the two versions differ on purpose
+help	--help	kept	no	Usage	the list a caller reads to decide what it may call; new commands may be added
+status	status	exit	no	-	the most used command; 0 even when parts are missing
+doctor	doctor	exit	no	-	an installer runs it before anything else
+runtime-help	runtime --help	exit	yes	-	0.2.0 has no such command and refuses it, so nobody can rely on its answer
+unknown-option	status --nosuchflag-dummy	exit	no	-	an option the build does not know is still refused with the same code
+inconclusive	--help	kept	no	7 inconclusive	exit code 7 is still its own answer and is not folded into success

@@ -1,5 +1,5 @@
 // adapter/runtime.mjs — opt-in private ES-module wrapper around a local Rust
-// JSON-lines runtime (B01 / I02 / B06 wire shape).
+// JSON-lines runtime.
 //
 // Not a CLI, not exported from any package manifest: a caller that already
 // holds a trusted locally built artifact imports this directly. The wrapper
@@ -12,7 +12,8 @@
 // Wire shape (one JSON object per line, UTF-8):
 //   {"version":1,"id":"one","op":"echo","payload":null}\n
 //
-// Node built-ins only. No Windows contract is claimed.
+// Node built-ins only. On Windows the artifact must be a regular `.exe` file; no
+// further Windows contract is claimed.
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -84,7 +85,12 @@ export async function validateArtifact(artifact, host = process) {
   if (!st.isFile()) {
     fail('not_regular_file', `artifact is not a regular file: ${q(file)}`);
   }
-  if ((st.mode & 0o111) === 0) {
+  // Windows reports no execute bit. Its native executables are named `.exe`;
+  // a script or any other extension is refused there.
+  const runnable = host.platform === 'win32'
+    ? path.extname(file).toLowerCase() === '.exe'
+    : (st.mode & 0o111) !== 0;
+  if (!runnable) {
     fail('not_executable', `artifact is not executable: ${q(file)}`);
   }
 
@@ -142,7 +148,7 @@ const TERM_GRACE_MS = 200;
 
 /**
  * How long stdio is given to reach EOF *after* the direct child has already
- * been reaped (B06).
+ * been reaped.
  *
  * `'close'` only arrives once every pipe is at EOF, and a pipe a grandchild
  * inherited stays open after our own child is gone — so `'close'` alone is an
@@ -253,7 +259,7 @@ export async function runRuntime(o) {
   signal?.throwIfAborted();
 
   // A failure after this point is returned as-is: never retried, and never
-  // re-run on a second engine (B01-R, B06-R — an outcome may be unknown).
+  // re-run on a second engine (an outcome may be unknown).
   const child = spawn(file, argv, {
     cwd,
     env: childEnv(env),
@@ -321,11 +327,30 @@ export async function runRuntime(o) {
   // A limit that fires ends the call with its own code, but only after the
   // child has actually been reaped — the same single cancellation, no retry.
   const stop = (error) => trigger(error);
-  const deadline = timeoutMs > 0
-    ? setTimeout(() => stop(new RuntimeError('timeout',
-      `the child did not finish within ${timeoutMs}ms`)), timeoutMs)
-    : null;
-  deadline?.unref?.();
+  // The time budget is a minimum, but a timer can fire just under a millisecond
+  // early. So the end is fixed once, on the monotonic clock, and a timer that
+  // comes too soon is set again for what is really left.
+  let deadline = null;
+  let endsAt = 0n;
+  const armDeadline = (ms) => {
+    deadline = setTimeout(() => {
+      deadline = null;
+      if (closed || triggered) return;        // over, or another reason won
+      const left = endsAt - process.hrtime.bigint();
+      if (left > 0n) {
+        armDeadline(Number((left + 999_999n) / 1_000_000n)); // rounded up
+        return;
+      }
+      stop(new RuntimeError('timeout',
+        `the child did not finish within ${timeoutMs}ms`));
+    }, ms);
+    deadline.unref?.();
+  };
+  if (timeoutMs > 0) {
+    armDeadline(timeoutMs);
+    // Read after arming, so the end is never before the timer's own start.
+    endsAt = process.hrtime.bigint() + BigInt(timeoutMs) * 1_000_000n;
+  }
 
   // The exit listeners go on before the first write: a spawn error or a close
   // can land before — or instead of — the stdin callback, and an 'error' with
@@ -339,7 +364,7 @@ export async function runRuntime(o) {
   // child is a stale signal, and the PID may since have been reused.
   child.once('exit', () => {
     closed = true;
-    // B06.md B2: disarm the deadline on the confirmed reap. The thing a time
+    // Disarm the deadline on the confirmed reap. The thing a time
     // budget exists to bound — the child's run — is over, so a deadline landing
     // inside the settlement window must not turn a completed run into
     // `timeout`. The output budget is deliberately left armed: an overflow is a
@@ -358,7 +383,7 @@ export async function runRuntime(o) {
       stdout: Buffer.concat(out),
       stderr: Buffer.concat(err),
       canceled,
-      // B06.md B1: whether stdio reached EOF or we stopped waiting for it. A
+      // Whether stdio reached EOF or we stopped waiting for it. A
       // detached read may be short — `destroy()` discards whatever was still
       // buffered — so the raw bytes and the exit status are reported exactly as
       // observed, and this flag is what stops a caller from mistaking a
@@ -395,8 +420,19 @@ function writeStdin(child, input) {
  * and report the exit status we already have. The direct child is always
  * reaped; it is only the pipes of others we stop waiting for.
  *
+ * The end of the grace does not prove that a pipe is still open. If this
+ * process was busy for longer than the grace, the timer is due before the event
+ * loop has looked at the pipes again, and the whole answer with its EOF can be
+ * waiting there unread. So the loop gets three more turns before we detach.
+ * Each one polls the pipes once without sleeping: one for the last bytes, one
+ * for the EOF, which can show up a turn later, and one because a stream reports
+ * its close only at the end of a turn. Nothing is concluded from these turns:
+ * `'close'` alone reports a complete read, and without it the read is marked as
+ * detached. The turns are counted, not timed, and new data never adds one, so a
+ * descendant that keeps the pipe open, or keeps writing, cannot hold the call.
+ *
  * Resolves `[code, signal, stdioDetached]`. The third element is the settlement
- * *mode*, and it is the whole point of B06.md B1: `'close'` means every pipe
+ * *mode*, and it is the whole point here: `'close'` means every pipe
  * reached EOF and the read is complete, while the detach path means we stopped
  * waiting and the read may be short. The two were previously indistinguishable
  * to the caller, which let a truncated read be reported as a definite result.
@@ -404,8 +440,10 @@ function writeStdin(child, input) {
 function waitForExit(child) {
   return new Promise((resolve, reject) => {
     let settle = null;
+    let turn = null;
     const finish = (fn) => (...args) => {
       if (settle) { clearTimeout(settle); settle = null; }
+      if (turn) { clearImmediate(turn); turn = null; }
       fn(...args);
     };
 
@@ -418,11 +456,20 @@ function waitForExit(child) {
     // copy. Give it a bounded moment, then stop waiting.
     child.once('exit', (code, sig) => {
       if (settle) return;
+      const detachAfter = (turns) => {
+        // Not unref'd: with nothing else to run, the loop would sleep on the
+        // held pipe and never reach this turn.
+        turn = setImmediate(() => {
+          turn = null;
+          if (turns > 1) { detachAfter(turns - 1); return; }
+          detachStdio(child);
+          // Detached, not drained: the caller is told so explicitly.
+          resolve([code, sig, true]);
+        });
+      };
       settle = setTimeout(() => {
         settle = null;
-        detachStdio(child);
-        // Detached, not drained: the caller is told so explicitly.
-        resolve([code, sig, true]);
+        detachAfter(3);
       }, STDIO_SETTLE_MS);
       settle.unref?.();          // never holds the event loop open
     });

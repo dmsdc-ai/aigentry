@@ -9,6 +9,7 @@
 // real provider or a second machine is recorded as not reachable offline and
 // is never asserted as passed.
 
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -66,6 +67,16 @@ export function cli(args, cwd = TREE) {
   } catch (error) {
     return { code: error.status ?? -1, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
   }
+}
+
+/**
+ * The run of a verb the CLI has. An unknown command is a missing surface, not
+ * an answer: without this, a case that checks what a verb did *not* do passes
+ * because the verb does not exist.
+ */
+export function answered(run) {
+  assert.doesNotMatch(run.stderr, /Unknown command:/, 'the CLI has no such verb');
+  return run;
 }
 
 /** Import an adapter or product module from the tree. */

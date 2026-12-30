@@ -9,6 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse, check, drift, readExpected, readFloor, main } from './rust-report.mjs';
 
+// The cases below hand `main` made-up logs. On a hosted runner it would write their tables and
+// errors into the summary of the job that runs this file. Only this process forgets the variable;
+// the case that is about the summary brings a file of its own.
+delete process.env.GITHUB_STEP_SUMMARY;
+
 const here = new URL('.', import.meta.url);
 const fixture = (name) => readFileSync(new URL(`fixtures/${name}`, here), 'utf8');
 const UNIX = fixture('cargo-unix.log');
@@ -282,6 +287,22 @@ describe('rust-report: an argument that leaves the checkout is refused', () => {
     const r = main(['cargo.log', 'table.tsv', 'ubuntu-latest', 'tests'], root);
     assert.equal(r.code, 0);
     assert.match(r.out, /tests\/alpha\.rs/);
+  });
+
+  it('a run with a summary writes its table and its errors there, and a sample of these cases has none', () => {
+    assert.equal(process.env.GITHUB_STEP_SUMMARY, undefined);
+    fs.writeFileSync(path.join(root, 'more.tsv'),
+      '# floor: 1\ntarget\tkind\tunix_only\tmin_passed\twin_min_passed\tnote\ntests/alpha.rs\ttest\tno\t2\t2\t2 #[test]\n');
+    const summary = path.join(root, 'summary.md');
+    process.env.GITHUB_STEP_SUMMARY = summary;
+    try {
+      assert.equal(main(['cargo.log', 'more.tsv', 'ubuntu-latest', 'tests'], root).code, 1);
+    } finally {
+      delete process.env.GITHUB_STEP_SUMMARY;
+    }
+    const written = fs.readFileSync(summary, 'utf8');
+    assert.match(written, /^\| tests\/alpha\.rs \|/m);
+    assert.match(written, /^::error::rust gate: tests\/alpha\.rs: 1 passed/m);
   });
 });
 

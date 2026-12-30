@@ -167,8 +167,8 @@ pub enum Refusal {
     /// compared against nothing. Not a refusal of the request — a named gap on
     /// a change that is kept rather than written as fresh.
     HeadNotObserved,
-    /// The counterpart at the other end: no base stated at all, against a store
-    /// that already holds changes.
+    /// The counterpart at the other end: a change that states no base at all,
+    /// whatever the store holds. An empty store is not a base that was compared.
     BaseNotStated,
     /// The published changes were never listed, so a re-send could not be
     /// looked for. Same shape as [`Refusal::HeadNotObserved`].
@@ -444,14 +444,15 @@ pub fn decide(request: &Request) -> Verdict {
     // request reaches the writer through this kernel; the lease holder
     // performs that after this verdict (`B.md:123`: 무권한 요청은 변경 함수에
     // 도달하지 않는다 — here, *nothing* reaches it, which is stronger).
-    dispatched(request)
+    dispatched(request, *carries_change)
 }
 
 /// The admitted request, against what is already published. A re-send is one
 /// record and one slot (B07-N); the same id with different content is a replay
 /// conflict and a stale base keeps the change as an unresolved conflict —
-/// **two different answers** (B07-B).
-fn dispatched(request: &Request) -> Verdict {
+/// **two different answers** (B07-B). Only a request that `carries_change` owes
+/// a base.
+fn dispatched(request: &Request, carries_change: bool) -> Verdict {
     let binding = &request.binding;
     let mut verdict = Verdict {
         outcome: Outcome::Admitted,
@@ -504,9 +505,10 @@ fn dispatched(request: &Request) -> Verdict {
         }
         // A base stated against a head nobody read.
         (Some(_), None) => preserved_with_gap(verdict, Refusal::HeadNotObserved),
-        // No base at all. Against an empty store there is nothing to be stale
-        // against; against published changes, nothing was compared.
-        (None, _) if published.is_empty() => verdict,
+        // No base at all. For a change that is a gap whatever the store holds:
+        // an empty one was not compared with a base either. A read carries no
+        // change, so against an empty store it stays clean.
+        (None, _) if !carries_change && published.is_empty() => verdict,
         (None, _) => preserved_with_gap(verdict, Refusal::BaseNotStated),
     }
 }

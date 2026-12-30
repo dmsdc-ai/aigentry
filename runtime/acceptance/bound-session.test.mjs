@@ -517,13 +517,31 @@ test('MUST: the read is refused unless expected matches the CURRENT placement', 
 /** A never-resolving promise, standing in for a host that never answers. */
 const silent = () => new Promise(() => {});
 
+// Such a promise keeps nothing alive, and every other timer in these waits is
+// unref'd: with an empty event loop the runner could cancel the case before the
+// bound under test acts. This referenced timer stands in for the connection a
+// real host would hold. It allows more than the longest wait of the route, and
+// it only rejects, outside the checked answer or error: a failure, never a result.
+const GUARD_MS = ENGINE_LIMITS.timeoutMs + 5_000;
+
+const withGuard = (wait, label) => {
+  let timer;
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`guard: ${label} did not settle within ${GUARD_MS}ms`)),
+      GUARD_MS
+    );
+  });
+  return Promise.race([wait, guard]).finally(() => clearTimeout(timer));
+};
+
 test('MUST: a listing that never returns is bounded, not an indefinite wait', async () => {
   const made = fakeAdapter({ observe: facts() });
   made.adapter.listSessions = silent;
   bindSessionAdapter({ adapter: made.adapter, authority: 'grant-1', evidence: evidence() });
 
   const started = Date.now();
-  const answer = await read({ limits: { timeoutMs: 400 } });
+  const answer = await withGuard(read({ limits: { timeoutMs: 400 } }), 'a silent listing');
   assert.equal(answer.status, 'unknown', JSON.stringify(answer));
   assert.equal(answer.reason, 'listing_unanswered');
   assert.ok(Date.now() - started < 10_000, 'bounded by its own budget');
@@ -534,7 +552,7 @@ test('MUST: an observation that never returns is bounded', async () => {
   made.adapter.observeSession = silent;
   bindSessionAdapter({ adapter: made.adapter, authority: 'grant-1', evidence: evidence() });
 
-  const answer = await read({ limits: { timeoutMs: 400 } });
+  const answer = await withGuard(read({ limits: { timeoutMs: 400 } }), 'a silent observation');
   assert.equal(answer.status, 'unknown', JSON.stringify(answer));
   assert.equal(answer.reason, 'observation_unanswered');
 });
@@ -548,10 +566,10 @@ test('MUST: an abort while the host is silent is a cancellation of OUR wait', as
 
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 80).unref?.();
-  await assert.rejects(
+  await withGuard(assert.rejects(
     () => read({ signal: ac.signal }),
     (e) => e.name === 'AbortError'
-  );
+  ), 'an aborted wait');
   assert.equal(made.calls.perform, 0);
 });
 
@@ -664,7 +682,7 @@ test('N1 control: a real AbortSignal still cancels, before and during the call',
   const mid = new AbortController();
   const pending = read({ signal: mid.signal });
   setTimeout(() => mid.abort(), 40).unref?.();
-  await assert.rejects(() => pending, (e) => e?.name === 'AbortError');
+  await withGuard(assert.rejects(() => pending, (e) => e?.name === 'AbortError'), 'an aborted wait');
   assert.equal(made.calls.perform, 0);
 });
 

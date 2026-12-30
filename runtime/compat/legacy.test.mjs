@@ -79,8 +79,19 @@ installPkg(FULL_ROOT, '@dmsdc-ai/aigentry-deliberation', '0.0.47', ['deliberatio
 // aterm's launcher precondition (lib/commands.js componentCheck): the native app bundle.
 mkdir(path.join(ATERM_ROOT, 'dist', 'aterm.app', 'Contents', 'MacOS'));
 fs.writeFileSync(path.join(ATERM_ROOT, 'dist', 'aterm.app', 'Contents', 'MacOS', 'aterm'), '');
-// one PATH copy of telepty, so `onPath` can be observed as true somewhere
-fs.symlinkSync(path.join(TELEPTY_ROOT, 'bin', 'telepty.js'), path.join(PATH_BIN, 'telepty'));
+// one PATH copy of telepty, so `onPath` can be observed as true somewhere, in the shape npm
+// gives a global install on this host: a link to the bin file on POSIX, and on Windows a
+// `.cmd` shim with the package beside it. The lookup reads the shim; nothing runs it.
+const ON_WINDOWS = process.platform === 'win32';
+if (ON_WINDOWS) {
+  installPkg(PATH_BIN, '@dmsdc-ai/aigentry-telepty', '0.8.5', ['telepty']);
+  fs.writeFileSync(path.join(PATH_BIN, 'telepty.cmd'), '@rem inert fixture shim: never executed by these tests\r\n');
+} else {
+  fs.symlinkSync(path.join(TELEPTY_ROOT, 'bin', 'telepty.js'), path.join(PATH_BIN, 'telepty'));
+}
+// A PATH lookup reads this host's real files, so it needs this host's rule: the POSIX rule
+// splits a Windows path at its drive colon and wants an execute bit Windows does not report.
+const HOST_LOOKUP = ON_WINDOWS ? { platform: 'win32' } : {};
 
 // ── inert runtime ───────────────────────────────────────────────────────────
 
@@ -294,12 +305,12 @@ test('A06-CH: the "N/M modules installed" line is derived from the table at rend
 
 test('A06-CH: installed, onPath and supported are three independent observations', async () => {
   // bundled-only install, nothing on PATH: installed yes, onPath no, supported yes  (A06-N shape)
-  const bundledOnly = makeRt({ metaRoot: FULL_ROOT, http: HTTP.refused });
+  const bundledOnly = makeRt({ metaRoot: FULL_ROOT, http: HTTP.refused, ...HOST_LOOKUP });
   const a = (await statusJson(bundledOnly)).json.components.find((c) => c.name === 'telepty');
   assert.deepEqual([a.installed, a.onPath, a.supported, a.source], [true, false, true, 'bundled']);
 
   // same install plus a PATH copy: onPath flips alone
-  const onPath = makeRt({ metaRoot: FULL_ROOT, http: HTTP.refused, env: { PATH: PATH_BIN } });
+  const onPath = makeRt({ metaRoot: FULL_ROOT, http: HTTP.refused, env: { PATH: PATH_BIN }, ...HOST_LOOKUP });
   const b = (await statusJson(onPath)).json.components.find((c) => c.name === 'telepty');
   assert.deepEqual([b.installed, b.onPath, b.supported, b.source], [true, true, true, 'path']);
 
@@ -333,7 +344,8 @@ test('A06-CH: a component with no independent CLI is distinguished from a missin
 test('BASELINE: HUB status fields lost if the adapter exposes `installed` alone', async () => {
   const scenarios = [
     ['darwin-arm64/bundled-only', { metaRoot: FULL_ROOT, http: HTTP.refused }],
-    ['darwin-arm64/telepty-on-PATH', { metaRoot: FULL_ROOT, http: HTTP.refused, env: { PATH: PATH_BIN } }],
+    [`${HOST_LOOKUP.platform || 'darwin'}-arm64/telepty-on-PATH`,
+      { metaRoot: FULL_ROOT, http: HTTP.refused, env: { PATH: PATH_BIN }, ...HOST_LOOKUP }],
     ['linux-x64/bundled-only', { metaRoot: FULL_ROOT, http: HTTP.refused, platform: 'linux', arch: 'x64' }]
   ];
   const PRESERVED = ['installed', 'onPath', 'supported'];

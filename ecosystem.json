@@ -40,7 +40,7 @@
       "role": "Terminal launcher with native session IPC",
       "maturity": "Early",
       "license": "UNLICENSED",
-      "note": "Published @dmsdc-ai/aterm 0.2.14 is UNLICENSED; local repo HEAD intends MIT (0.2.13). Table records the PUBLISHED reality per §13."
+      "note": "Published @dmsdc-ai/aterm 0.2.14 is UNLICENSED. This table records the published state."
     },
     {
       "name": "orchestrator",

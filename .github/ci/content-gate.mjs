@@ -251,7 +251,94 @@ export function parseLegSets(text) {
   return out;
 }
 
-export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, floorPieces = 1, knownRed = '', legs = '' }) {
+// WHICH WORKFLOW A RUN BELONGS TO. The rows name the jobs of ci.yml and of ct.yml, and a run
+// holds the conclusions of its own workflow's jobs only. Read without that distinction, every
+// run was refused for the jobs of the other one. So the caller names the workflow.
+//
+// WHAT A RUN OWES IS WRITTEN HERE and read from nowhere else. A job that is missing from the
+// conclusions, or deleted from the workflow file, is still owed: this set is compared with what
+// both files declare, in both directions, so a job comes or goes only together with this list.
+export const WORKFLOW_JOBS = Object.freeze({
+  'ci.yml': Object.freeze(['detect', 'test', 'readme', 'rust', 'node-v6', 'product-entry', 'workbench', 'compat', 'compat-nested', 'journeys', 'gate']),
+  'ct.yml': Object.freeze(['detect', 'acceptance', 'journeys', 'compat-all', 'compat-nested', 'flake', 'gate']),
+});
+
+// How a caller may name a workflow. Spelled out, so a path that merely ends in ci.yml is none.
+const WORKFLOW_ARGS = Object.freeze({
+  ci: 'ci.yml',
+  ct: 'ct.yml',
+  '.github/workflows/ci.yml': 'ci.yml',
+  '.github/workflows/ct.yml': 'ct.yml',
+});
+
+// The job that asks. It cannot wait for itself, so no run holds a conclusion for it.
+const GATE_JOB = 'gate';
+const CONCLUSIONS = Object.freeze([SUCCESS, 'failure', 'cancelled', 'skipped']);
+
+// The jobs one workflow file declares, in file order. A line at the job indent that is not a
+// plain job key is an error here: skipping it would hide a job nobody asks about.
+export function declaredJobs(text) {
+  const names = [];
+  let sections = 0;
+  let inside = false;
+  for (const line of String(text).split('\n')) {
+    if (/^[^\s#]/.test(line)) {
+      if (/^jobs:/.test(line)) sections += 1;
+      inside = /^jobs:\s*$/.test(line);
+      continue;
+    }
+    if (!inside || !/^ {2}[^\s#]/.test(line)) continue;
+    const key = /^ {2}([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(line);
+    if (!key) throw new Error(`not a job key at the job indent: ${line.trim()}`);
+    if (names.includes(key[1])) throw new Error(`job ${key[1]} is declared twice`);
+    names.push(key[1]);
+  }
+  if (sections !== 1 || names.length === 0) throw new Error('it holds no single jobs: section with jobs in it');
+  return names;
+}
+
+// Everything that must hold before a run may be judged for one workflow only.
+function workflowProblems({ workflow, workflows, rows, jobs, conclusionOf }) {
+  const problems = [];
+  for (const [name, written] of Object.entries(WORKFLOW_JOBS)) {
+    let declared;
+    try {
+      declared = declaredJobs(workflows[name]);
+    } catch (error) {
+      problems.push(`the jobs of ${name} cannot be read (${error.message}), so nothing proves they are still declared`);
+      continue;
+    }
+    for (const job of written) {
+      if (!declared.includes(job)) problems.push(`${name} no longer declares job ${job}, which WORKFLOW_JOBS requires: a deleted job is not a passed one`);
+    }
+    for (const job of declared) {
+      if (!written.includes(job)) problems.push(`${name} declares job ${job}, which WORKFLOW_JOBS does not name: add it there, so its conclusion is asked for`);
+    }
+  }
+  for (const row of rows) {
+    for (const job of row.jobs) {
+      if (!workflowOf(job)) problems.push(`${row.piece} names job ${job}, which no workflow owns, so no run would ever be asked about it`);
+    }
+  }
+  const owned = WORKFLOW_JOBS[workflow];
+  for (const job of owned) {
+    if (job !== GATE_JOB && !Object.hasOwn(jobs, job)) problems.push(`${workflow} owns job ${job}, but this run holds no conclusion for it`);
+  }
+  for (const [job, value] of Object.entries(jobs)) {
+    if (job === GATE_JOB || !owned.includes(job)) {
+      problems.push(`this run holds a conclusion for job ${job}, which ${workflow} does not own`);
+    } else if (!CONCLUSIONS.includes(conclusionOf(value))) {
+      problems.push(`${workflow}: the conclusion of job ${job} is none of ${CONCLUSIONS.join(', ')}: ${JSON.stringify(value)}`);
+    }
+  }
+  return problems;
+}
+
+const workflowOf = (job) => Object.keys(WORKFLOW_JOBS).find((name) => WORKFLOW_JOBS[name].includes(job));
+
+// `workflow` (a key of WORKFLOW_JOBS) and `workflows` (the text of each of those files) go
+// together. Without them every job of every row is owed by this one run, as it always was.
+export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, floorPieces = 1, knownRed = '', legs = '', workflow, workflows = {} }) {
   const rows = typeof expected === 'string' ? readExpectations(expected) : expected;
   const problems = [];
   const lines = ['| piece | expected | present | job |', '| --- | --- | :---: | --- |'];
@@ -260,6 +347,15 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
   // an object that is truthy but not `success`.
   const conclusionOf = (v) => (v && typeof v === 'object' ? v.result || '' : v || '');
   const jobResult = (name) => conclusionOf(jobs[name]);
+
+  if (workflow !== undefined) {
+    if (!Object.hasOwn(WORKFLOW_JOBS, workflow)) throw new Error(`content gate: WORKFLOW_JOBS does not know the workflow ${workflow}`);
+    if (jobs === null || typeof jobs !== 'object' || Array.isArray(jobs)) {
+      return { ok: false, problems: [`${workflow}: the job conclusions are not an object of jobs, so nothing was measured`], table: lines.join('\n'), rows };
+    }
+    problems.push(...workflowProblems({ workflow, workflows, rows, jobs, conclusionOf }));
+  }
+  const owed = (job) => workflow === undefined || WORKFLOW_JOBS[workflow].includes(job);
 
   const detect = jobResult('detect');
   if (detect !== SUCCESS) {
@@ -273,7 +369,7 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
 
   for (const row of rows) {
     const present = flags[row.piece] === true;
-    const answered = row.jobs.map((j) => `${j}=${jobResult(j) || '(nothing)'}`).join(' ') || '(no job)';
+    const answered = row.jobs.map((j) => (owed(j) ? `${j}=${jobResult(j) || '(nothing)'}` : `${j}: asked in ${workflowOf(j) || 'no workflow'}`)).join(' ') || '(no job)';
     const expectation = row.state === 'landed' ? 'landed' : `awaiting until ${row.expiry || '(no expiry)'}`;
     lines.push(`| ${row.piece} | ${expectation} | ${present ? 'yes' : 'no'} | ${answered} |`);
 
@@ -288,7 +384,7 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
       if (!present) {
         problems.push(`${row.piece} is landed but is not present in the checkout: ${reasons[row.piece] || 'no reason recorded'}`);
       }
-      for (const job of row.jobs) {
+      for (const job of row.jobs.filter(owed)) {
         const conclusion = jobResult(job);
         if (conclusion !== SUCCESS) {
           problems.push(`${row.piece} is landed but job ${job} concluded ${conclusion || '(nothing)'}; a skipped or missing job is not a pass`);
@@ -399,11 +495,14 @@ export function gate({ expected, flags, reasons = {}, states = {}, jobs, today, 
 // `scan <tsv> [root]`   detect's step, and the release guard job when it arrives with
 //                       revision 7: recompute every flag from the
 //                       checkout and print key=value lines for $GITHUB_OUTPUT.
-// `gate <tsv> <jobs.json> [root]`  the final always()-running job: the single required check.
+// `gate <tsv> <jobs.json> [root] [workflow]`  the final always()-running job: the single required check.
 //                       The THIRD argument is the tree root the markers are re-scanned from,
 //                       NOT a date: `today` comes from $GATE_TODAY and otherwise from the
 //                       clock. (Revision 5b, the review of revision 5: the old comment said `[today]`,
 //                       which would have had an operator pass a date where a root is read.)
+//                       The FOURTH names the workflow this run belongs to: `ci`, `ct` or the
+//                       path of its file. A called workflow passes its own name as well; the
+//                       environment names the caller there.
 // `awaiting <tsv>`      prints the pieces still awaiting, one per line (the guard reads it to
 //                       refuse a TAG while any row is awaiting — reviewer's (e)).
 // REVISION 5g. Every path this CLI is handed goes through the repository rule: resolved
@@ -484,6 +583,13 @@ export function cli(argv, root = repoRoot()) {
   }
 
   if (mode === 'gate') {
+    // An empty or misspelled name is a mistake in the call. It must not read as "none given".
+    const named = argv.slice(4);
+    if (named.length > 1 || (named.length === 1 && !Object.hasOwn(WORKFLOW_ARGS, named[0]))) {
+      console.error(`content-gate.mjs gate: name one workflow, as ${Object.keys(WORKFLOW_ARGS).join(' | ')}`);
+      return 2;
+    }
+    const workflow = WORKFLOW_ARGS[named[0]];
     // The job conclusions come from one JSON file the workflow writes from `needs`, so this
     // script reads data and not workflow expressions.
     const needs = inRepo(second, 'file', process.env.RUNNER_TEMP);
@@ -509,13 +615,19 @@ export function cli(argv, root = repoRoot()) {
     } catch {
       legs = '';
     }
-    const verdict = gate({ expected, flags, reasons, states, jobs, today, knownRed, legs });
+    const workflows = {};
+    for (const name of workflow ? Object.keys(WORKFLOW_JOBS) : []) {
+      const file = inRepo(`${where}/.github/workflows/${name}`, 'file');
+      if (!file.ok) return EXIT_OUTSIDE_REPO;
+      workflows[name] = readFileSync(file.path, 'utf8');
+    }
+    const verdict = gate({ expected, flags, reasons, states, jobs, today, knownRed, legs, workflow, workflows });
     emit(verdict.table);
     for (const p of verdict.problems) {
       console.log(`::error::content gate: ${p}`);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n::error:: ${p}\n`);
     }
-    console.log(verdict.ok ? 'content gate: every expectation holds' : 'content gate: REFUSED');
+    console.log(verdict.ok ? `content gate: every expectation${workflow ? ` ${workflow} answers for` : ''} holds` : 'content gate: REFUSED');
     return verdict.ok ? 0 : 1;
   }
   console.error(`content-gate.mjs: unknown mode ${mode}`);

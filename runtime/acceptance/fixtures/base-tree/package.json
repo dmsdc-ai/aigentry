@@ -1,0 +1,36 @@
+{
+  "name": "@dmsdc-ai/aigentry",
+  "version": "0.1.2-dev.0",
+  "description": "Sovereign Brain OS for AI Agents — meta package that installs the core Aigentry components",
+  "bin": {
+    "aigentry": "bin/aigentry.js"
+  },
+  "scripts": {
+    "prepublishOnly": "node scripts/gen-readme.mjs"
+  },
+  "dependencies": {
+    "@dmsdc-ai/aigentry-telepty": "^0.6.6",
+    "@dmsdc-ai/aigentry-devkit": "^0.0.22",
+    "@dmsdc-ai/aigentry-brain": "^0.2.8",
+    "@dmsdc-ai/aigentry-deliberation": "^0.0.47"
+  },
+  "keywords": [
+    "aigentry",
+    "ai-agent",
+    "mcp",
+    "brain",
+    "deliberation",
+    "telepty",
+    "aterm"
+  ],
+  "author": "dmsdc-ai",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dmsdc-ai/aigentry.git"
+  },
+  "homepage": "https://github.com/dmsdc-ai/aigentry",
+  "engines": {
+    "node": ">=18"
+  }
+}

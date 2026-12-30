@@ -123,14 +123,14 @@ export function planImport(queue) {
 }
 
 /**
- * Which write one engine state leads to (the engine-distribution unit, an earlier cut).
+ * Which write one engine state leads to.
  *
  * `base` is the pre-engine write, byte for byte; `engine` goes through the
  * records adapter; `refuse` writes nothing and raises `engine_unusable`.
  *
  * `unsupported` — the package declares engines and carries none for this host
  * — takes the **base** write: nothing there is broken and nothing is missing,
- * and EngineDist-decision amendment 1 keeps every 0.2.0 answer on such a host.
+ * and such a host is meant to keep every 0.2.0 answer.
  * `modules/sync/journal.mjs` already reads it that way; this is the same
  * reading in the one other place that asks.
  *
@@ -202,7 +202,7 @@ export async function upsertRecords(store, records, { dryRun = false } = {}) {
     // an engine that does not answer a probe — refuses here and writes nothing.
     engine ??= await resolveEngine();
     if (engineRouteFor(engine.state) === 'refuse') {
-      // w3b. The message keeps its wording for the callers that already read
+      // The message keeps its wording for the callers that already read
       // it; the code is what the user-facing boundary prints.
       const refusal = new Error(`knowledge importer: the local engine cannot be used (${engine.reason})`);
       refusal.code = 'engine_unusable';

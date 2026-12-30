@@ -1,0 +1,489 @@
+'use strict';
+/**
+ * Aigentry workbench — Obsidian client (task #1366).
+ *
+ * One interface, not a second one: the view embeds the *same* local web UI that
+ * the desktop and mobile clients load, served by the local aigentry server over
+ * a fixed loopback URL. The plugin owns the frame, the safety rules and the
+ * vault handoff; it does not re-implement the workbench, does not talk to
+ * /api/change and does not read note contents.
+ *
+ * Hard rules enforced here:
+ *   - the frame may only ever point at a validated loopback origin
+ *     (http://127.0.0.1:PORT, http://localhost:PORT or http://[::1]:PORT, with
+ *     no path, query, fragment or credentials). Anything else is refused and
+ *     the frame is never mounted;
+ *   - the frame is sandboxed down to scripts, forms and its own origin, so the
+ *     embedded page can neither navigate the Obsidian window nor open one; if
+ *     it still manages to leave the allowed origin, the guard unmounts it and
+ *     reports a blocked navigation instead of following it;
+ *   - the only vault action is opening an existing note by link path through
+ *     the workspace. No vault file is ever read, enumerated or sent anywhere;
+ *   - no process is started, nothing is downloaded, no dependency is required.
+ *     When the server is not running, the view says so and tells the user which
+ *     launcher to run; starting it stays a user action.
+ *
+ * Plain CommonJS on purpose: Obsidian loads main.js directly, so there is no
+ * build step and no bundler to trust. `obsidian` is resolved lazily so the pure
+ * helpers at the bottom stay importable by the offline tests, which have no
+ * Obsidian runtime.
+ */
+
+/** Fixed, non-negotiable frame policy. */
+const VIEW_TYPE = 'aigentry-workbench';
+const VIEW_TITLE = 'Aigentry workbench';
+const VIEW_ICON = 'layout-dashboard';
+const DEFAULT_PORT = 7777;
+/** Loopback literals only: no DNS name can be aimed at another host. */
+const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
+const MIN_PORT = 1024;
+const MAX_PORT = 65535;
+const MAX_URL_CHARS = 64;
+/** Sandbox: scripts and forms for the app, same-origin for the guard. Nothing that can escape the frame. */
+const FRAME_SANDBOX = 'allow-scripts allow-forms allow-same-origin';
+const PROBE_PATH = '/api/state';
+const GUARD_INTERVAL_MS = 2000;
+/** The one message the embedded page may ask the plugin for. */
+const OPEN_NOTE_MESSAGE = 'aigentry:open-note';
+const MAX_VAULT_PATH_CHARS = 255;
+
+const DEFAULT_SETTINGS = Object.freeze({
+  serverUrl: 'http://127.0.0.1:' + DEFAULT_PORT,
+  openNotesInVault: true,
+});
+
+/* ------------------------------------------------------------------ *
+ * Pure helpers. No Obsidian, no DOM, no I/O - these are the tested core.
+ * ------------------------------------------------------------------ */
+
+/**
+ * Validate a server URL. Returns { ok: true, origin, url } for a safe fixed
+ * loopback address, or { ok: false, reason } with the exact refusal. Fails
+ * closed: an unparsable, non-http, non-loopback, port-less, path-carrying or
+ * credential-carrying value is refused, never repaired into something nearby.
+ */
+function parseLoopbackUrl(value) {
+  if (typeof value !== 'string' || value.trim() !== value || value.length === 0) {
+    return { ok: false, reason: 'Enter a URL such as http://127.0.0.1:' + DEFAULT_PORT };
+  }
+  if (value.length > MAX_URL_CHARS) return { ok: false, reason: 'URL is too long' };
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return { ok: false, reason: 'Not a URL: expected http://127.0.0.1:' + DEFAULT_PORT };
+  }
+  if (parsed.protocol !== 'http:') return { ok: false, reason: 'Only http:// on loopback is allowed' };
+  if (parsed.username !== '' || parsed.password !== '') return { ok: false, reason: 'A URL with credentials is refused' };
+  if (!LOOPBACK_HOSTS.includes(parsed.hostname)) {
+    return { ok: false, reason: 'Host must be ' + LOOPBACK_HOSTS.join(', ') + ' - no other host is reachable from this view' };
+  }
+  if (parsed.port === '') return { ok: false, reason: 'A port is required, for example :' + DEFAULT_PORT };
+  const port = Number(parsed.port);
+  if (!Number.isInteger(port) || port < MIN_PORT || port > MAX_PORT) {
+    return { ok: false, reason: 'Port must be between ' + MIN_PORT + ' and ' + MAX_PORT };
+  }
+  if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') {
+    return { ok: false, reason: 'The URL must be a bare origin: no path, query or fragment' };
+  }
+  const origin = parsed.protocol + '//' + parsed.hostname + ':' + port;
+  return { ok: true, origin, port, url: origin + '/' };
+}
+
+/**
+ * Settings as the plugin will actually use them. Unknown and malformed fields
+ * fall back to the default instead of propagating, and the result reports
+ * whether anything had to be repaired so the user can be told once.
+ */
+function sanitizeSettings(stored) {
+  const raw = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  const notes = [];
+  let serverUrl = DEFAULT_SETTINGS.serverUrl;
+  if (Object.hasOwn(raw, 'serverUrl')) {
+    const parsed = parseLoopbackUrl(raw.serverUrl);
+    if (parsed.ok) serverUrl = parsed.origin;
+    else notes.push('Saved server URL refused (' + parsed.reason + '); using ' + DEFAULT_SETTINGS.serverUrl);
+  }
+  let openNotesInVault = DEFAULT_SETTINGS.openNotesInVault;
+  if (Object.hasOwn(raw, 'openNotesInVault')) {
+    if (typeof raw.openNotesInVault === 'boolean') openNotesInVault = raw.openNotesInVault;
+    else notes.push('Saved "open notes in vault" was not a boolean; using the default');
+  }
+  return { settings: { serverUrl, openNotesInVault }, notes };
+}
+
+/**
+ * True only for a GET /api/state body in the shared contract shape. The view
+ * uses this to tell "the server answered" from "something else is on that
+ * port", and it is a gate, not a parser: nothing is coerced.
+ */
+function isStateShape(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (value.schemaVersion !== 1) return false;
+  if (typeof value.slots !== 'number' || !Number.isFinite(value.slots)) return false;
+  for (const key of ['records', 'conflicts', 'sessions', 'hosts', 'devices']) {
+    if (!Array.isArray(value[key])) return false;
+  }
+  const capabilities = value.capabilities;
+  if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) return false;
+  if (typeof capabilities.sessions !== 'boolean') return false;
+  return typeof value.storeId === 'string';
+}
+
+/** One short line describing a reachable store, for the view header. */
+function describeState(state) {
+  const conflicts = state.conflicts.length;
+  return state.records.length + ' records · ' + state.slots + ' slots · ' +
+    (conflicts === 0 ? 'no conflicts' : conflicts + ' conflict' + (conflicts === 1 ? '' : 's')) +
+    (state.capabilities.sessions ? ' · sessions live' : ' · sessions off');
+}
+
+/**
+ * A vault-relative markdown path the plugin is willing to *open*. Rejects
+ * absolute paths, traversal, URLs, backslashes, control characters, hidden
+ * segments and anything that is not a .md file. Opening still goes through the
+ * workspace, which can only reach files that already exist in this vault.
+ */
+function isOpenableVaultPath(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_VAULT_PATH_CHARS) return false;
+  if (value !== value.trim()) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\\]/.test(value)) return false;
+  if (value.startsWith('/') || value.includes('://') || value.includes('//')) return false;
+  if (!value.toLowerCase().endsWith('.md')) return false;
+  return value.split('/').every(segment =>
+    segment.length > 0 && segment !== '.' && segment !== '..' && !segment.startsWith('.'));
+}
+
+/**
+ * The vault handoff a message from the embedded page may request, or null when
+ * the message is anything else. Origin is checked by the caller against the one
+ * allowed origin; this checks the payload itself.
+ */
+function readOpenNoteMessage(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  if (data.type !== OPEN_NOTE_MESSAGE) return null;
+  if (!isOpenableVaultPath(data.path)) return null;
+  return { path: data.path };
+}
+
+/* ------------------------------------------------------------------ *
+ * Obsidian runtime. Only defined when the host API is present.
+ * ------------------------------------------------------------------ */
+
+let obsidian = null;
+try {
+  // Obsidian provides this module to plugins at load time; absent under tests.
+  obsidian = require('obsidian');
+} catch {
+  obsidian = null;
+}
+
+let AigentryWorkbenchPlugin = null;
+
+if (obsidian && obsidian.Plugin) {
+  const { ItemView, Notice, Plugin, PluginSettingTab, Setting, requestUrl } = obsidian;
+
+  /** The embedded workbench. Owns the frame, the guard and the status line. */
+  class AigentryWorkbenchView extends ItemView {
+    constructor(leaf, plugin) {
+      super(leaf);
+      this.plugin = plugin;
+      this.frame = null;
+      this.statusEl = null;
+      this.bodyEl = null;
+      this.allowedOrigin = null;
+      this.navigationBlocked = false;
+    }
+
+    getViewType() { return VIEW_TYPE; }
+    getDisplayText() { return VIEW_TITLE; }
+    getIcon() { return VIEW_ICON; }
+
+    async onOpen() {
+      const root = this.containerEl.children[1] ?? this.containerEl;
+      root.empty();
+      root.addClass('aigentry-view');
+
+      const header = root.createDiv({ cls: 'aigentry-header' });
+      header.createSpan({ cls: 'aigentry-title', text: VIEW_TITLE });
+      this.statusEl = header.createSpan({ cls: 'aigentry-status', text: 'Checking the local server…' });
+      const reload = header.createEl('button', { cls: 'aigentry-button', text: 'Reconnect' });
+      reload.addEventListener('click', () => { void this.mount(); });
+
+      this.bodyEl = root.createDiv({ cls: 'aigentry-body' });
+
+      // One guarded listener: a message is only ever acted on when it comes
+      // from the allowed loopback origin and matches the open-note shape.
+      this.registerDomEvent(window, 'message', event => this.onFrameMessage(event));
+      // The frame can be navigated by its own content without firing `load`
+      // (hash and history changes), so the origin is re-checked on a timer too.
+      this.registerInterval(window.setInterval(() => this.guardOrigin(), GUARD_INTERVAL_MS));
+
+      await this.mount();
+    }
+
+    async onClose() {
+      this.unmountFrame();
+    }
+
+    unmountFrame() {
+      if (this.frame) {
+        this.frame.remove();
+        this.frame = null;
+      }
+    }
+
+    setStatus(text, state) {
+      if (!this.statusEl) return;
+      this.statusEl.setText(text);
+      this.statusEl.dataset.state = state;
+    }
+
+    /** Probe the server, then mount the frame or explain why it is not mounted. */
+    async mount() {
+      this.unmountFrame();
+      this.navigationBlocked = false;
+      if (!this.bodyEl) return;
+      this.bodyEl.empty();
+
+      const parsed = parseLoopbackUrl(this.plugin.settings.serverUrl);
+      if (!parsed.ok) {
+        this.allowedOrigin = null;
+        this.setStatus('Server URL refused', 'error');
+        this.showMessage('This view only opens a fixed loopback address.', [parsed.reason,
+          'Set the URL in Settings → Community plugins → Aigentry workbench.']);
+        return;
+      }
+      this.allowedOrigin = parsed.origin;
+
+      this.setStatus('Connecting to ' + parsed.origin + ' …', 'pending');
+      const probe = await this.probe(parsed.origin);
+      if (!probe.ok) {
+        this.setStatus('Could not verify local server', 'error');
+        const lines = [probe.reason];
+        if (probe.refusedIPv4) {
+          lines.push(
+            'First check whether a service is already running on this port. Only if none is running, start aigentry manually.',
+            'Replace the example path with the absolute path to your existing private data directory.',
+            'aigentry start --data "/path/to/private-data" --port ' + parsed.port);
+        } else if (probe.unreachable) {
+          const host = new URL(parsed.origin).hostname;
+          if (host === '[::1]') lines.push('The bundled server listens only on IPv4 loopback.');
+          if (host === 'localhost') lines.push('Check whether localhost resolves to IPv4. The bundled server listens only on IPv4 loopback.');
+        }
+        this.showMessage('Could not verify aigentry at ' + parsed.origin, lines);
+        return;
+      }
+
+      this.setStatus(describeState(probe.state), 'ok');
+      const frame = this.bodyEl.createEl('iframe', { cls: 'aigentry-frame' });
+      frame.setAttr('sandbox', FRAME_SANDBOX);
+      frame.setAttr('referrerpolicy', 'no-referrer');
+      // Deny every powerful feature outright rather than relying on defaults.
+      frame.setAttr('allow', "camera 'none'; microphone 'none'; geolocation 'none'; usb 'none'");
+      frame.setAttr('title', VIEW_TITLE);
+      frame.addEventListener('load', () => this.guardOrigin());
+      frame.setAttr('src', parsed.url);
+      this.frame = frame;
+    }
+
+    /** Read-only contract probe. GET only: the view never writes through this path. */
+    async probe(origin) {
+      let response;
+      try {
+        response = await requestUrl({ url: origin + PROBE_PATH, method: 'GET', throw: false });
+      } catch (error) {
+        const { hostname, port } = new URL(origin);
+        const refusal = error?.code ?? error?.message;
+        const refused = refusal === 'ECONNREFUSED' || refusal === 'net::ERR_CONNECTION_REFUSED' ||
+          refusal === 'ERR_CONNECTION_REFUSED' || refusal === 'connect ECONNREFUSED 127.0.0.1:' + port;
+        const ipv4 = hostname === '127.0.0.1' || (hostname === 'localhost' && error?.address === '127.0.0.1');
+        const refusedIPv4 = refused && ipv4 && (error.address == null || error.address === '127.0.0.1') &&
+          (error.port == null || String(error.port) === port) && error.status == null && error.response == null;
+        return { ok: false, unreachable: true, refusedIPv4,
+          reason: refusedIPv4 ? 'The connection was refused.' : 'The request failed. Check the configured address and port.' };
+      }
+
+      try {
+        if (!Number.isInteger(response?.status) || response.status < 100 || response.status > 599) {
+          return { ok: false, reason: 'The server returned an invalid HTTP response.' };
+        }
+        if (response.status < 200 || response.status > 299) {
+          return { ok: false, reason: 'GET ' + PROBE_PATH + ' answered HTTP ' + response.status };
+        }
+        const state = typeof response.json === 'object' && response.json !== null
+          ? response.json
+          : JSON.parse(response.text);
+        if (!isStateShape(state)) return { ok: false, reason: 'That port answered, but not with the aigentry state contract' };
+        return { ok: true, state };
+      } catch {
+        return { ok: false, reason: 'The server did not return readable JSON.' };
+      }
+    }
+
+    showMessage(headline, lines) {
+      const box = this.bodyEl.createDiv({ cls: 'aigentry-empty' });
+      box.createEl('h3', { text: headline });
+      for (const line of lines) {
+        if (line) box.createEl('p', { text: line });
+      }
+      const retry = box.createEl('button', { cls: 'aigentry-button', text: 'Try again' });
+      retry.addEventListener('click', () => { void this.mount(); });
+    }
+
+    /**
+     * Refuse foreign navigation instead of following it. The frame is
+     * same-origin by sandbox, so its location is readable; a cross-origin
+     * document makes the read throw, which is itself the signal to unmount.
+     */
+    guardOrigin() {
+      if (!this.frame || !this.allowedOrigin || this.navigationBlocked) return;
+      let origin = null;
+      try {
+        const location = this.frame.contentWindow && this.frame.contentWindow.location;
+        origin = location ? location.origin : null;
+      } catch {
+        origin = 'blocked';
+      }
+      // about:blank is the frame before its first document; not yet a navigation.
+      if (origin === null || origin === 'null' || origin === this.allowedOrigin) return;
+      this.navigationBlocked = true;
+      this.unmountFrame();
+      this.bodyEl.empty();
+      this.setStatus('Foreign navigation blocked', 'error');
+      this.showMessage('The embedded page tried to leave ' + this.allowedOrigin + '.',
+        ['The frame was closed instead of following it. Nothing was loaded from that address.',
+          'Reconnect to load the local workbench again.']);
+      new Notice('Aigentry: foreign navigation blocked');
+    }
+
+    /** Vault handoff: open an existing note. Never reads or writes its contents. */
+    onFrameMessage(event) {
+      if (!this.allowedOrigin || event.origin !== this.allowedOrigin) return;
+      if (!this.frame || event.source !== this.frame.contentWindow) return;
+      const request = readOpenNoteMessage(event.data);
+      if (!request) return;
+      if (!this.plugin.settings.openNotesInVault) {
+        new Notice('Aigentry: opening notes in the vault is turned off');
+        return;
+      }
+      // openLinkText resolves inside this vault only and opens the file in a
+      // leaf; the plugin reads no bytes and sends nothing back.
+      void this.app.workspace.openLinkText(request.path, '', false);
+    }
+  }
+
+  /** Settings: one validated loopback URL and one vault-handoff switch. */
+  class AigentryWorkbenchSettingTab extends PluginSettingTab {
+    constructor(app, plugin) {
+      super(app, plugin);
+      this.plugin = plugin;
+    }
+
+    display() {
+      const { containerEl } = this;
+      containerEl.empty();
+
+      new Setting(containerEl)
+        .setName('Local server URL')
+        .setDesc('Loopback only: ' + LOOPBACK_HOSTS.join(', ') + ' with a port between ' +
+          MIN_PORT + ' and ' + MAX_PORT + '. The view refuses any other address.')
+        .addText(text => {
+          text.setPlaceholder(DEFAULT_SETTINGS.serverUrl)
+            .setValue(this.plugin.settings.serverUrl)
+            .onChange(async value => {
+              const parsed = parseLoopbackUrl(value.trim());
+              text.inputEl.toggleClass('aigentry-invalid', !parsed.ok);
+              text.inputEl.setAttr('aria-invalid', String(!parsed.ok));
+              if (!parsed.ok) {
+                // Nothing is saved until it is valid, so a half-typed URL can
+                // never become the mounted address.
+                text.inputEl.setAttr('title', parsed.reason);
+                return;
+              }
+              text.inputEl.setAttr('title', '');
+              this.plugin.settings.serverUrl = parsed.origin;
+              await this.plugin.saveSettings();
+            });
+        });
+
+      new Setting(containerEl)
+        .setName('Open notes in this vault')
+        .setDesc('When the workbench asks, open the matching note in a vault tab. ' +
+          'Note contents are never read or sent by this plugin.')
+        .addToggle(toggle => {
+          toggle.setValue(this.plugin.settings.openNotesInVault)
+            .onChange(async value => {
+              this.plugin.settings.openNotesInVault = value;
+              await this.plugin.saveSettings();
+            });
+        });
+    }
+  }
+
+  AigentryWorkbenchPlugin = class AigentryWorkbenchPlugin extends Plugin {
+    async onload() {
+      const loaded = sanitizeSettings(await this.loadData());
+      this.settings = loaded.settings;
+      for (const note of loaded.notes) new Notice('Aigentry: ' + note);
+
+      this.registerView(VIEW_TYPE, leaf => new AigentryWorkbenchView(leaf, this));
+      this.addRibbonIcon(VIEW_ICON, VIEW_TITLE, () => { void this.activateView(); });
+      this.addCommand({
+        id: 'open-aigentry-workbench',
+        name: 'Open ' + VIEW_TITLE,
+        callback: () => { void this.activateView(); },
+      });
+      this.addSettingTab(new AigentryWorkbenchSettingTab(this.app, this));
+    }
+
+    onunload() {
+      // Leaves are detached by Obsidian; the view's own onClose unmounts the frame.
+    }
+
+    async saveSettings() {
+      await this.saveData(this.settings);
+    }
+
+    /** Reveal the single workbench leaf, creating it in the main area if needed. */
+    async activateView() {
+      const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
+      const leaf = existing.length > 0 ? existing[0] : this.app.workspace.getLeaf('tab');
+      if (existing.length === 0) await leaf.setViewState({ type: VIEW_TYPE, active: true });
+      this.app.workspace.revealLeaf(leaf);
+    }
+  };
+
+  AigentryWorkbenchPlugin.AigentryWorkbenchView = AigentryWorkbenchView;
+  AigentryWorkbenchPlugin.AigentryWorkbenchSettingTab = AigentryWorkbenchSettingTab;
+}
+
+/* ------------------------------------------------------------------ *
+ * Exports. Obsidian accepts either `module.exports` or `module.exports.default`
+ * as the plugin class; the helpers ride along as properties so the offline
+ * tests can reach them without an Obsidian runtime.
+ * ------------------------------------------------------------------ */
+
+const api = {
+  VIEW_TYPE,
+  DEFAULT_PORT,
+  DEFAULT_SETTINGS,
+  LOOPBACK_HOSTS,
+  FRAME_SANDBOX,
+  OPEN_NOTE_MESSAGE,
+  parseLoopbackUrl,
+  sanitizeSettings,
+  isStateShape,
+  describeState,
+  isOpenableVaultPath,
+  readOpenNoteMessage,
+};
+
+if (AigentryWorkbenchPlugin) {
+  Object.assign(AigentryWorkbenchPlugin, api);
+  AigentryWorkbenchPlugin.default = AigentryWorkbenchPlugin;
+  module.exports = AigentryWorkbenchPlugin;
+} else {
+  module.exports = api;
+}

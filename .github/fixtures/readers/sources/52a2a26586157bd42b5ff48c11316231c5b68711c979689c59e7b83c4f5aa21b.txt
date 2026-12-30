@@ -1,0 +1,350 @@
+/**
+ * Aigentry desktop launcher (task #1366).
+ *
+ *   node apps/desktop/launcher.mjs [--port 7777] [--host 127.0.0.1]
+ *                                  [--server path] [--timeout 20000] [--no-open]
+ *
+ * One visible command that starts the local server, waits until it really
+ * answers the shared GET /api/state contract, and then opens the workbench in
+ * the user's browser. Nothing else:
+ *   - the server is a *foreground child* of this process. Its output goes to
+ *     this terminal, Ctrl-C stops it, and this process exits with the child's
+ *     exit code. There is no detached process, no daemon, no background
+ *     service and no restart loop;
+ *   - the address is loopback-only by construction. --host accepts the three
+ *     loopback literals and nothing else, so this launcher cannot publish the
+ *     server on a LAN interface;
+ *   - readiness is proven, not assumed: the browser is opened only after a 2xx
+ *     /api/state answer in the contract shape. A port that is silent, or busy
+ *     with something else, is reported as such;
+ *   - nothing is installed, downloaded or written. Node >= 18 builtins only, no
+ *     dependency.
+ *
+ * The server itself is owned by another author; this file only runs it. How it
+ * learns its address is therefore belt and braces: the --host/--port arguments
+ * *and* AIGENTRY_HOST/AIGENTRY_PORT/PORT in the environment are both passed, so
+ * either convention works. That assumption is the one thing to confirm against
+ * the server as delivered.
+ */
+
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Loopback literals only. No name is resolved, so no other host is reachable. */
+export const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '::1']);
+export const DEFAULT_PORT = 7777;
+export const DEFAULT_TIMEOUT_MS = 20000;
+const MIN_PORT = 1024;
+const MAX_PORT = 65535;
+const PROBE_PATH = '/api/state';
+const PROBE_INTERVAL_MS = 250;
+const PROBE_REQUEST_TIMEOUT_MS = 1500;
+const MAX_PROBE_BYTES = 8 * 1024 * 1024;
+const SHUTDOWN_GRACE_MS = 5000;
+
+/** Where the server is looked for when --server is not given, repo-root relative. */
+export const SERVER_CANDIDATES = Object.freeze([
+  'apps/server/server.mjs',
+  'apps/server/index.mjs',
+  'apps/server/main.mjs',
+  'apps/server/server.js',
+  'server/server.mjs',
+  'server.mjs',
+]);
+
+const HELP = `aigentry desktop launcher
+
+  node apps/desktop/launcher.mjs [options]
+
+  --port <1024-65535>   port for the local server (default ${DEFAULT_PORT}, or $AIGENTRY_PORT)
+  --host <host>         ${LOOPBACK_HOSTS.join(' | ')} (default 127.0.0.1)
+  --server <path>       server entry to run (default: first of ${SERVER_CANDIDATES.length} known paths, or $AIGENTRY_SERVER)
+  --timeout <ms>        how long to wait for /api/state (default ${DEFAULT_TIMEOUT_MS})
+  --no-open             start the server but do not open a browser
+  --help                print this and exit
+
+The server runs in the foreground. Ctrl-C stops it.`;
+
+/**
+ * Parse argv (the list after `node launcher.mjs`). Returns the resolved options
+ * together with every refusal found; the caller prints the refusals and exits
+ * rather than guessing what was meant.
+ */
+export function parseArgs(argv, env = {}) {
+  const options = {
+    port: DEFAULT_PORT,
+    host: '127.0.0.1',
+    server: typeof env.AIGENTRY_SERVER === 'string' && env.AIGENTRY_SERVER !== '' ? env.AIGENTRY_SERVER : null,
+    timeout: DEFAULT_TIMEOUT_MS,
+    open: true,
+    help: false,
+  };
+  const errors = [];
+
+  if (typeof env.AIGENTRY_PORT === 'string' && env.AIGENTRY_PORT !== '') {
+    const port = parsePort(env.AIGENTRY_PORT);
+    if (port === null) errors.push('AIGENTRY_PORT must be an integer between ' + MIN_PORT + ' and ' + MAX_PORT);
+    else options.port = port;
+  }
+
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    const value = () => argv[++index];
+    switch (argument) {
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      case '--no-open':
+        options.open = false;
+        break;
+      case '--port': {
+        const port = parsePort(value());
+        if (port === null) errors.push('--port must be an integer between ' + MIN_PORT + ' and ' + MAX_PORT);
+        else options.port = port;
+        break;
+      }
+      case '--host': {
+        const host = value();
+        if (!LOOPBACK_HOSTS.includes(host)) {
+          errors.push('--host must be one of ' + LOOPBACK_HOSTS.join(', ') + ' (this launcher is loopback-only)');
+        } else options.host = host;
+        break;
+      }
+      case '--server': {
+        const path = value();
+        if (typeof path !== 'string' || path === '') errors.push('--server needs a path');
+        else options.server = path;
+        break;
+      }
+      case '--timeout': {
+        const timeout = Number(value());
+        if (!Number.isInteger(timeout) || timeout < 1000 || timeout > 600000) {
+          errors.push('--timeout must be an integer between 1000 and 600000 milliseconds');
+        } else options.timeout = timeout;
+        break;
+      }
+      default:
+        errors.push('Unknown argument: ' + String(argument));
+    }
+  }
+  return { options, errors };
+}
+
+function parsePort(value) {
+  if (typeof value !== 'string' || !/^[0-9]{1,5}$/.test(value)) return null;
+  const port = Number(value);
+  return port >= MIN_PORT && port <= MAX_PORT ? port : null;
+}
+
+/** The browsable URL. IPv6 is bracketed; nothing else is ever formatted here. */
+export function buildUrl(host, port) {
+  const authority = host.includes(':') ? '[' + host + ']' : host;
+  return 'http://' + authority + ':' + port + '/';
+}
+
+/**
+ * The command that opens a URL in the user's default browser, per platform, as
+ * argv - never a shell string, so the URL cannot be interpreted as syntax.
+ * Returns null on a platform with no known handler.
+ */
+export function openCommand(platform, url) {
+  if (platform === 'darwin') return { command: 'open', args: [url] };
+  // rundll32 instead of `cmd /c start`: no shell, no quoting rules, no window.
+  if (platform === 'win32') return { command: 'rundll32', args: ['url.dll,FileProtocolHandler', url] };
+  if (platform === 'linux' || platform === 'freebsd' || platform === 'openbsd') {
+    return { command: 'xdg-open', args: [url] };
+  }
+  return null;
+}
+
+/**
+ * True only for a GET /api/state body in the shared contract shape - the same
+ * gate the Obsidian view applies. Duplicated on purpose: the three clients run
+ * in three runtimes (Node ESM, Obsidian CommonJS, browser) and sharing one
+ * module across them would mean a bundler, which the brief forbids.
+ */
+export function isStateShape(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (value.schemaVersion !== 1) return false;
+  if (typeof value.slots !== 'number' || !Number.isFinite(value.slots)) return false;
+  for (const key of ['records', 'conflicts', 'sessions', 'hosts', 'devices']) {
+    if (!Array.isArray(value[key])) return false;
+  }
+  const capabilities = value.capabilities;
+  if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) return false;
+  if (typeof capabilities.sessions !== 'boolean') return false;
+  return typeof value.storeId === 'string';
+}
+
+/** Resolve the server entry to an existing absolute file, or report the search. */
+export function resolveServerEntry(root, explicit, exists = existsSync) {
+  if (explicit) {
+    const path = isAbsolute(explicit) ? explicit : resolve(root, explicit);
+    if (!exists(path)) return { ok: false, reason: 'Server entry not found: ' + path };
+    return { ok: true, path };
+  }
+  for (const candidate of SERVER_CANDIDATES) {
+    const path = resolve(root, candidate);
+    if (exists(path)) return { ok: true, path };
+  }
+  return {
+    ok: false,
+    reason: 'No server entry found. Looked for:\n  ' + SERVER_CANDIDATES.map(c => resolve(root, c)).join('\n  ') +
+      '\nPass --server <path> to point at it.',
+  };
+}
+
+/** One /api/state probe. Resolves to a reason string instead of throwing. */
+function probeOnce(host, port) {
+  return new Promise(resolvePromise => {
+    const request = http.request({
+      host,
+      port,
+      path: PROBE_PATH,
+      method: 'GET',
+      timeout: PROBE_REQUEST_TIMEOUT_MS,
+      headers: { accept: 'application/json' },
+    }, response => {
+      const chunks = [];
+      let size = 0;
+      response.on('data', chunk => {
+        size += chunk.length;
+        if (size > MAX_PROBE_BYTES) {
+          request.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => {
+        const status = response.statusCode ?? 0;
+        if (status < 200 || status > 299) {
+          resolvePromise({ ok: false, reason: PROBE_PATH + ' answered HTTP ' + status });
+          return;
+        }
+        try {
+          const state = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (!isStateShape(state)) {
+            resolvePromise({ ok: false, reason: PROBE_PATH + ' answered, but not in the aigentry state contract shape' });
+            return;
+          }
+          resolvePromise({ ok: true, state });
+        } catch (error) {
+          resolvePromise({ ok: false, reason: PROBE_PATH + ' answered with invalid JSON: ' + error.message });
+        }
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error('request timed out')));
+    request.on('error', error => resolvePromise({ ok: false, reason: error.message }));
+    request.end();
+  });
+}
+
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+/** Poll until the server answers the contract, the deadline passes, or it exits. */
+async function waitForServer(host, port, timeoutMs, stillRunning) {
+  const deadline = Date.now() + timeoutMs;
+  let last = { ok: false, reason: 'no attempt made' };
+  while (Date.now() < deadline) {
+    if (!stillRunning()) return { ok: false, reason: 'the server process exited before it answered' };
+    last = await probeOnce(host, port);
+    if (last.ok) return last;
+    await sleep(PROBE_INTERVAL_MS);
+  }
+  return { ok: false, reason: 'timed out after ' + timeoutMs + 'ms (last: ' + last.reason + ')' };
+}
+
+async function main(argv, env, platform) {
+  const { options, errors } = parseArgs(argv, env);
+  if (options.help) {
+    console.log(HELP);
+    return 0;
+  }
+  if (errors.length > 0) {
+    for (const error of errors) console.error('error: ' + error);
+    console.error('\n' + HELP);
+    return 2;
+  }
+
+  const here = dirname(fileURLToPath(import.meta.url));
+  const root = resolve(here, '..', '..');
+  const entry = resolveServerEntry(root, options.server);
+  if (!entry.ok) {
+    console.error('error: ' + entry.reason);
+    return 2;
+  }
+
+  const url = buildUrl(options.host, options.port);
+  console.log('aigentry: starting ' + entry.path);
+  console.log('aigentry: address  ' + url + ' (loopback only)');
+
+  const child = spawn(process.execPath, [entry.path, '--host', options.host, '--port', String(options.port)], {
+    cwd: root,
+    // Inherited stdio is the point: the server is visible in this terminal.
+    stdio: 'inherit',
+    env: { ...env, AIGENTRY_HOST: options.host, AIGENTRY_PORT: String(options.port), PORT: String(options.port) },
+  });
+
+  let exited = null;
+  child.on('exit', (code, signal) => { exited = { code, signal }; });
+  child.on('error', error => {
+    console.error('error: could not start the server: ' + error.message);
+    exited = { code: 1, signal: null };
+  });
+
+  const stop = signal => {
+    if (exited === null) child.kill(signal);
+  };
+  process.on('SIGINT', () => stop('SIGINT'));
+  process.on('SIGTERM', () => stop('SIGTERM'));
+
+  const ready = await waitForServer(options.host, options.port, options.timeout, () => exited === null);
+  if (!ready.ok) {
+    console.error('error: the local server did not become ready: ' + ready.reason);
+    if (exited === null) {
+      child.kill('SIGTERM');
+      await Promise.race([new Promise(done => child.once('exit', done)), sleep(SHUTDOWN_GRACE_MS)]);
+      if (exited === null) child.kill('SIGKILL');
+    }
+    return 1;
+  }
+
+  console.log('aigentry: ready — ' + ready.state.records.length + ' records, ' +
+    ready.state.conflicts.length + ' conflicts, store ' + ready.state.storeId);
+
+  if (options.open) {
+    const opener = openCommand(platform, url);
+    if (!opener) console.log('aigentry: no known browser opener for ' + platform + ' — open ' + url + ' yourself');
+    else {
+      const result = spawn(opener.command, opener.args, { stdio: 'ignore' });
+      result.on('error', error => console.log('aigentry: could not open a browser (' + error.message + ') — open ' + url + ' yourself'));
+    }
+  } else {
+    console.log('aigentry: --no-open — open ' + url + ' yourself');
+  }
+
+  console.log('aigentry: serving in the foreground. Press Ctrl-C to stop.');
+  if (exited !== null) return exited.code ?? 0;
+  const result = await new Promise(done => child.once('exit', (code, signal) => done({ code, signal })));
+  if (result.signal) console.log('aigentry: server stopped (' + result.signal + ')');
+  return result.code ?? 0;
+}
+
+/** Only run when this file is the entry point, so tests can import the helpers. */
+function invokedDirectly() {
+  const entry = process.argv[1];
+  if (typeof entry !== 'string' || entry === '') return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
+  process.exitCode = await main(process.argv.slice(2), process.env, process.platform);
+}

@@ -6,6 +6,12 @@ import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
 // Explicit inventory. Never discover additional candidates from source.
+// It holds every file that a listed file loads, lazily or not: the `lib/` behind the thin
+// `bin/aigentry.js`, and the engine adapter that `modules/sync/journal.mjs` imports at
+// module scope. Without them a released copy cannot load its own entry or its journal.
+// Between the brackets there are only names, one per line, because
+// `tools/release/build-recovery.mjs` reads them as text. Keep the order of the existing
+// names: the digest of every earlier receipt depends on it.
 const inventory = [
   'apps/desktop/launcher.mjs',
   'apps/obsidian-plugin/main.js',
@@ -24,17 +30,16 @@ const inventory = [
   'apps/web/manifest.webmanifest',
   'apps/web/sw.js',
   'bin/aigentry.js',
-  // the shipped-set rule: the fourteen modules the re-homed entry loads. Under the current
-  // layout `bin/aigentry.js` is a thin front door, so without these the
-  // released copy has an entry that cannot load anything.
   'lib/backup.js',
   'lib/commands.js',
   'lib/compat.js',
+  'lib/context-select.js',
   'lib/context.js',
   'lib/install.js',
   'lib/journal.js',
   'lib/orchestrator.js',
   'lib/peer.js',
+  'lib/reason.js',
   'lib/registry.js',
   'lib/resolve.js',
   'lib/runtime.js',
@@ -42,6 +47,7 @@ const inventory = [
   'lib/telepty.js',
   'lib/terminal.js',
   'ecosystem.json',
+  'modules/context/select.mjs',
   'modules/installer/artifacts.mjs',
   'modules/installer/index.mjs',
   'modules/installer/plan.mjs',
@@ -58,11 +64,8 @@ const inventory = [
   'modules/permissions/mesh-evidence.mjs',
   'modules/recovery/backup.mjs',
   'modules/sync/device-cli.mjs',
-  // the packaging rule: `modules/sync/journal.mjs` imports `decideCommit` at module scope, and
-  // that import reaches the engine adapter. Measured, not assumed: a release built
-  // without these refuses to load `modules/sync/journal.mjs` at all
-  // (ERR_MODULE_NOT_FOUND on runtime/adapter/sync-state.mjs).
   'modules/sync/engine-artifact.mjs',
+  'modules/sync/engines-manifest.mjs',
   'modules/sync/device-client.mjs',
   'modules/sync/journal-lease.mjs',
   'modules/sync/journal.mjs',
@@ -77,12 +80,25 @@ const inventory = [
   'package.json',
   'shared/contracts/compat.cjs',
   'shared/contracts/components.json',
-  // The engine adapter closure of the modules above (the packaging rule).
+  'runtime/adapter/backup.mjs',
   'runtime/adapter/cli.mjs',
   'runtime/adapter/client.mjs',
   'runtime/adapter/records.mjs',
   'runtime/adapter/runtime.mjs',
+  'runtime/adapter/store.mjs',
   'runtime/adapter/sync-state.mjs',
+];
+/**
+ * The files this release ships for the first time. No earlier receipt holds any of them,
+ * so a receipt may lack them all. One that holds any of them must hold the whole inventory.
+ */
+const added = [
+  'lib/context-select.js',
+  'lib/reason.js',
+  'modules/context/select.mjs',
+  'modules/sync/engines-manifest.mjs',
+  'runtime/adapter/backup.mjs',
+  'runtime/adapter/store.mjs',
 ];
 /**
  * Files no historical receipt can contain, because the release did not ship them yet.
@@ -90,9 +106,9 @@ const inventory = [
  * damaged release and must not refuse verify or rollback — which is the only way back
  * from a bad upgrade. Every other inventory file must be present in a receipt.
  *
- * the packaging rule: the first six entries are the earlier device/peer groups; the rest are what
- * the shipped-set rule and the packaging rule added (the re-homed entry's `lib/`, the knowledge CLI, and the engine
- * adapter closure). Without them a pre-the shipped-set rule receipt stopped verifying at all.
+ * The first six entries are the device and peer files. The others are the knowledge CLI, the
+ * `lib/` files behind `bin/aigentry.js`, the engine files, and the files in `added`. Without
+ * these entries, a receipt from before those files were shipped would no longer verify.
  */
 const historical = new Set([
   'apps/server/device-sync.mjs',
@@ -122,7 +138,26 @@ const historical = new Set([
   'runtime/adapter/records.mjs',
   'runtime/adapter/runtime.mjs',
   'runtime/adapter/sync-state.mjs',
+  ...added,
 ]);
+/**
+ * The one earlier release that `digest` and `plan-update` can read as a source, so that a way
+ * back to it can be diagnosed. `held` names the historical files it already had; it lacks all
+ * the others. `install` and `update` never read it, and no plan calls it reversible.
+ */
+const prior = {
+  digest: '2c3bfbe256276bc3fbf40a7024676608742619a005a017805aef3ac8822c9fd9',
+  held: [
+    'apps/server/device-sync.mjs',
+    'modules/knowledge/cli.mjs',
+    'modules/sync/device-cli.mjs',
+    'modules/sync/device-client.mjs',
+    'modules/sync/journal-lease.mjs',
+    'modules/sync/local-device.mjs',
+    'modules/sync/peer-channel.mjs',
+  ],
+};
+const later = [...historical].filter(name => !prior.held.includes(name));
 const operator = 'modules/installer/local-release.mjs';
 const hash = data => createHash('sha256').update(data).digest('hex');
 const valid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -181,20 +216,28 @@ function stageFile(dir, data, mode) {
   }
 }
 
+// True if a source has no file that came after the prior release. An incomplete current source
+// can look like this too, so only the exact digest in snapshot() identifies the prior release.
+function hasNoLater(root) {
+  return later.every(name => !stat(join(root, name)));
+}
+
 function snapshot(root, mode = 'source') {
-  const sealed = mode !== 'source';
+  const sealed = mode === 'sealed' || mode === 'receipt';
+  if (mode === 'prior') check(hasNoLater(root));
   directory(root, false, sealed && 0o500);
   const dirs = new Set(['']);
   const files = new Map();
   let total = 0;
-  // Only receipts may omit historical groups. Preserve file order so
+  // Only receipts and the prior release may omit historical groups. Preserve file order so
   // verify() can compare the original digest against the receipt pin.
   for (const name of [...inventory, operator]) {
     const path = join(root, name);
     // A file the release never had has no directory either, so an omitted name is
-    // decided before its parents are required to exist (the packaging rule: `runtime/adapter/` is
-    // absent from every pre-the packaging rule receipt, and demanding it refused the whole release).
+    // decided before its parents are required to exist. For example, a release from before the
+    // engine adapter was shipped has no `runtime/adapter/`, and its receipt must still verify.
     if (mode === 'receipt' && historical.has(name) && !stat(path)) continue;
+    if (mode === 'prior' && later.includes(name)) continue;
     if (name === operator && !stat(path)) continue;
     let parent = '';
     for (const part of name.split('/').slice(0, -1)) {
@@ -217,6 +260,7 @@ function snapshot(root, mode = 'source') {
     const hasLocalDevice = files.has('modules/sync/local-device.mjs');
     check(hasLocalDevice === files.has('modules/sync/device-cli.mjs'));
     check(!hasLocalDevice || hasLease);
+    check(!added.some(name => files.has(name)) || inventory.every(name => files.has(name)));
     for (const dir of dirs) {
       for (const item of fs.readdirSync(join(root, dir))) {
         const name = join(dir, item);
@@ -227,11 +271,17 @@ function snapshot(root, mode = 'source') {
   const pkg = JSON.parse(files.get('package.json'));
   check(pkg.name === '@dmsdc-ai/aigentry' && pkg.bin?.aigentry === 'bin/aigentry.js');
   const digest = hash(JSON.stringify([...files].map(([name, data]) => [name, hash(data)])));
-  return { dirs, files, digest, version: pkg.version };
+  check(mode !== 'prior' || digest === prior.digest);
+  return { dirs, files, digest, version: pkg.version, mode };
 }
 
+// The rank says which stored data a task store can read. A different store may
+// replace the active one only if its rank is the same or higher.
 // Rank 1 preserves own __proto__ keys during canonicalization. Rank 2 also
-// preserves editor intent and the original body during compaction.
+// preserves editor intent and the original body during compaction. Rank 3 also
+// reads the editor evidence of paired devices.
+// A rank does not cover `decision-link` records or integers beyond the exact range.
+// The two sets after the table name the stores that differ there.
 const storeReaders = new Map([
   ['90e9f6dba3c659da633a5aabebbb43f51b2957ede60ab0a73e8025f47973c790', 0],
   ['f144e4f306cc86e5b76fee875e79c57b2516e78cab943385cd205f45a5302774', 1],
@@ -239,16 +289,28 @@ const storeReaders = new Map([
   ['2021e64da460095a5c8f6ec551259ee681bf65eee0620891fee9c1ee94fc1653', 2],
   ['2258f71321f49a1772d3fb8f9ef4f2dd2f032755cd70257311fb8fb89c17b79e', 3],
   ['601036a0db5de2ef107bd7e813dc2bb2d39c19f46099d0f1b4ad6254cf50b50e', 3],
-  // Rank 3 continued. These three read exactly what the row above reads. The
-  // first refuses, on the way in, an integer that cannot be carried exactly —
-  // a narrower writer, not a narrower reader — and the other two differ from
-  // it only in comments. A digest the table does not know is refused and
-  // rolled back, so a copy that is only commented differently must still be
-  // listed: the table is about bytes, and a comment is bytes.
+  // The next four rows are one program and differ only in comments. The table
+  // compares bytes and refuses a digest it does not know, so each copy has a row.
   ['2c99d70d4b9304d7a4ba5e464797ad5164f7280cd37aaf0b38160742abbbf4b4', 3],
   ['0d3eff9d55a83f4a87052a0bba24f51866be1a0e14888a4af9cd9997a4cd8c80', 3],
   ['78dfb78442c170f04a8dd1870521de4bff6de283f13f9988e011696c2793cd83', 3],
-  ['92039a5d3bb092d761cc96be39ee452d07dde59ae65f69409dcdf594c12c7ea1', 3]
+  ['92039a5d3bb092d761cc96be39ee452d07dde59ae65f69409dcdf594c12c7ea1', 3],
+  // Unlike the four copies above, this store reads integers beyond the exact range in old data.
+  // It refuses to write new ones, but unchanged saved edits in a sync journal can keep theirs.
+  ['169459d39517867a6a324cc025f688c95e214e66616eac68d2f2b2d815d7df48', 3]
+]);
+// These refuse a whole folder if it holds an integer beyond the exact range.
+const exactReaders = new Set([
+  '2c99d70d4b9304d7a4ba5e464797ad5164f7280cd37aaf0b38160742abbbf4b4',
+  '0d3eff9d55a83f4a87052a0bba24f51866be1a0e14888a4af9cd9997a4cd8c80',
+  '78dfb78442c170f04a8dd1870521de4bff6de283f13f9988e011696c2793cd83',
+  '92039a5d3bb092d761cc96be39ee452d07dde59ae65f69409dcdf594c12c7ea1',
+]);
+// These read `decision-link` records. The others refuse a whole folder that holds one.
+// A new store that reads them needs an entry here as well as a row in the table.
+const linkReaders = new Set([
+  ...exactReaders,
+  '169459d39517867a6a324cc025f688c95e214e66616eac68d2f2b2d815d7df48',
 ]);
 function compatibleStore(active, proposed) {
   const before = active.files.get('modules/tasks/store.mjs');
@@ -258,6 +320,22 @@ function compatibleStore(active, proposed) {
   const from = storeReaders.get(hash(before));
   const to = storeReaders.get(hash(after));
   return from !== undefined && to !== undefined && to >= from;
+}
+// Names the kinds of data that can make a folder unreadable after a permitted change
+// of store. This operator never opens user data, so it cannot tell whether a folder
+// holds them.
+function unreadable(from, to) {
+  if (!compatibleStore(from, to)) return [];
+  const [before, after] = [from, to].map(tree => hash(tree.files.get('modules/tasks/store.mjs')));
+  const kinds = [];
+  if (linkReaders.has(before) && !linkReaders.has(after)) kinds.push('decision-link');
+  if (!exactReaders.has(before) && exactReaders.has(after)) kinds.push('large-integer');
+  return kinds;
+}
+// The result field for these kinds. A way without any is left out, and so is an empty field.
+function unchecked(ways) {
+  const named = Object.entries(ways).filter(([, kinds]) => kinds.length);
+  return named.length ? { unchecked: Object.fromEntries(named) } : {};
 }
 
 function publish(releases, source) {
@@ -382,7 +460,7 @@ function operate(action, values, source) {
     function recheckPins() {
       phase = 'update integrity';
       ancestors(values.source);
-      check(snapshot(values.source).digest === digest);
+      check(snapshot(values.source, source.mode).digest === digest);
       ancestors(prefix);
       for (const dir of [prefix, bin, share]) directory(dir);
       for (const dir of [root, releases, receipts]) directory(dir, false, 0o700);
@@ -399,14 +477,19 @@ function operate(action, values, source) {
       if (plan || update) {
         const forward = compatibleStore(active, source);
         const rollback = compatibleStore(source, active);
-        const reversible = forward && rollback;
+        const reversible = source.mode === 'source' && forward && rollback;
         if (plan) {
           // Advisory only. A later update must validate again under the lock.
           const dest = join(releases, digest);
-          if (stat(dest)) check(snapshot(dest, 'sealed').digest === digest);
+          // A published copy of the prior release lacks files that a sealed one must have.
+          const published = source.mode === 'prior' ? 'receipt' : 'sealed';
+          if (stat(dest)) check(snapshot(dest, published).digest === digest);
           recheckPins();
           if (!reversible) process.exitCode = 1;
-          return { currentDigest: current.digest, digest, forward, rollback, reversible, changed: false };
+          return {
+            currentDigest: current.digest, digest, forward, rollback, reversible, changed: false,
+            ...unchecked({ forward: unreadable(active, source), rollback: unreadable(source, active) }),
+          };
         }
         phase = 'task store compatibility';
         check(reversible);
@@ -455,6 +538,13 @@ function operate(action, values, source) {
       check(compatibleStore(active, candidate));
       phase = 'previous digest pin';
     }
+    // Worked out before the launcher changes. Afterwards it is only copied to the result.
+    let notice = {};
+    if (action === 'rollback') {
+      notice = unchecked({ rollback: unreadable(active, candidate) });
+    } else if (active) {
+      notice = unchecked({ forward: unreadable(active, candidate), rollback: unreadable(candidate, active) });
+    }
     const bytes = launcher(releases, next);
     const temp = stageFile(bin, bytes, 0o500);
     try {
@@ -469,7 +559,7 @@ function operate(action, values, source) {
         // link(2) fails atomically if any directory entry won the race.
         fs.linkSync(temp, target);
       }
-      return { digest: next.digest, receipt: next.id, changed: true, ...health };
+      return { digest: next.digest, receipt: next.id, changed: true, ...health, ...notice };
     } finally {
       if (stat(temp)) fs.unlinkSync(temp);
     }
@@ -516,7 +606,8 @@ function main() {
       check(!(values.source + '/').startsWith(values.prefix + '/'));
     }
     phase = 'source inventory';
-    source = snapshot(values.source);
+    const inspect = measure || action === 'plan-update';
+    source = snapshot(values.source, inspect && hasNoLater(values.source) ? 'prior' : 'source');
     if (measure) return { digest: source.digest, files: source.files.size };
     phase = 'digest pin';
     check(source.digest === values.digest);

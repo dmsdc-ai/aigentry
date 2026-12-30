@@ -5,29 +5,24 @@
  *   import { detectHost, hostRecords, HOSTS } from './hosts.mjs';
  *   const host = detectHost(collectEvidence());   // { id, name, state, capabilities, ... }
  *
- * ── Feasibility record (HARD RULE, AGENTS.md "기능 구현 전 실현 가능성 조사") ──────
- * Investigated 2026-12-15 inside this very worker sandbox, offline, read-only.
+ * ── Detection rules ───────────────────────────────────────────────────────────
+ * Detection only observes this process. It runs no program.
  *
  * 1. Environment-variable host identification is the mechanism every terminal
  *    documents for this purpose, and it needs no privilege beyond reading the
- *    process environment. Confirmed 🟢 for the generic hosts below.
- * 2. Observed on this machine (`env` name dump, see the task report): TERM=dumb,
- *    no TERM_PROGRAM, no TMUX or STY, no PASEO, CMUX or ATERM variable, stdin and
- *    stdout are not TTYs, CLAUDE_CODE_SESSION_ATTENDED=0, SANDBOX_RUNTIME=1.
- *    So on this host the honest result is "no terminal host confirmed", and every
- *    session action is refused — that outcome is the detector working, not failing.
- * 3. `paseo` and `cmux` executables do exist on PATH here (/opt/homebrew/bin).
- *    That witnesses installation only; it is not evidence of running *inside*
- *    either one, so it is never used for detection. Probing them by execution is
- *    outside this task's authority ("no daemon commands now", "no arbitrary
- *    commands"), so it was not attempted.
- * 4. Paseo, Orca Herdr T3 cmux and aterm publish no environment-marker contract
- *    that could be verified from the evidence available to this worker. Their
- *    descriptors below are therefore `confidence: 'unconfirmed'`: matching one
- *    yields state 'unverified', never 'confirmed', and never a session capability.
- *    Judgment for those three: 🟠 verification required — resolved honestly by
- *    requiring an explicitly bound adapter (sessions.mjs) instead of guessing.
- * 5. Privacy/security review: only the allow-listed names in evidence.mjs are read
+ *    process environment. It covers the generic hosts below.
+ * 2. When none of the allow-listed variables is a host marker, the result is the
+ *    `unknown` host with state 'absent', and every session action is refused.
+ *    That outcome is the detector working, not failing.
+ * 3. A `paseo` or `cmux` executable on PATH witnesses installation only. It is not
+ *    evidence of running *inside* either one, so it is never used for detection,
+ *    and neither program is run to find out.
+ * 4. Paseo, cmux and aterm publish no environment-marker contract that has been
+ *    verified. Their descriptors below are therefore `confidence: 'unconfirmed'`:
+ *    matching one yields state 'unverified', never 'confirmed', and never a session
+ *    capability. A session needs an explicitly bound adapter (sessions.mjs); the
+ *    host is never guessed.
+ * 5. Privacy and security: only the allow-listed names in evidence.mjs are read
  *    and only {id, name, state, capabilities} leaves this module, so no environment
  *    value — proxy credential, token or path — can reach a response or a log.
  *
@@ -55,8 +50,8 @@ const program = (evidence, name) => evidence.termProgram === name;
  *
  * `confidence`:
  *   'documented'   — the marker is the host's own published identification variable.
- *   'unconfirmed'  — plausible marker for a host whose contract this worker could
- *                    not verify; a match is reported but never treated as confirmed.
+ *   'unconfirmed'  — plausible marker for a host whose contract is not
+ *                    verified; a match is reported but never treated as confirmed.
  */
 export const HOSTS = Object.freeze([
   {

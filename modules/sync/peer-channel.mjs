@@ -102,10 +102,16 @@ function deadline() {
 // one interrupt for both waits, with no timer until start takes ownership.
 function watchExchange(pass, fresh) {
   let timer, interrupted = false;
+  // Own a handle only while it is pending. Forget it before clearing it.
+  function disarm() {
+    const pending = timer;
+    timer = undefined;
+    if (pending !== undefined) clearTimeout(pending);
+  }
   const interrupt = new Promise(resolve => {
     pass.cancel = () => {
       interrupted = true;
-      clearTimeout(timer);
+      disarm();
       // Resolve even if exchange synchronously stops the device and throws
       // before wait() can attach its handlers. Null cannot be a signed frame.
       resolve(null);
@@ -114,14 +120,20 @@ function watchExchange(pass, fresh) {
   pass.arm = () => {
     const left = fresh.remaining();
     if (!(left > 0)) pass.cancel();
-    else timer = setTimeout(pass.cancel, Math.ceil(left));
+    else {
+      const { cancel } = pass;
+      timer = setTimeout(() => {
+        timer = undefined; // It fired, so there is nothing left to clear.
+        cancel();
+      }, Math.ceil(left));
+    }
   };
   if (pass.automatic) pass.arm();
   return {
     wait: reply => Promise.race([reply, interrupt]),
     live: () => !interrupted,
     dispose() {
-      clearTimeout(timer);
+      disarm();
       pass.arm = pass.cancel = undefined;
     },
   };

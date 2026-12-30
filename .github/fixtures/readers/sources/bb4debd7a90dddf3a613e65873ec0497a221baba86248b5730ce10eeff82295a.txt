@@ -1,0 +1,260 @@
+/**
+ * Journal adapter: durable task store  <->  replica coordinator (task #1367).
+ *
+ * The coordinator in ./replica.mjs needs an injected store with
+ *   read()      -> last durably committed document (or null)
+ *   commit(doc) -> durability token (non-empty string)
+ * The durable store in ../tasks/store.mjs instead offers
+ *   apply(change) -> receipt   and   snapshot()
+ * over an append-only sequence of immutable change slots keyed by
+ * (source, kind, id). This module is the only bridge between the two.
+ *
+ * Contract honoured here:
+ *  - a document is "committed" only after store.apply() reports a durable,
+ *    non-duplicate, applied receipt; the token is a reference to that receipt;
+ *  - coordinator metadata lives in its own store directory under the single
+ *    reserved record current/note/1 - any other record in that directory means
+ *    the directory is shared with real task data and the journal refuses to open;
+ *  - the per-commit changeId is opaque and derived from the stable canonical
+ *    JSON of the document plus its seq, so an identical document at an identical
+ *    seq always maps to the same immutable slot;
+ *  - a head revision that moved under us, or a seq that does not advance, is
+ *    rejected: no stale, replayed or duplicate write can reach the store;
+ *  - a durability token stays resolvable after a restart. The token is derived
+ *    from the committed slot (its number and the first 16 hex of its body
+ *    digest), so `receipt(token)` answers from the in-memory receipts of this
+ *    handle when it has them and otherwise rebuilds the receipt from the
+ *    durable, digest-checked slot itself. An ack handed to a client before a
+ *    restart is therefore still verifiable after it - which is the only point
+ *    at which a durability proof is worth anything.
+ *
+ * Offline and in-process only: no network, no devices, no deployment. The
+ * document is written through to the store verbatim (no silent coercion), so a
+ * non-JSON value fails fast inside the store's own canonical() check.
+ */
+
+import { createHash } from 'node:crypto';
+import { openStore } from '../tasks/store.mjs';
+import { createCoordinator, __internals } from './replica.mjs';
+
+const { canonical } = __internals;
+
+/** The one record the journal is allowed to own. */
+const META = Object.freeze({ source: 'current', kind: 'note', id: '1' });
+const LAYOUT = 1;
+
+/** Field names that must never be persisted, compared ignoring case/_/-. */
+const FORBIDDEN = Object.freeze([
+  'privatekey', 'secretkey', 'secret', 'password', 'passphrase',
+  'apikey', 'accesstoken', 'refreshtoken', 'credential', 'credentials',
+]);
+
+/** Shape of a durability token: `receipt:<slot>:<first 16 hex of the body digest>`. */
+const TOKEN = /^receipt:([1-9]\d{0,15}):([a-f0-9]{16})$/;
+
+const isMeta = (record) => record.source === META.source && record.kind === META.kind && record.id === META.id;
+
+/** The durability token of a receipt. One token per committed slot. */
+const tokenFor = (receipt) => `receipt:${receipt.slot}:${receipt.digest.slice(0, 16)}`;
+
+/**
+ * The receipt of an already committed slot, rebuilt field by field exactly as
+ * store.apply() returned it. The slot it is rebuilt from has already been
+ * re-read and digest-checked by the store's own replay, so `durable` is a fact
+ * about the slot and not an assumption about this process.
+ */
+const receiptFromSlot = (slot) => Object.freeze({
+  changeId: slot.changeId,
+  source: slot.source,
+  kind: slot.kind,
+  id: slot.id,
+  base: slot.base,
+  status: slot.status,
+  revision: slot.revision,
+  head: slot.head,
+  slot: slot.slot,
+  digest: slot.digest,
+  durable: true,
+  duplicate: false,
+});
+
+/** Opaque, deterministic id for one document version. */
+function changeIdFor(seq, doc) {
+  const hash = createHash('sha256').update(`journal.meta.v${LAYOUT}\n${seq}\n${canonical(doc)}`).digest('hex');
+  return `j${LAYOUT}.${seq}.${hash.slice(0, 32)}`;
+}
+
+/** Defence in depth: the journal never persists key- or credential-like fields. */
+function assertNoCredentials(value, path = 'doc', depth = 0) {
+  if (depth > 32) throw new Error('journal: document nested too deeply');
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertNoCredentials(item, `${path}[${index}]`, depth + 1));
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN.includes(key.toLowerCase().replace(/[_-]/g, ''))) {
+      throw new Error(`journal: refusing to store credential-like field ${path}.${key}`);
+    }
+    assertNoCredentials(value[key], `${path}.${key}`, depth + 1);
+  }
+}
+
+/**
+ * Open the coordinator's metadata journal on its own store directory.
+ * Returns a read()/commit(doc) handle usable as createCoordinator({ store }).
+ */
+export function openJournal(directory) {
+  const store = openStore(directory);
+  const receipts = new Map();
+  let head = 0;      // revision of the reserved record as last observed by us
+  let lastSeq = -1;  // seq of the last document we durably committed or read
+
+  /** The reserved record, proving the directory holds metadata only. */
+  function reserved() {
+    const records = store.snapshot().records;
+    const foreign = records.filter((record) => !isMeta(record));
+    if (foreign.length > 0) {
+      throw new Error(`journal: metadata directory is not isolated (${foreign.length} foreign record(s))`);
+    }
+    return records.find(isMeta) ?? null;
+  }
+
+  /** Shape of the reserved record, checked identically on open and on read. */
+  function reservedBody(record) {
+    const body = record.body;
+    if (!body || body.layout !== LAYOUT || !body.doc || typeof body.doc !== 'object') {
+      throw new Error('journal: reserved metadata record has an unknown layout');
+    }
+    if (body.seq !== body.doc.seq) {
+      throw new Error('journal: reserved metadata record disagrees with its document seq');
+    }
+    return body;
+  }
+
+  function read() {
+    const record = reserved();
+    if (!record) {
+      head = 0;
+      lastSeq = -1;
+      return null;
+    }
+    const body = reservedBody(record);
+    head = record.revision;
+    lastSeq = body.seq;
+    return structuredClone(body.doc);
+  }
+
+  function commit(doc) {
+    if (!doc || typeof doc !== 'object' || !Number.isInteger(doc.seq)) {
+      throw new Error('journal: commit requires a document with an integer seq');
+    }
+    if (doc.seq <= lastSeq) {
+      throw new Error(`journal: refusing stale or duplicate write (seq ${doc.seq} <= committed ${lastSeq})`);
+    }
+    assertNoCredentials(doc);
+
+    const observed = reserved()?.revision ?? 0;
+    if (observed !== head) {
+      throw new Error(`journal: concurrent write rejected, head moved ${head} -> ${observed}`);
+    }
+
+    const applied = store.apply({
+      changeId: changeIdFor(doc.seq, doc),
+      source: META.source,
+      kind: META.kind,
+      id: META.id,
+      base: head,
+      body: { layout: LAYOUT, seq: doc.seq, doc },
+    });
+    if (applied.status !== 'applied' || applied.durable !== true || applied.duplicate !== false) {
+      throw new Error(
+        `journal: durable apply refused (status ${applied.status}, durable ${applied.durable}, ` +
+        `duplicate ${applied.duplicate}, store head ${applied.head})`,
+      );
+    }
+
+    // Past this point, and only past this point, the document is committed.
+    head = applied.revision;
+    lastSeq = doc.seq;
+    const token = tokenFor(applied);
+    receipts.set(token, applied);
+    return token;
+  }
+
+  /**
+   * Resolve a durability token handed out in an ack back to its receipt.
+   *
+   * Tokens this handle issued are answered from memory; any other token is
+   * resolved from the durable slots, so an ack that was issued before a restart
+   * still resolves afterwards. A token is accepted only when the slot it names
+   * is an applied slot of the reserved metadata record whose recorded digest
+   * starts with the token's digest prefix - anything else (an unknown slot, a
+   * foreign record, a conflict slot, a mismatched or malformed token) is not a
+   * token this journal issued and resolves to null rather than to a guess.
+   *
+   * Reading the slots can throw if the store itself refuses to replay: a
+   * corrupt or tampered journal is a hard failure here too, never a null.
+   */
+  function receipt(token) {
+    const known = receipts.get(token);
+    if (known) return known;
+    const parsed = typeof token === 'string' ? TOKEN.exec(token) : null;
+    if (!parsed) return null;
+    const number = Number(parsed[1]);
+    const slot = store.snapshot().history.find((entry) => entry.slot === number);
+    if (!slot || !isMeta(slot) || slot.status !== 'applied') return null;
+    if (typeof slot.digest !== 'string' || slot.digest.slice(0, 16) !== parsed[2]) return null;
+    return receiptFromSlot(slot);
+  }
+
+  // Sequence is encoded in the immutable change ID, independent of slot number.
+  function tokenForSeq(seq) {
+    if (!Number.isSafeInteger(seq) || seq < 1 || seq > lastSeq) return null;
+    const prefix = `j${LAYOUT}.${seq}.`;
+    const matches = store.snapshot().history.filter(entry =>
+      isMeta(entry) && entry.status === 'applied' && entry.changeId.startsWith(prefix)
+      && /^[0-9a-f]{32}$/.test(entry.changeId.slice(prefix.length)));
+    return matches.length === 1 ? tokenFor(matches[0]) : null;
+  }
+
+  // Fail fast on open: a directory shared with real task data, or a reserved
+  // record we do not understand, is refused here - before any read() or any
+  // write can touch it. Opening is a hard refusal, not a deferred one.
+  const onOpen = reserved();
+  if (onOpen) reservedBody(onOpen);
+
+  return Object.freeze({
+    dir: store.dir,
+    read,
+    commit,
+    head: () => head,
+    seq: () => lastSeq,
+    receipt,
+    tokenForSeq,
+    store,
+  });
+}
+
+/**
+ * Coordinator wired to a durable journal. `dir` must be the metadata-only
+ * directory, never the directory holding real task/note records.
+ *
+ * Boot-time identities are attached, not re-approved: attachIdentity() enrols an
+ * unknown device exactly as registerDevice() does, but for a device that already
+ * exists in the durable document it only re-attaches the in-memory verifier and
+ * preserves the persisted admission status. A routine restart therefore cannot
+ * silently turn a revoked device back into an approved one; clearing a revocation
+ * stays an explicit registerDevice() plus a reviewed recoverDevice() decision.
+ *
+ * A coordinator opened on a journal that still holds queued offline edits boots
+ * offline (see replica.mjs, persistence fix 10): the caller reflushes the queue
+ * with coordinator.reconnect(), which is also what puts it back online. The acks
+ * that reflush emits resolve through journal.receipt() across later restarts.
+ */
+export function createJournaledCoordinator({ dir, identities = [] } = {}) {
+  const journal = openJournal(dir);
+  const coordinator = createCoordinator({ store: journal });
+  for (const identity of identities) coordinator.attachIdentity(identity);
+  return { coordinator, journal };
+}

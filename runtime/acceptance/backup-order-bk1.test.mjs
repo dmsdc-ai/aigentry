@@ -38,6 +38,14 @@ const SCRATCH = fs.mkdtempSync(
 let counter = 0;
 const spot = (label) => path.join(SCRATCH, `${label}-${counter++}`);
 
+/**
+ * The offline window these cases hold, and what each source held inside it.
+ * Without them the module refuses every copy, and "nothing was published"
+ * would say nothing about the order of the judgement and the copy.
+ */
+const PINNED = new Map();
+const held = (source) => ({ window: 'case:bk1', sourceState: PINNED.get(source) });
+
 /** A dense store with three applied changes. */
 function denseStore() {
   const directory = spot('source');
@@ -48,6 +56,8 @@ function denseStore() {
       body: { title: `one-${n}` }
     });
   }
+  const { slots, bytes } = store.snapshot();
+  PINNED.set(directory, { slots, bytes });
   return directory;
 }
 
@@ -68,7 +78,9 @@ test('bk1 a judgement that cannot be reached leaves nothing published', async ()
   const destination = spot('unjudged');
 
   await assert.rejects(
-    () => backupStore({ source, destination, artifact: WRONG_ARTIFACT, intent: 'fresh' })
+    () => backupStore({
+      source, destination, artifact: WRONG_ARTIFACT, intent: 'fresh', ...held(source)
+    })
   );
 
   const after = published(destination);
@@ -88,10 +100,13 @@ test('bk1 a refused destination gains nothing, not even a copy later removed', a
   fs.writeFileSync(path.join(destination, 'tenant.txt'), 'not mine\n', { mode: 0o600 });
 
   const before = published(destination);
-  const state = await backupStore({ source, destination, artifact: ARTIFACT, intent: 'fresh' });
+  const state = await backupStore({
+    source, destination, artifact: ARTIFACT, intent: 'fresh', ...held(source)
+  });
 
   assert.equal(state.state, 'refused');
   assert.equal(state.verified, false);
+  assert.equal(state.reason, 'destination_not_empty');
   const after = published(destination);
   assert.deepEqual(after.entries, before.entries,
     'a refused request added a name under the destination');
@@ -107,7 +122,8 @@ test('bk1 a cancelled request publishes no name at all', async () => {
   controller.abort();
 
   const state = await backupStore({
-    source, destination, artifact: ARTIFACT, intent: 'fresh', signal: controller.signal
+    source, destination, artifact: ARTIFACT, intent: 'fresh', signal: controller.signal,
+    ...held(source)
   });
 
   assert.equal(state.state, 'cancelled');
@@ -120,7 +136,9 @@ test('bk1 a judgement that passes still publishes, and is verified', async () =>
   const source = denseStore();
   const destination = spot('verified');
 
-  const state = await backupStore({ source, destination, artifact: ARTIFACT, intent: 'fresh' });
+  const state = await backupStore({
+    source, destination, artifact: ARTIFACT, intent: 'fresh', ...held(source)
+  });
 
   assert.equal(state.state, 'verified');
   assert.equal(state.verified, true);

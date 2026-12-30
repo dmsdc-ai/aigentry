@@ -1,0 +1,93 @@
+suite	evidence	unit	id	count	a pass shows
+store	native	case	cases	5	WIN-NATIVE cases: what Windows itself answers
+store	native	check	no numeric owner	1	process.getuid is absent, and Node reports one uid for our directory and the system directory
+store	native	check	run root has its real owner	1	the private directory belongs to the identity this process makes files as
+store	native	check	store root has its real owner	1	the directory the captured code made over the model really belongs to that identity too
+store	native	check	system directory has another owner	1	control: the owner check can tell owners apart
+store	native	check	0700 is not kept	1	mkdir and chmod with 0700 leave the same bits as 0777
+store	native	check	0700 sets no access rule	1	mkdir and chmod with 0700 leave the same access rules as 0777
+store	native	check	run root is owner-only by its rules	1	only its owner, SYSTEM and Administrators may open the private directory
+store	native	check	store root is owner-only by its rules	1	the same for the directory the captured code made
+store	native	check	system directory is open to others	1	control: the access check can find an open directory
+store	native	check	directory fchmod is refused	1	Windows answers EPERM
+store	native	check	directory fsync is refused	1	Windows answers EPERM: no directory entry is shown to be durable
+store	native	check	file fsync is accepted	1	Windows flushes the bytes of a new file
+store	native	check	receipt without a directory flush	1	Windows refused both directory flushes behind a receipt that exists only over the model
+store	native	check	receipt with a file flush	1	Windows accepted the flush of the stored bytes behind that receipt
+store	native	check	as it is: create is refused at the directory mode	1	the unmodified store cannot create a store on Windows
+store	native	check	as it is: nothing is stored	1	and it leaves no slot
+store	native	check	as it is: open is refused without a numeric owner	1	the unmodified store cannot open one either
+store	modelled	case	cases	124	cases marked [POSIX model]: the captured logic, not Windows
+store	modelled	check	CH-OPEN-01 root mode	1	the captured code asks for 0700
+store	modelled	check	CH-OPEN-01 root owner	1	the root was made through the model by the acting modelled user
+store	modelled	check	CH-OPEN-07 loosened root refused	1	the captured code refuses a root with mode 0755
+store	modelled	check	CH-APPLY-01 receipt says durable	1	the captured code reports durable: true; no statement about Windows
+store	modelled	check	CH-APPLY-02 receipt after the stored bytes	1	the bytes are stored when the receipt is returned; not that they are durable
+store	modelled	check	CH-APPLY-02 entry and slot modes	1	the captured code asks for 0600 and 0700
+store	modelled	check	CH-CONFLICT-01 receipt says durable	1	the captured code reports durable: true; no statement about Windows
+store	modelled	check	CH-COMPACT-01 result says durable	1	the captured code reports durable: true; no statement about Windows
+store	modelled	check	CH-CORRUPT-08 loosened entry refused	1	the captured code refuses an entry with mode 0644
+store	modelled	check	control: foreign owner refused	1	the captured code refuses a root another modelled user made
+store	modelled	check	control: its own owner accepted	1	the same root opens for the user who made it
+store	modelled	check	control: unrecorded owner refused	1	a directory made behind the model belongs to nobody
+store	modelled	check	control: loose mode refused	1	the captured code refuses a root with mode 0750
+store	modelled	check	control: altered bytes not bound	1	a copy that differs by one byte does not get the model
+http	native	case	cases	5	WIN-NATIVE cases: what Windows itself answers
+http	native	check	HYG run root is owner-only	1	the harness case asks the real owner and access rules, not the model
+http	native	check	no numeric owner	1	process.getuid is absent, and Node reports one uid for our directory and the system directory
+http	native	check	run root has its real owner	1	the private directory belongs to the identity this process makes files as
+http	native	check	store root has its real owner	1	the directory the captured code made over the model really belongs to that identity too
+http	native	check	system directory has another owner	1	control: the owner check can tell owners apart
+http	native	check	0700 is not kept	1	mkdir and chmod with 0700 leave the same bits as 0777
+http	native	check	0700 sets no access rule	1	mkdir and chmod with 0700 leave the same access rules as 0777
+http	native	check	run root is owner-only by its rules	1	only its owner, SYSTEM and Administrators may open the private directory
+http	native	check	store root is owner-only by its rules	1	the same for the directory the captured code made
+http	native	check	system directory is open to others	1	control: the access check can find an open directory
+http	native	check	directory fchmod is refused	1	Windows answers EPERM
+http	native	check	directory fsync is refused	1	Windows answers EPERM: no directory entry is shown to be durable
+http	native	check	file fsync is accepted	1	Windows flushes the bytes of a new file
+http	native	check	receipt without a directory flush	1	Windows refused both directory flushes behind a receipt that exists only over the model
+http	native	check	receipt with a file flush	1	Windows accepted the flush of the stored bytes behind that receipt
+http	native	check	as it is: data root refused without a numeric owner	1	the unmodified data store does not open on Windows
+http	native	check	as it is: nothing is stored	1	and it writes nothing into the data root
+http	modelled	case	cases	39	cases marked [POSIX model]: the captured logic, not Windows
+http	modelled	check	HTTP-04 receipt says durable	1	the captured code reports durable: true; no statement about Windows
+http	modelled	check	control: foreign owner refused	1	the captured code refuses a data root another modelled user made
+http	modelled	check	control: loose mode refused	1	the captured code refuses a data root with mode 0750
+surfaces	native	case	cases	4	WIN-NATIVE cases: what Windows itself answers
+surfaces	native	check	no numeric owner	1	process.getuid is absent, and Node reports one uid for our directory and the system directory
+surfaces	native	check	run root has its real owner	1	the private directory belongs to the identity this process makes files as
+surfaces	native	check	store root has its real owner	1	the directory the captured code made over the model really belongs to that identity too
+surfaces	native	check	system directory has another owner	1	control: the owner check can tell owners apart
+surfaces	native	check	0700 is not kept	1	mkdir and chmod with 0700 leave the same bits as 0777
+surfaces	native	check	0700 sets no access rule	1	mkdir and chmod with 0700 leave the same access rules as 0777
+surfaces	native	check	run root is owner-only by its rules	1	only its owner, SYSTEM and Administrators may open the private directory
+surfaces	native	check	store root is owner-only by its rules	1	the same for the directory the captured code made
+surfaces	native	check	system directory is open to others	1	control: the access check can find an open directory
+surfaces	native	check	directory fchmod is refused	1	Windows answers EPERM
+surfaces	native	check	directory fsync is refused	1	Windows answers EPERM: no directory entry is shown to be durable
+surfaces	native	check	file fsync is accepted	1	Windows flushes the bytes of a new file
+surfaces	native	check	as it is: data root refused without a numeric owner	1	the unmodified data store does not open on Windows
+surfaces	native	check	as it is: nothing is stored	1	and it writes nothing into the data root
+surfaces	modelled	case	cases	5	cases marked [POSIX model]: the captured logic, not Windows
+surfaces	modelled	check	control: foreign owner refused	1	the captured code refuses a data root another modelled user made
+surfaces	modelled	check	control: loose mode refused	1	the captured code refuses a data root with mode 0750
+recovery	native	case	cases	4	WIN-NATIVE cases: what Windows itself answers
+recovery	native	check	no numeric owner	1	process.getuid is absent, and Node reports one uid for our directory and the system directory
+recovery	native	check	run root has its real owner	1	the private directory belongs to the identity this process makes files as
+recovery	native	check	store root has its real owner	1	the directory the captured code made over the model really belongs to that identity too
+recovery	native	check	system directory has another owner	1	control: the owner check can tell owners apart
+recovery	native	check	0700 is not kept	1	mkdir and chmod with 0700 leave the same bits as 0777
+recovery	native	check	0700 sets no access rule	1	mkdir and chmod with 0700 leave the same access rules as 0777
+recovery	native	check	run root is owner-only by its rules	1	only its owner, SYSTEM and Administrators may open the private directory
+recovery	native	check	store root is owner-only by its rules	1	the same for the directory the captured code made
+recovery	native	check	system directory is open to others	1	control: the access check can find an open directory
+recovery	native	check	directory fchmod is refused	1	Windows answers EPERM
+recovery	native	check	directory fsync is refused	1	Windows answers EPERM: no directory entry is shown to be durable
+recovery	native	check	file fsync is accepted	1	Windows flushes the bytes of a new file
+recovery	native	check	as it is: source refused without a numeric owner	1	the unmodified backup does not run on Windows
+recovery	native	check	as it is: nothing is stored	1	and it writes no destination
+recovery	modelled	case	cases	6	cases marked [POSIX model]: the captured logic, not Windows
+recovery	modelled	check	control: foreign parent refused	1	the captured code refuses a parent another modelled user made
+recovery	modelled	check	control: unrecorded parent refused	1	a parent made behind the model is not trusted as root
+recovery	modelled	check	control: loose parent refused	1	the captured code refuses a parent with mode 0777

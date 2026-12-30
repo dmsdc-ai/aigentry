@@ -75,25 +75,25 @@
  *
  * compact() always leaves the newest change slot stored individually (the
  * checkpoint covers 1..next-2), so a compacted store always still contains at
- * least one `change-N` with N > T. That keeps a plain slot-prefix reader, such
- * as modules/recovery/backup.mjs, from mistaking a fully compacted store for an
- * empty one: it sees a gap and fails closed instead of copying nothing. Backing
- * up a compacted store needs a backup module that understands checkpoints; until
- * then back up before compacting, and do not run compact() or recover() while
+ * least one `change-N` with N > T. modules/recovery/backup.mjs relies on that:
+ * it copies the active checkpoint and every change after it, and refuses a
+ * checkpoint with no change after it, so a compacted store can be backed up as
+ * it is. A backup needs an offline window without writes, compaction or
+ * reclamation. Do not run compact() or recover() while
  * another writer is mid-apply - this is a single-writer store, and reclamation
  * is the one operation whose effects a concurrent in-flight reader can notice
  * (as a refusal, never as wrong data).
  *
- * Identifiers accept the two shapes the real queue snapshots actually use, and
+ * Identifiers accept two shapes, queue numbers and slug ids, and
  * nothing else:
- *   - queue numbers: `12`, `#12`, dotted follow-ups `642.2`, `650.1`, `12.4.5`,
- *     given either as a JSON number (`642.2`) or as a string (`"642.2"`);
+ *   - queue numbers: `12`, `#12`, dotted follow-ups `42.2`, `7.1`, `12.4.5`,
+ *     given either as a JSON number (`42.2`) or as a string (`"42.2"`);
  *   - slug ids: lowercase `[a-z0-9]` segments joined by single hyphens and
  *     containing at least one letter, e.g. `115b`, `syc-05-poc`, `646-x1`,
- *     `fable5-safeguard-fallback-investigation`.
+ *     `sample5-with-several-segments`.
  * Normalization is limited to dropping a leading `#` from a queue number and
- * rendering a numeric id as its shortest decimal string, so `642.2` and
- * `"#642.2"` are one record and no other pair of distinct inputs can ever
+ * rendering a numeric id as its shortest decimal string, so `42.2` and
+ * `"#42.2"` are one record and no other pair of distinct inputs can ever
  * collapse into one key. Case folding is deliberately NOT performed: an id that
  * is not already canonical is refused rather than rewritten into an alias of a
  * different record. Whitespace, path separators, `..`, leading zeros, empty or
@@ -127,7 +127,7 @@ import { dirname, join, resolve } from 'node:path';
 
 const SOURCES = ['current', 'legacy'];
 /**
- * the decision-link row: `decision-link` is a third kind, keyed and bodied unlike the other two.
+ * `decision-link` is a third kind, keyed and bodied unlike the other two.
  * It is last so the record order of `task` and `note` is unchanged.
  */
 const KINDS = ['task', 'note', 'decision-link'];
@@ -374,7 +374,7 @@ function patchValue(before, op, depth = 0) {
  * from a checkpoint rather than from a slot that is still on disk: a delta
  * resolves against replayed state, never against a path.
  */
-function materializeBody(entry, previous) {
+function materializeBody(entry, previous, stored) {
   if (Object.hasOwn(entry, 'delta')) {
     check(!Object.hasOwn(entry, 'body'), 'Task store slot carries both a body and a delta');
     check(entry.status === 'applied', 'Only an applied slot may be delta encoded');
@@ -383,7 +383,7 @@ function materializeBody(entry, previous) {
       'Task store slot has a malformed delta');
     check(previous !== undefined && delta.from === previous.number && delta.from < entry.number,
       'Task store delta does not resolve to the slot it was encoded against');
-    entry.body = canonical(patchValue(previous.body, delta.op));
+    entry.body = canonical(patchValue(previous.body, delta.op), 0, stored);
     delete entry.delta;
   }
   check(plain(entry.body) && !Array.isArray(entry.body), 'Task store slot body must be a plain JSON object');
@@ -421,7 +421,7 @@ function inspectionCopy(entry) {
   return structuredClone(record);
 }
 
-function validateIntent(entry, previous) {
+function validateIntent(entry, previous, stored = false) {
   if (!Object.hasOwn(entry, 'editorIntent')) return;
   const marker = entry.editorIntent;
   if (plain(marker)) {
@@ -442,53 +442,52 @@ function validateIntent(entry, previous) {
         entry.base === 1 && previous?.revision === 1 && previous.digest !== entry.digest &&
         previous.editorIntent?.version === 2 && previous.editorIntent.direction !== direction &&
         parentSeq > 0 && (direction === 'pull' ? seq > parentSeq : previous.editorIntent.seq === parentSeq)) &&
-      plain(entry.body) && digest(JSON.stringify(canonical(entry.body))) === entry.digest &&
+      plain(entry.body) && digest(JSON.stringify(canonical(entry.body, 0, stored))) === entry.digest &&
       marker.seal === evidenceSeal(entry, previous, marker), 'Invalid ordinary editor evidence');
     return;
   }
   check(typeof entry.editorIntent === 'string' && SHA256.test(entry.editorIntent) &&
     entry.status === 'applied' && entry.head === 0 && entry.base === 0 &&
-    plain(entry.body) && digest(JSON.stringify(canonical(entry.body))) === entry.digest,
+    plain(entry.body) && digest(JSON.stringify(canonical(entry.body, 0, stored))) === entry.digest,
     'Task store has an invalid editor intent');
 }
 
-function validateEntry(entry, number, records) {
+function validateEntry(entry, number, records, exact) {
   check(plain(entry) && entry.number === number, 'Task store slot is out of sequence');
   validateIdentity(entry, 'Task store slot');
   const previous = records.get(recordKey(entry));
   // Paired evidence always carries the original full body on disk.
   if (plain(entry.editorIntent)) check(!Object.hasOwn(entry, 'delta'), 'Invalid ordinary editor evidence');
-  materializeBody(entry, previous);
-  validateIntent(entry, previous);
-  check(entry.digest === digest(JSON.stringify(canonical(entry.body))),
+  const stored = exact && entry.kind !== LINK_KIND;
+  materializeBody(entry, previous, stored);
+  validateIntent(entry, previous, stored);
+  check(entry.digest === digest(JSON.stringify(canonical(entry.body, 0, stored))),
     'Task store slot body does not match its digest');
   return entry;
 }
 
 /** Deterministic shape for hashing and storage: sorted keys, no holes, no host types. */
-function canonical(value, depth = 0) {
+function canonical(value, depth = 0, stored = false) {
   check(depth <= 32, 'Change body nested too deeply');
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
     check(Number.isFinite(value), 'Change body numbers must be finite');
-    // An integer outside the exact integer range is
-    // rounded the moment it is parsed as a JSON number, so storing it would
-    // publish a value that is not the one sent and digest the rounded form —
-    // The recovery rule requires the opposite, a refusal *before* publication.
-    // Only integers are affected: a fractional number is already understood to
-    // be a double, while an integer promises exact digits. The exact value has
-    // a way through the layout — carry it as a decimal string, which
-    // round-trips byte for byte.
-    // The public name of this refusal is the user's decision before release;
-    // the provisional one the reporting unit uses is
-    // `encoding/integer_not_exactly_representable`.
-    check(!Number.isInteger(value) || Number.isSafeInteger(value),
+    // An integer beyond ±(2^53 - 1), the exact integer range, can be
+    // rounded the moment it is parsed as a JSON number, so storing it could
+    // publish a value that is not the one sent and digest the rounded form.
+    // A new change that carries one is refused *before* publication: send the
+    // exact value as a decimal string. A fractional number is not affected.
+    // `stored` is set only for a task or note already on disk. An earlier
+    // version could save such an integer there, and it is read back only if its
+    // slot or checkpoint text is reproduced exactly (see `readEntry`). It is
+    // also set for a sync journal, where `checkJournal` then decides.
+    check(stored || !Number.isInteger(value) || Number.isSafeInteger(value),
       'Change body integers must be exactly representable');
     return value;
   }
   if (Array.isArray(value)) {
     check(Object.keys(value).length === value.length, 'Change body arrays must be dense');
-    return value.map(item => canonical(item, depth + 1));
+    return value.map(item => canonical(item, depth + 1, stored));
   }
   check(plain(value), 'Change body must be plain JSON data');
   check(Object.getOwnPropertySymbols(value).length === 0, 'Change body must not carry symbols');
@@ -497,7 +496,7 @@ function canonical(value, depth = 0) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     check(Object.hasOwn(descriptor, 'value'), 'Change body must not use accessors');
     check(descriptor.value !== undefined, 'Change body must not contain undefined');
-    define(result, key, canonical(descriptor.value, depth + 1));
+    define(result, key, canonical(descriptor.value, depth + 1, stored));
   }
   return result;
 }
@@ -505,7 +504,8 @@ function canonical(value, depth = 0) {
 /**
  * Read one published `entry` file: private 0600 regular file, under the running
  * total byte cap, prefixed by the sha256 of its own JSON. Returns the running
- * total, the raw bytes and the parsed value; the value is still only a candidate.
+ * total, the raw bytes, the parsed value (still only a candidate) and `exact`:
+ * whether that value gives the very same text when it is written again.
  */
 function readEntry(directory, total) {
   const path = join(directory, 'entry');
@@ -515,7 +515,8 @@ function readEntry(directory, total) {
   const bytes = fs.readFileSync(path, 'utf8');
   check(bytes.length > 64 && SHA256.test(bytes.slice(0, 64)), 'Task store slot is truncated');
   check(bytes.slice(0, 64) === digest(bytes.slice(64)), 'Task store slot failed its digest check');
-  return { total: running, bytes, value: JSON.parse(bytes.slice(64)) };
+  const value = JSON.parse(bytes.slice(64));
+  return { total: running, bytes, value, exact: JSON.stringify(value) === bytes.slice(64) };
 }
 
 const ledgerTuple = entry =>
@@ -553,7 +554,7 @@ function ledgerRow(tuple) {
  * checkpoint cannot quietly rewrite, drop or invent a change, a record or a
  * rejected attempt.
  */
-function readCheckpoint(value, through) {
+function readCheckpoint(value, through, exact) {
   check(plain(value) && Object.keys(value).sort().join(',') === 'checkpoint,number' && value.number === through,
     'Task store checkpoint is malformed');
   const state = value.checkpoint;
@@ -576,7 +577,7 @@ function readCheckpoint(value, through) {
     validateIdentity(entry, 'Task store checkpoint ledger');
     const key = recordKey(entry);
     const previous = heads.get(key);
-    validateIntent(entry, previous);
+    validateIntent(entry, previous, exact && entry.kind !== LINK_KIND);
     const head = previous?.revision ?? 0;
     check(entry.head === head, 'Task store checkpoint ledger disagrees with its replayed head');
     check(!changes.has(entry.changeId), 'Task store checkpoint contains a duplicate changeId');
@@ -608,7 +609,7 @@ function readCheckpoint(value, through) {
     check(order === undefined || compareRecords(order, record) < 0,
       'Task store checkpoint records are out of order');
     order = record;
-    const body = canonical(record.body);
+    const body = canonical(record.body, 0, exact && record.kind !== LINK_KIND);
     check(plain(body) && !Array.isArray(body), 'Task store checkpoint record body must be a plain JSON object');
     check(record.digest === digest(JSON.stringify(body)),
       'Task store checkpoint record body does not match its digest');
@@ -626,7 +627,7 @@ function readCheckpoint(value, through) {
       copy.kind === entry.kind && copy.id === entry.id && copy.base === entry.base &&
       copy.head === entry.head && copy.digest === entry.digest,
       'Task store checkpoint conflict copy does not match its ledger');
-    const body = canonical(copy.body);
+    const body = canonical(copy.body, 0, exact && copy.kind !== LINK_KIND);
     check(plain(body) && !Array.isArray(body), 'Task store checkpoint conflict body must be a plain JSON object');
     check(copy.digest === digest(JSON.stringify(body)),
       'Task store checkpoint conflict copy does not match its digest');
@@ -655,7 +656,7 @@ function history(root, inspectRecord) {
     check(privateEntry(checkpointPath(root, through), true), 'Task store checkpoint is missing its directory');
     const read = readEntry(checkpointPath(root, through), total);
     total = read.total;
-    const base = readCheckpoint(read.value, through);
+    const base = readCheckpoint(read.value, through, read.exact);
     // A later slot can replace the checkpoint head. Inspect it first.
     if (inspectRecord) {
       for (const record of base.records.values()) inspectRecord(inspectionCopy(record));
@@ -673,7 +674,7 @@ function history(root, inspectRecord) {
     total = read.total;
     // The entry is reconstructed and re-digested against the state replayed so
     // far, so a delta is resolved before the slot is believed at all.
-    const entry = validateEntry(read.value, number, records);
+    const entry = validateEntry(read.value, number, records, read.exact);
     inspectRecord?.(inspectionCopy(entry));
     const key = recordKey(entry);
     const head = records.get(key);
@@ -696,7 +697,7 @@ function history(root, inspectRecord) {
   return { changes, records, slots, conflicts, seed, checkpoint: through, next: number, bytes: total };
 }
 
-function normalize(change) {
+function normalize(change, stored = false) {
   check(plain(change), 'Change must be a plain object');
   const fields = ['changeId', 'source', 'id', 'kind', 'base', 'body'];
   for (const key of Reflect.ownKeys(change)) {
@@ -707,13 +708,13 @@ function normalize(change) {
   check(KINDS.includes(change.kind), `kind must be one of ${KINDS.join(', ')}`);
   const id = change.kind === LINK_KIND ? linkId(change.id) : normalizeId(change.id);
   check(natural(change.base), 'base must be a natural number, 0 for creation');
-  const body = canonical(change.body);
+  const body = canonical(change.body, 0, stored);
   check(plain(body) && !Array.isArray(body), 'body must be a plain JSON object');
   if (change.kind === LINK_KIND) checkDecisionLink(body, id);
   return { changeId: change.changeId, source: change.source, kind: change.kind, id, base: change.base, body };
 }
 
-// ── the decision-link row: the decision-link row ──────────────────────────────────────────
+// ── decision links ────────────────────────────────────────────────────────────────────────
 
 /** The key of a decision link: all three of result, target and revision. */
 const linkKey = (resultRef, revision, target) =>
@@ -787,8 +788,8 @@ function checkDecisionLink(body, id) {
 /**
  * Build the change for one decision link. The id is the key, and the `changeId` is
  * the key together with the grounds, so the same link written twice is one row
- * (E09-B) while a different body on the same key reaches the store as a conflict
- * and is preserved with its rejected body (E09).
+ * while a different body on the same key reaches the store as a conflict
+ * and is preserved with its rejected body.
  *
  * @param {object} link `{ result_ref, revision, target, grounds, dissent }`
  * @param {object} [options] `{ source, base }` — `base` is the revision of the row
@@ -811,10 +812,59 @@ export function decisionLink(link, { source = 'current', base = 0 } = {}) {
   return change;
 }
 
+// ── sync journal ──────────────────────────────────────────────────────────────────────────
+
+/** The one record a sync journal keeps in its folder, see ../sync/journal.mjs. */
+const JOURNAL_KEY = recordKey({ source: 'current', kind: 'note', id: '1' });
+const journalBody = body => plain(body?.doc) && Object.keys(body).sort().join(',') === 'doc,layout,seq' &&
+  [1, 2].includes(body.layout) && natural(body.seq) && body.seq === body.doc.seq;
+
+/** Whether a value is or contains an integer beyond ±(2^53 - 1). */
+const inexact = value => value !== null && typeof value === 'object'
+  ? Object.values(value).some(inexact)
+  : Number.isInteger(value) && !Number.isSafeInteger(value);
+
+/**
+ * Whether every such integer in the next sync document is part of something
+ * the saved document already holds at the same place: the id of a record, its
+ * head, a retained conflict, a pending edit or a held edit. An edit must be
+ * equal as a whole, with its change id, digests and body, and its record must
+ * keep its identity. An edit that moved is not at the same place.
+ */
+function keepsSaved({ doc, ...frame }, { doc: saved }) {
+  const same = (next, old) => JSON.stringify(next) === JSON.stringify(old);
+  const kept = (edits, old) => !inexact(edits) || (Array.isArray(edits) && Array.isArray(old) &&
+    edits.every((edit, index) => !inexact(edit) || same(edit, old[index])));
+  const { entities, pending, held, ...rest } = doc;
+  if (inexact(frame) || inexact(rest) || !kept(pending, saved.pending) || !kept(held, saved.held)) return false;
+  if (!inexact(entities)) return true;
+  return plain(entities) && plain(saved.entities) && Object.entries(entities).every(([key, entity]) => {
+    if (!inexact(entity)) return true;
+    if (!plain(entity) || !Object.hasOwn(saved.entities, key) || !plain(saved.entities[key])) return false;
+    const { head, retained, history: revisions, ...record } = entity;
+    const { head: oldHead, retained: oldRetained, history: oldRevisions, ...oldRecord } = saved.entities[key];
+    return !inexact(revisions) && same(record, oldRecord) &&
+      kept([head], [oldHead]) && kept(retained, oldRetained);
+  });
+}
+
+/** Admit only the next revision of the sync journal in this folder, judged against the replayed head. */
+function checkJournal(change, state) {
+  const saved = state.records.get(JOURNAL_KEY);
+  check(recordKey(change) === JOURNAL_KEY && state.records.size === 1 && saved !== undefined &&
+    journalBody(saved.body) && journalBody(change.body), 'Task store holds no sync journal for this change');
+  check(change.base === saved.revision, 'Sync journal head moved, nothing was written');
+  check(keepsSaved(change.body, saved.body),
+    'Change body integers must be exactly representable, except in a saved edit that stays as it is');
+}
+
 /**
  * Apply one change. Idempotent per changeId: a replay of the identical change
- * returns the stored receipt without writing. A replay of the same changeId
- * with different content is rejected. A base that does not match the current
+ * returns the stored receipt without writing. The exception is a body with an
+ * integer beyond ±(2^53 - 1): it is refused before the lookup, even if an
+ * earlier version saved this very change, because the value may have been
+ * rounded when it was parsed and cannot be compared. A replay of the same
+ * changeId with different content is rejected. A base that does not match the current
  * head is not an error that loses data - it is recorded as an immutable
  * conflict slot so both the committed record and the rejected attempt survive,
  * and the returned receipt reports status 'conflict' with the real head.
@@ -825,7 +875,7 @@ export function decisionLink(link, { source = 'current', base = 0 } = {}) {
  * not weaken that: a retired changeId still resolves, from the checkpoint's
  * ledger, to the very same receipt the original slot returned.
  */
-function apply(root, input, inspectRecord, approveCreation, replica, managed, ordinary) {
+function apply(root, input, inspectRecord, approveCreation, replica, managed, ordinary, journal) {
   check(!receiving.has(root) || receiving.get(root) === replica?.guard);
   if (replica) {
     check(typeof replica.guard === 'function', 'Replica creation requires a guard');
@@ -839,7 +889,7 @@ function apply(root, input, inspectRecord, approveCreation, replica, managed, or
     input = Object.defineProperties(Object.create(null), fields);
     check(input.base === 0 || (ordinary && input.base === 1), 'Replica changes must be creations');
   }
-  const change = normalize(input);
+  const change = normalize(input, journal !== undefined);
   if (managed) check(change.base === 0 && change.id === input.id);
   const bodyJson = JSON.stringify(change.body);
   // The cap is on the body itself, not on its encoded size: a delta makes a
@@ -851,6 +901,7 @@ function apply(root, input, inspectRecord, approveCreation, replica, managed, or
     replica?.checkRoot();
     const state = history(root, inspectRecord);
     replica?.checkRoot();
+    journal?.(change, state);
     const known = state.changes.get(change.changeId);
     if (known) {
       const matches = known.fingerprint === fingerprint({ ...change, digest: bodyDigest });
@@ -982,7 +1033,14 @@ function apply(root, input, inspectRecord, approveCreation, replica, managed, or
         current.bytes + Buffer.byteLength(bytes) <= MAX_TOTAL_BYTES);
       return true;
     });
-    if (commit(root, state.next, bytes, replica?.guard, beforePublish)) return receiptOf(entry);
+    // Judge a sync journal once more with its slot staged. A head that moved
+    // is an error here, so a late write never becomes a conflict copy.
+    const beforeJournal = journal && (() => {
+      const current = history(root);
+      journal(change, current);
+      return current.next === state.next && current.checkpoint === state.checkpoint;
+    });
+    if (commit(root, state.next, bytes, replica?.guard, beforePublish ?? beforeJournal)) return receiptOf(entry);
     if (withdrawn) {
       ordinary.checkRoot();
       history(root);
@@ -1135,7 +1193,7 @@ function compactStore(root, inspectRecord) {
     check(Buffer.byteLength(bytes) + before.bytes <= MAX_TOTAL_BYTES, 'Task store exceeds its total byte limit');
     // Read as a checkpoint before it may shadow anything: a document this module
     // would refuse on reopen is never published in the first place.
-    readCheckpoint(JSON.parse(json), through);
+    readCheckpoint(JSON.parse(json), through, true);
     compacted = publish(root, CHECKPOINT_PREFIX + through, bytes);
     state = compacted ? adopt(root, through, bytes, inspectRecord) : history(root, inspectRecord);
   }
@@ -1358,7 +1416,25 @@ export function openStore(directory, { inspectRecord, openMode = 'create' } = {}
     recover: () => recoverStore(root, inspectRecord),
   });
   ordinaryStores.set(handle, bridge);
+  journals.set(handle, input => {
+    const change = normalize(input, true);
+    checkJournal(change, history(root, inspectRecord));
+    return () => apply(root, change, inspectRecord, undefined, undefined, undefined, undefined, checkJournal);
+  });
   return handle;
+}
+
+const journals = new WeakMap();
+/**
+ * Prepare the next revision of a sync journal that still holds integers beyond
+ * ±(2^53 - 1) from an earlier version. They may only stay in saved edits that
+ * do not change; a new one is refused as everywhere else. The change is checked
+ * now, and again against the head on disk when the returned function saves it.
+ */
+export function reviseJournal(handle, change) {
+  const prepare = journals.get(handle);
+  check(prepare, 'reviseJournal requires an open task store');
+  return prepare(change);
 }
 
 // Resolve the optional adapter only on explicit pairing, after module startup.

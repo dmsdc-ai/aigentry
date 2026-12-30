@@ -5,7 +5,7 @@
  *
  * WHERE THE CONTEXT COMES FROM. This module never reads a vault, a repository, a
  * chat log or a notes tree. It calls a loader supplied by the caller - in
- * practice the controller's approved wrapper, whose single job is to return the
+ * practice an approved wrapper, whose single job is to return the
  * allowlisted, verified, non-revoked, non-expired work decisions for one
  * project from a pinned and hash-checked index. The wrapper is the authority on
  * what is approved; this module re-validates everything it returns anyway

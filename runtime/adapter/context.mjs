@@ -102,6 +102,17 @@ export function narrowLimits(limits) {
   });
 }
 
+/**
+ * An absolute root in this platform's own form. Windows must name a drive and
+ * start at its root: `\dir` and `C:dir` depend on a current directory, and
+ * `\\server` or `\\?\` can lead to another machine or a device. A name there may
+ * not end in a dot or a space either: Node reads that literally when it digests
+ * a file, and Windows drops it when it starts one.
+ */
+const isNativeRoot = (root) => (process.platform === 'win32'
+  ? /^[A-Za-z]:[\\/][^:]*$/.test(root) && !/[. ](?:[\\/]|$)/.test(root)
+  : root.startsWith('/'));
+
 /** Strict argument validation. Everything is checked before any work. */
 function checkArguments(options) {
   if (!plain(options)) refuse('invalid_argument', 'options must be a plain object');
@@ -134,7 +145,7 @@ function checkArguments(options) {
   if (requestGeneration !== undefined && !Number.isSafeInteger(requestGeneration)) {
     refuse('invalid_argument', 'requestGeneration must be a safe integer');
   }
-  if (typeof metaRoot !== 'string' || !metaRoot.startsWith('/')) {
+  if (typeof metaRoot !== 'string' || !isNativeRoot(metaRoot)) {
     refuse('invalid_argument', 'metaRoot must be an absolute path');
   }
   if (typeof sha256 !== 'string' || !HEX64.test(sha256)) {

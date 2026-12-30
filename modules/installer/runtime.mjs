@@ -233,11 +233,11 @@ export async function startRuntimeForeground(input, onError = () => {}) {
 /** Human-readable rendering of a start result. Returns a string; writes nothing. */
 export function renderStart(result) {
   const how = result.started ? 'local UI runtime exited' : 'local UI runtime — plan only (nothing was started)';
-  return `\n  aigentry start — ${how}\n\n`
+  return `\n  aigentry serve — ${how}\n\n`
     + `  entry           ${result.entry}\n`
     + `  data            ${result.data}\n`
     + `  port            ${result.port}\n`
-    + `  argv            ${result.command} ${RUNTIME_PATH} --data <dir> --port ${result.port}\n`
+    + `  argv            node ${RUNTIME_PATH} --data <dir> --port ${result.port}\n`
     + (result.started
       ? `  exit            ${result.code === null ? `signal ${result.signal}` : result.code}\n`
       : '  No process was spawned, nothing was installed and no service was changed.\n')

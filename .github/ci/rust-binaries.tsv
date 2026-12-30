@@ -21,9 +21,9 @@
 # would agree today but is not required to (a count may legitimately differ per OS), and
 # windows-latest certainly differs — a unix_only crate is not built there at all. The other
 # legs are gated on the ROWS by rust-report.mjs, not on the file's bytes.
-# targets: 72 (13 unix-only), 1774 #[test] attributes in the tree
-# measured total: 1763 passed, 0 failed over 72 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
-# floor: 1586 (0.9 of the measured total; rust-report.mjs reads this line)
+# targets: 75 (15 unix-only), 1794 #[test] attributes in the tree
+# measured total: 1783 passed, 0 failed over 75 targets, plus a Doc-tests result line with 0 passed (no Running line of its own)
+# floor: 1604 (0.9 of the measured total; rust-report.mjs reads this line)
 target	kind	unix_only	min_passed	win_min_passed	note
 unittests src/lib.rs	lib	no	579	1	579 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 unittests src/main.rs	bin	no	0	0	0 #[test]
@@ -50,7 +50,7 @@ tests/handoff.rs	test	no	7	7	7 #[test]
 tests/handoff_op.rs	test	no	11	11	11 #[test]
 tests/host_attempt.rs	test	yes	109	0	109 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/http_request_admission.rs	test	no	8	8	8 #[test]
-tests/http_request_op.rs	test	no	16	16	16 #[test]
+tests/http_request_op.rs	test	no	22	22	22 #[test]
 tests/init_diagnosis.rs	test	no	13	13	13 #[test]
 tests/init_diagnosis_op.rs	test	no	9	9	9 #[test]
 tests/install_steps.rs	test	no	16	16	16 #[test]
@@ -84,6 +84,8 @@ tests/role_delivery.rs	test	no	24	24	24 #[test]
 tests/roots_op.rs	test	no	8	1	8 #[test]; inner #[cfg(...)]: the Windows count is smaller and is not in this log
 tests/route_reach.rs	test	no	1	1	1 #[test]
 tests/routes.rs	test	no	15	15	15 #[test]
+tests/scratch_path_guards.rs	test	yes	2	0	2 #[test]; crate-level #![cfg(unix)]: absent on Windows
+tests/scratch_root_canonical.rs	test	no	1	1	1 #[test]
 tests/session_deliver_op.rs	test	yes	16	0	17 #[test]; crate-level #![cfg(unix)]: absent on Windows
 tests/session_link.rs	test	no	46	46	46 #[test]
 tests/session_plan_op.rs	test	yes	15	0	15 #[test]; crate-level #![cfg(unix)]: absent on Windows
@@ -93,7 +95,8 @@ tests/setup_flow_op.rs	test	no	7	7	7 #[test]
 tests/status_checks.rs	test	no	24	24	24 #[test]
 tests/status_checks_op.rs	test	no	8	8	8 #[test]
 tests/strict_proof.rs	test	no	19	19	19 #[test]
-tests/sync_state.rs	test	no	15	15	15 #[test]
+tests/sync_state.rs	test	no	21	21	21 #[test]
 tests/unix_only_gates.rs	test	no	5	5	7 #[test]
 tests/usage_aggregate_op.rs	test	no	15	15	15 #[test]
 tests/wire.rs	test	no	18	18	18 #[test]
+tests/writer_exclusivity.rs	test	yes	5	0	5 #[test]; crate-level #![cfg(unix)]: absent on Windows

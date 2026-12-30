@@ -42,6 +42,9 @@ use std::process::{Command, Stdio};
 
 use aigentry_runtime::attempt_store::{Journal, JournalError, Stage};
 
+#[path = "support/scratch.rs"]
+mod scratch;
+
 const TASK: &str = "task-dummy-1";
 const ATTEMPT: &str = "attempt-dummy-1";
 const PROVIDER: &str = "provider";
@@ -55,21 +58,15 @@ struct Root {
 
 impl Root {
     fn new(label: &str) -> Self {
-        let base = std::env::var_os("AIGENTRY_SAFE_SCRATCH")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("w4-journal");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&base)
-            .expect("scratch base");
-        let path = base.join(format!("{label}-{}", std::process::id()));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .expect("a fresh root must not already exist");
-        Self { path }
+        // The root is handed over already canonical. On macOS the system temp
+        // directory lives under `/var/folders/...` and `/var` is a symlink to
+        // `/private/var`, so a path built here and passed on as-is is not its
+        // own canonical form and `open` refuses it before the case begins —
+        // which is right, and `scratch_path_guards.rs` holds it to that.
+        // 0700 and the one-shot create are unchanged.
+        Self {
+            path: scratch::scratch_root(&format!("w4-journal-{label}-{}", std::process::id())),
+        }
     }
 
     fn at(&self) -> &Path {

@@ -360,19 +360,32 @@ export function createDeviceClient({ deviceId, source, state, sign, transport, c
     return flight.promise;
   }
 
+  // Own a handle only while it is pending. Forget it before clearing it.
+  function disarm() {
+    const pending = timer;
+    timer = undefined;
+    if (pending !== undefined) clearTimeout(pending);
+  }
+
+  function schedule(run) {
+    const scheduled = setTimeout(() => {
+      if (timer !== scheduled) return;
+      timer = undefined; // It fired, so there is nothing left to clear.
+      run();
+    }, intervalMs);
+    timer = scheduled;
+  }
+
   function wake() {
-    clearTimeout(timer);
+    disarm();
     const epoch = generation;
     return reconnect().then(status => {
       if (running && generation === epoch) {
-        clearTimeout(timer);
+        disarm();
         if (status === 'quarantined') running = false;
         else if (ordinaryLocal?.()) {
-          const scheduled = setTimeout(() => {
-            if (running && generation === epoch && timer === scheduled) wake();
-          }, intervalMs);
-          timer = scheduled;
-        } else timer = setTimeout(wake, intervalMs);
+          schedule(() => { if (running && generation === epoch) wake(); });
+        } else schedule(wake);
       }
       return status;
     });
@@ -381,7 +394,7 @@ export function createDeviceClient({ deviceId, source, state, sign, transport, c
   function stop() {
     generation++;
     running = false;
-    clearTimeout(timer);
+    disarm();
     if (flight?.automatic) {
       const prior = flight;
       flight = undefined;

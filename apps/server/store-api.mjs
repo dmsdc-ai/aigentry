@@ -1,5 +1,5 @@
 /**
- * Durable product API over the task store (task #1366).
+ * Durable product API over the task store.
  *
  * The single writer is modules/tasks/store.mjs, opened on <data root>/store.
  * Nothing in this module writes a file itself, nothing reads or mutates the
@@ -112,6 +112,16 @@ function assertSafeShape(value, path, depth = 0) {
   }
 }
 
+/**
+ * True if a whole number at any depth lies outside the exact range. JSON.parse may
+ * already have rounded it, so nobody can tell which number was sent. The store
+ * refuses it in every new change, also in a repeat of a saved one.
+ */
+function hasInexactInteger(value) {
+  if (typeof value === 'number') return Number.isInteger(value) && !Number.isSafeInteger(value);
+  return value !== null && typeof value === 'object' && Object.values(value).some((item) => hasInexactInteger(item));
+}
+
 function requireLine(body, field, { max = MAX_LINE_CHARS, required = true } = {}) {
   if (!Object.hasOwn(body, field)) {
     if (required) throw badRequest(`body.${field} is required`);
@@ -168,8 +178,9 @@ function validateBody(kind, body) {
 /**
  * Validate one change request. `extra` names the additional top-level field a
  * resolve request carries, so a stray field is still refused on both routes.
+ * `exact: false` is for holding a saved or synced edit to the editor rules, never for a request.
  */
-export function validateChange(input, { extra = [] } = {}) {
+export function validateChange(input, { extra = [], exact = true } = {}) {
   const allowed = ['changeId', 'source', 'kind', 'id', 'base', 'body', ...extra];
   for (const key of Object.keys(input)) {
     if (!allowed.includes(key)) throw badRequest(`unknown field ${key}`);
@@ -184,6 +195,10 @@ export function validateChange(input, { extra = [] } = {}) {
   }
   if (!isNatural(input.base)) throw badRequest('base must be a revision number, 0 for a new record');
   const body = validateBody(input.kind, input.body);
+  if (exact && hasInexactInteger(body)) {
+    throw badRequest('body must not contain whole numbers below -(2^53 - 1) or above 2^53 - 1: '
+      + 'they cannot be kept exactly. Send them as text');
+  }
   return { changeId: input.changeId, source: input.source, kind: input.kind, id: input.id, base: input.base, body };
 }
 
@@ -451,7 +466,7 @@ function eligible(change, scope) {
 function ordinaryFields(change, scope) {
   const { body, kind, id, changeId } = change;
   if (change.source !== scope.source || RESOLVE_MARKER.test(changeId) ||
-      validateChange(change).id !== id) return false;
+      validateChange(change, { exact: false }).id !== id) return false;
   const fields = kind === 'task' ? 'note,priority,project,status,title' : 'body,project,tags,title';
   if (Object.keys(body).sort().join(',') !== fields) return false;
   // Only the record kind prefix can overlap sk-. Scan the entire suffix,

@@ -124,6 +124,46 @@ pub struct Facts {
     pub committed_identity: Observed<String>,
     /// The identity the journal holds at the offered document's own sequence.
     pub discarded: Observed<Vec<String>>,
+    /// The reviewed recovery this document was offered as. `Absent` for every
+    /// ordinary commit, which is what a request without this fact means.
+    pub recovery: Observed<Recovery>,
+}
+
+/// One reviewed recovery, as values to compare and never as a claim that they
+/// agree. The coordinator names the device, the document it started from and
+/// the one it produced. The adapter made the permitted document again from the
+/// one the journal holds. All four identities are the journal's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    pub device: String,
+    /// The device's status in the held document.
+    pub status: String,
+    /// Whether the device is quarantined in the held document.
+    pub quarantined: bool,
+    /// The head the journal remembered when it took the recovery.
+    pub head: u64,
+    /// The sequence of the held document.
+    pub held_seq: Seq,
+    pub held: String,
+    pub started_from: String,
+    pub produced: String,
+    pub rebuilt: String,
+}
+
+impl Recovery {
+    /// Whether this is the single step from the held document to `doc`: a
+    /// device that was approved again and only waits for its review, the same
+    /// journal state on both sides, and no other change in the document.
+    fn leads_to(&self, doc: &Document, head: u64, last_seq: Option<Seq>) -> bool {
+        self.status == "approved"
+            && self.quarantined
+            && self.head == head
+            && Some(self.held_seq) == last_seq
+            && self.held_seq.0.checked_add(1) == Some(doc.seq.0)
+            && self.held == self.started_from
+            && self.produced == doc.identity
+            && self.rebuilt == doc.identity
+    }
 }
 
 /// What may happen, decided before anything is written.
@@ -148,7 +188,8 @@ pub enum Decision {
     /// Not the isolated metadata store.
     RefuseNonIsolatedStore,
     /// Committing this document would re-admit a device the journal holds as
-    /// discarded. A restart is not a review (G.md:175).
+    /// discarded. A restart is not a review (G.md:175). Also the answer to a
+    /// recovery that is not exactly the one step it may be.
     RefuseDiscardedStateReversed { device: String },
     /// A fact this answer depends on was never observed. Names which.
     CannotDecide { missing: &'static str },
@@ -278,7 +319,8 @@ pub fn decide(facts: &Facts, doc: &Document) -> Decision {
     }
 
     // A restart is not a review: a document that would re-admit a device the
-    // journal holds as discarded is refused, by name.
+    // journal holds as discarded is refused, by name. The one exception is a
+    // reviewed recovery of exactly that device, proven by the values below.
     let admits = match &doc.admits {
         Observed::Present(admits) => admits,
         Observed::Absent | Observed::NotObserved => {
@@ -287,20 +329,41 @@ pub fn decide(facts: &Facts, doc: &Document) -> Decision {
             }
         }
     };
-    match &facts.discarded {
+    let readmitted: Vec<&String> = match &facts.discarded {
         Observed::NotObserved if !admits.is_empty() => {
             return Decision::CannotDecide {
                 missing: "the discarded device state",
             }
         }
-        Observed::Present(discarded) => {
-            if let Some(device) = admits.iter().find(|d| discarded.contains(d)) {
+        Observed::Present(discarded) => admits.iter().filter(|d| discarded.contains(d)).collect(),
+        _ => Vec::new(),
+    };
+    match &facts.recovery {
+        Observed::Absent => {
+            if let Some(device) = readmitted.first() {
                 return Decision::RefuseDiscardedStateReversed {
-                    device: device.clone(),
+                    device: (*device).clone(),
                 };
             }
         }
-        _ => {}
+        Observed::NotObserved => {
+            return Decision::CannotDecide {
+                missing: "the reviewed recovery",
+            }
+        }
+        Observed::Present(recovery) => {
+            // Any other device is named first, because the review was not of it.
+            if let Some(device) = readmitted.iter().find(|d| ***d != recovery.device) {
+                return Decision::RefuseDiscardedStateReversed {
+                    device: (*device).clone(),
+                };
+            }
+            if readmitted.len() != 1 || !recovery.leads_to(doc, observed, committed) {
+                return Decision::RefuseDiscardedStateReversed {
+                    device: recovery.device.clone(),
+                };
+            }
+        }
     }
 
     Decision::Commit {
@@ -428,21 +491,27 @@ fn read_document(value: &Value) -> Result<Document, &'static str> {
     })
 }
 
+/// The facts every request carries.
+const FACTS: [&str; 8] = [
+    "bySeq",
+    "committedIdentity",
+    "discarded",
+    "expectedHead",
+    "head",
+    "isolated",
+    "lastSeq",
+    "layout",
+];
+
 fn read_facts(value: &Value) -> Result<Facts, &'static str> {
     let map = value.as_object().ok_or("sync/facts-malformed")?;
-    if !keys_exactly(
-        map,
-        &[
-            "bySeq",
-            "committedIdentity",
-            "discarded",
-            "expectedHead",
-            "head",
-            "isolated",
-            "lastSeq",
-            "layout",
-        ],
-    ) {
+    // Only a reviewed recovery adds a ninth fact. Without it there is none.
+    let recovery = match map.get("recovery") {
+        Some(value) => read_observed(value, "recovery", read_recovery)?,
+        None => Observed::Absent,
+    };
+    let carried = FACTS.len() + usize::from(map.contains_key("recovery"));
+    if map.len() != carried || !FACTS.iter().all(|key| map.contains_key(*key)) {
         return Err("sync/facts-malformed");
     }
     Ok(Facts {
@@ -459,14 +528,56 @@ fn read_facts(value: &Value) -> Result<Facts, &'static str> {
                 .filter(|d| d.len() == 32 && d.bytes().all(|b| b.is_ascii_hexdigit()))
                 .map(str::to_string)
         })?,
+        // One entry that is not text spoils the list, as it does for `admits`:
+        // dropping it would say that a blocked device is not blocked.
         discarded: read_observed(&map["discarded"], "discarded", |v| {
-            v.as_array().map(|rows| {
-                rows.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
+            v.as_array()?
+                .iter()
+                .map(|row| row.as_str().map(str::to_string))
+                .collect()
         })?,
+        recovery,
+    })
+}
+
+/// Every member has to be there and well formed, and there may be no other one.
+fn read_recovery(value: &Value) -> Option<Recovery> {
+    let map = value.as_object()?;
+    if !keys_exactly(
+        map,
+        &[
+            "device",
+            "head",
+            "held",
+            "heldSeq",
+            "produced",
+            "quarantined",
+            "rebuilt",
+            "startedFrom",
+            "status",
+        ],
+    ) {
+        return None;
+    }
+    let text = |key: &str| map[key].as_str().map(str::to_string);
+    // Exactly the 32 lowercase hex of the journal's own `changeId`.
+    let identity = |key: &str| {
+        text(key).filter(|d| {
+            d.len() == 32
+                && d.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    };
+    Some(Recovery {
+        device: text("device")?,
+        status: text("status")?,
+        quarantined: map["quarantined"].as_bool()?,
+        head: map["head"].as_u64()?,
+        held_seq: Seq(map["heldSeq"].as_u64()?),
+        held: identity("held")?,
+        started_from: identity("startedFrom")?,
+        produced: identity("produced")?,
+        rebuilt: identity("rebuilt")?,
     })
 }
 

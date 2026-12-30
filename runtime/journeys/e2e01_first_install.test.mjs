@@ -15,7 +15,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cli, tmp, TREE } from './_harness.mjs';
+import { answered, cli, tmp, TREE } from './_harness.mjs';
 
 /** A fingerprint of everything an install would be allowed to touch. */
 function fingerprint(root) {
@@ -66,13 +66,13 @@ test('E2E01 step 3b — install without --apply changes nothing before approval'
   const before = fingerprint(prefix);
   const treeBefore = fingerprint(path.join(TREE, 'shared'));
 
-  const run = cli(['install', '--json', '--prefix', prefix]);
+  const run = answered(cli(['install', '--json', '--prefix', prefix]));
   assert.notEqual(run.code, 2, `not a usage error: ${run.stderr}`);
   // The decisive rule: no approval was given, so nothing may have moved.
   assert.equal(fingerprint(prefix), before, 'a plan wrote into the prefix');
   assert.equal(fingerprint(path.join(TREE, 'shared')), treeBefore, 'a plan edited the package');
   assert.equal(
-    /\bapplied\b\s*:\s*true/.test(run.stdout),
+    /\bapplied\b"?\s*:\s*true/.test(run.stdout),
     false,
     `a plan must not report itself applied: ${run.stdout}`,
   );
@@ -80,7 +80,7 @@ test('E2E01 step 3b — install without --apply changes nothing before approval'
 
 test('E2E01 step 5 — an inconclusive check is its own exit code, never ok', () => {
   const prefix = tmp('e2e01-codes');
-  const run = cli(['preflight', '--json', '--prefix', prefix]);
+  const run = answered(cli(['preflight', '--json', '--prefix', prefix]));
   // 7 is "inconclusive"; the contract is that it is never folded into 0.
   assert.ok([0, 1, 7].includes(run.code), `unexpected exit ${run.code}: ${run.stderr}`);
   if (run.code === 7) {

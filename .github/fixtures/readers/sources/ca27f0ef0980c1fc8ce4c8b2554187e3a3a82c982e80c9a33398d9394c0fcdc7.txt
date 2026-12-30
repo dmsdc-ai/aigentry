@@ -1,0 +1,120 @@
+/*
+ * Aigentry workbench view (task #1366).
+ *
+ * Only the frame chrome lives here - the workbench itself is styled by the page
+ * the frame loads, so there is exactly one interface to maintain. Obsidian
+ * theme variables are used throughout, with literal fallbacks, so the view
+ * follows the user's theme instead of imposing a palette.
+ */
+
+.aigentry-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.aigentry-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--background-modifier-border, #ddd);
+  background: var(--background-secondary, #f5f5f5);
+  font-size: var(--font-ui-small, 13px);
+}
+
+.aigentry-title {
+  flex: none;
+  font-weight: 600;
+  color: var(--text-normal, #222);
+}
+
+.aigentry-status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted, #666);
+  font-variant-numeric: tabular-nums;
+}
+
+/* State is set by the view, never inferred from text. */
+.aigentry-status[data-state='ok'] { color: var(--text-success, #1a7f37); }
+.aigentry-status[data-state='pending'] { color: var(--text-muted, #666); }
+.aigentry-status[data-state='error'] { color: var(--text-error, #b3261e); }
+
+.aigentry-button {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--background-modifier-border, #ddd);
+  border-radius: var(--radius-s, 4px);
+  background: var(--interactive-normal, #e9e9e9);
+  color: var(--text-normal, #222);
+  cursor: pointer;
+  font-size: var(--font-ui-smaller, 12px);
+}
+
+.aigentry-button:hover { background: var(--interactive-hover, #dcdcdc); }
+.aigentry-button:focus-visible { outline: 2px solid var(--interactive-accent, #5b6cff); outline-offset: 2px; }
+
+.aigentry-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* The frame carries the whole workbench; it must not scroll inside a scroller. */
+.aigentry-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--background-primary, #fff);
+  color-scheme: normal;
+}
+
+.aigentry-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+  max-width: 62ch;
+  margin: 0 auto;
+  padding: 24px;
+  color: var(--text-muted, #666);
+  font-size: var(--font-ui-small, 13px);
+  line-height: 1.5;
+}
+
+.aigentry-empty h3 {
+  margin: 0;
+  color: var(--text-normal, #222);
+  font-size: var(--font-ui-medium, 15px);
+}
+
+.aigentry-empty p {
+  margin: 0;
+  word-break: break-word;
+}
+
+/* A refused URL is marked in the settings tab, never silently accepted. */
+.aigentry-invalid {
+  border-color: var(--text-error, #b3261e) !important;
+  box-shadow: 0 0 0 1px var(--text-error, #b3261e);
+}
+
+@media (forced-colors: active) {
+  .aigentry-status[data-state='error'],
+  .aigentry-invalid { outline: 2px solid Highlight; }
+}

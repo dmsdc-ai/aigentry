@@ -12,7 +12,10 @@ const JOB = /^ {2}([A-Za-z0-9][A-Za-z0-9_-]*):\s*$/;
 const STEP = /^ {6}- /;
 const KEY = /^ {8}([A-Za-z0-9_-]+):\s*(.*)$/;
 
-// Every job of one workflow file, in file order: { name, env, steps: [{ name, run, uses }] }.
+// Every job of one workflow file, in file order:
+// { name, displayName, env, steps: [{ name, run, uses }] }.
+// `name` is the job's id, which `needs`, the committed tables and every case go by. `displayName`
+// is what GitHub shows and what a branch rule selects: the job's own `name:`, or else its id.
 // The WORKFLOW-level `env:` block — top level, keys at two spaces — which every job inherits
 // without naming it. The review of the previous revision measured it as the first of two ways
 // past the temp-root check, so the reader hands it to every job it returns.
@@ -67,7 +70,7 @@ export function readJobs(text) {
       // this reader is only ever handed the whole file, where `jobs:` comes last.
       if (jobsStarted(lines, line)) {
         closeStep();
-        job = { name: m[1], env: {}, steps: [], inherited };
+        job = { name: m[1], displayName: m[1], env: {}, steps: [], inherited };
         jobs.push(job);
         section = null;
         continue;
@@ -77,7 +80,13 @@ export function readJobs(text) {
     if (/^ {4}env:/.test(line)) { refuseEnvShape(line, `the env of job ${job ? job.name : '(unknown)'}`); closeStep(); section = 'env'; continue; }
     if (/^ {4}steps:\s*$/.test(line)) { closeStep(); section = 'steps'; continue; }
     const jk = /^ {4}([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
-    if (jk) { closeStep(); section = null; if (jk[2] !== '') job[jk[1]] = jk[2]; continue; }
+    if (jk) {
+      closeStep();
+      section = null;
+      if (jk[1] === 'name') job.displayName = jk[2].replace(/^['"]|['"]$/g, '') || job.name;
+      else if (jk[2] !== '') job[jk[1]] = jk[2];
+      continue;
+    }
 
     if (section === 'env') {
       const e = /^ {6}([A-Za-z0-9_]+):\s*(.*)$/.exec(line);

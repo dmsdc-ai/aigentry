@@ -480,17 +480,38 @@ function undo(operations) {
 
 // ── revert a committed transaction ──────────────────────────────────────────
 
+const NEVER_COMMITTED = 'that transaction was never committed; there is nothing to revert';
+
 // Consume exactly the v1 writer's sequence. No path from a journal is opened
 // until every declaration, stage, move and the terminal commit agree.
 function committedMoves({ records, prefix, id, txRoot }) {
   let cursor = 0;
   function take(step, fields) {
+    if (step !== 'rolled-back') refuseRolledBack();
     const row = records[cursor++];
     check(typeof row?.at === 'string' && Number.isFinite(Date.parse(row.at))
       && new Date(row.at).toISOString() === row.at
       && isDeepStrictEqual(row, { at: row.at, step, ...fields }),
       `invalid transaction record ${cursor} (expected ${step})`);
     return row;
+  }
+  // A failed apply that undid every move closes its journal with one `rolled-back` record,
+  // wherever it stopped. Reached here, everything before that record has replayed, so the
+  // refusal can say why. The record must count every journalled move and the files must agree;
+  // `rollback-incomplete` is never read as nothing to revert.
+  function refuseRolledBack() {
+    if (cursor !== records.length - 1 || records[cursor].step !== 'rolled-back') return;
+    const slots = records.filter(row => row.step === 'staged').map(row => row.slot);
+    const moves = records.filter(row => ['mkdir', 'displaced', 'placed'].includes(row.step));
+    take('rolled-back', { reason: String(records[cursor].reason), undone: moves.length, errors: [] });
+    const [stage, backup] = ['stage', 'backup'].map(name => {
+      const directory = join(txRoot, name);
+      return fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()
+        ? fs.readdirSync(directory) : null;
+    });
+    check(backup?.length === 0 && stage && slots.every(slot => stage.includes(slot)),
+      'the journal says that transaction was rolled back, but its files do not agree');
+    throw new TransactionError(NEVER_COMMITTED);
   }
 
   const { action, artifactRoot, components } = records[0];
@@ -500,13 +521,16 @@ function committedMoves({ records, prefix, id, txRoot }) {
   take('begin', { schema: TX_SCHEMA, id, action, prefix, artifactRoot, components });
   const seen = new Set();
   const validVersion = value => typeof value === 'string' && compat.parseVersion(value);
-  const stages = components.map((component, index) => {
+  for (const component of components) {
     const { pkg, from, to } = component || {};
     checkManagedTarget(prefix, { pkg });
     check(isDeepStrictEqual(component, { pkg, from, to }) && !seen.has(pkg)
       && validVersion(to) && (from === null ? action === 'install' : validVersion(from)),
       'invalid or duplicate transaction component');
     seen.add(pkg);
+  }
+  const stages = components.map(({ pkg, to }, index) => {
+    refuseRolledBack();
     const slot = String(index + 1);
     const digest = records[cursor]?.digest;
     check(typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest), 'invalid staged digest');
@@ -601,8 +625,7 @@ export function revertTransaction(input) {
   const { placed, displaced, pending } = committedMoves(tx);
   // the crash-window refusal: either the transaction committed, or it stopped inside one rename's
   // write-ahead window. Anything else is still nothing to revert.
-  check(Boolean(lastStep(tx.records, 'committed')) || Boolean(pending),
-    'that transaction was never committed; there is nothing to revert');
+  check(Boolean(lastStep(tx.records, 'committed')) || Boolean(pending), NEVER_COMMITTED);
   const outRoot = join(tx.txRoot, 'reverted');
   const backupRoot = join(tx.txRoot, 'backup');
   const stageRoot = join(tx.txRoot, 'stage');

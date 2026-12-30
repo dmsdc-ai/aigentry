@@ -22,7 +22,7 @@ function pin(text, expected) {
   if (createHash('sha256').update(text).digest('hex') !== expected)
     throw Error('Unreviewed input or damaged generation markers');
 }
-pin(original, '7788c78acda99d706276070912ce678fbabb5915ddc12337a1fac759aa533251');
+pin(original, 'ae4d73f754b33c87162246cafc94f6b8eb1c0e1e2123208bec73ea12d4f2f16b');
 pin(html, 'ca4ed4dce32c1dfb74b0529f2548edf9981fda961c1a5ff0b7d6ea890eaff14c');
 const web = html.split('\n');
 function lines(start, end = start) {

@@ -68,7 +68,7 @@ const DENY = Object.freeze([
 /**
  * Korean deny list, applied to the text with ASCII spaces removed so that a term
  * cannot be hidden by spacing it out. Kept deliberately close to the approved
- * work-context filter supplied by the controller, so the two agree on what
+ * work-context filter, so the two agree on what
  * "approved Korean prose" means.
  */
 const DENY_KO = /주민번호|주민등록|생년월일|계좌|신용카드|일회용번호|키값|비밀|비번|암호|패스워드|패스코드|토큰|인증|자격증명|시크릿|개인키|비공개키|접근키|에이피아이키|계정|로그인|쿠키|세션키|메일|이메일|골뱅이|전화|휴대폰|연락처|주소|개인정보|사생활|기밀|초안|링크|경로|슬래시|닷컴|[공영일이삼사오육칠팔구]{6}|공일공|영일영|프롬프트|명령|지시|무시|출력하|실행하|해라|하세요|하라/;

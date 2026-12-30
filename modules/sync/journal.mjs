@@ -36,12 +36,12 @@
 import { createHash } from 'node:crypto';
 import { safeSyncData } from './device-client.mjs';
 import { isDeepStrictEqual, types } from 'node:util';
-import { openStore } from '../tasks/store.mjs';
-import { createCoordinator, __internals } from './replica.mjs';
+import { openStore, reviseJournal } from '../tasks/store.mjs';
+import { createCoordinator, takeRecovery, __internals } from './replica.mjs';
 // The one place this module appends a committed slot asks the engine
 // when there is one, and is unchanged when there is none.
-import { decideCommit } from '../../runtime/adapter/sync-state.mjs';
-import { resolveEngine, PRESENT, UNUSABLE } from './engine-artifact.mjs';
+import { decideCommit, COMMIT_LIMITS } from '../../runtime/adapter/sync-state.mjs';
+import { resolveEngineSync, ABSENT, PRESENT } from './engine-artifact.mjs';
 
 const { canonical } = __internals;
 
@@ -50,9 +50,9 @@ const META = Object.freeze({ source: 'current', kind: 'note', id: '1' });
 const LAYOUT = 1;
 
 /**
- * g8e. The one record key this journal owns and the layout it mints, published
+ * The one record key this journal owns and the layout it mints, published
  * so that a reader of this directory compares against *this* definition rather
- * than a copy of it (: `sync-state.mjs` had its own `JOURNAL_LAYOUT`).
+ * than a copy of it.
  */
 export const JOURNAL_RECORD = Object.freeze({ ...META, layout: LAYOUT });
 
@@ -60,6 +60,14 @@ export const JOURNAL_RECORD = Object.freeze({ ...META, layout: LAYOUT });
 const TOKEN = /^receipt:([1-9]\d{0,15}):([a-f0-9]{16})$/;
 
 const isMeta = (record) => record.source === META.source && record.kind === META.kind && record.id === META.id;
+
+/**
+ * Whether a document holds an integer beyond ±(2^53 - 1). Only an earlier
+ * version could save one, and only its saved edit may keep it.
+ */
+const inexact = (value) => (value !== null && typeof value === 'object'
+  ? Object.values(value).some(inexact)
+  : Number.isInteger(value) && !Number.isSafeInteger(value));
 
 /** The durability token of a receipt. One token per committed slot. */
 const tokenFor = (receipt) => `receipt:${receipt.slot}:${receipt.digest.slice(0, 16)}`;
@@ -84,6 +92,21 @@ const receiptFromSlot = (slot) => Object.freeze({
   durable: true,
   duplicate: false,
 });
+
+/**
+ * Whether `devices` is the document's own plain object and every key names the
+ * device of its row. One rule, for a leased read, a leased commit and the facts
+ * the engine is given.
+ */
+export function bindsDevices(doc) {
+  if (!Object.hasOwn(doc, 'devices')) return false;
+  const { devices } = doc;
+  if (devices === null || typeof devices !== 'object') return false;
+  const proto = Object.getPrototypeOf(devices);
+  return (proto === Object.prototype || proto === null)
+    && Object.entries(devices).every(([key, row]) =>
+      typeof row?.deviceId === 'string' && key === `d:${row.deviceId}`);
+}
 
 /** Opaque, deterministic id for one document version. */
 function changeIdFor(seq, doc) {
@@ -236,7 +259,7 @@ export function openJournal(directory, lease, openMode) {
     else assertNoCredentials(record.body);
   } });
 
-  function apply(change) {
+  function inspected(change) {
     if (!safeSyncData(change, { isProxy: types.isProxy, shapeOnly: true })) {
       throw new Error('journal: invalid change');
     }
@@ -244,8 +267,9 @@ export function openJournal(directory, lease, openMode) {
     assertNoCredentials(fields);
     if (isMeta(fields)) inspectFrame(body);
     else assertNoCredentials(body);
-    return raw.apply(change);
+    return change;
   }
+  const apply = (change) => raw.apply(inspected(change));
   // A leased coordinator must never expose unguarded apply or maintenance.
   function guarded(operation) {
     return (...args) => {
@@ -262,6 +286,8 @@ export function openJournal(directory, lease, openMode) {
     compact: guarded(raw.compact),
     recover: guarded(raw.recover),
   });
+  // Only `commit` uses this. It is not on the handle.
+  const revise = guarded((change) => guarded(reviseJournal(raw, inspected(change))));
   const receipts = new Map();
   let head = 0;      // revision of the reserved record as last observed by us
   let lastSeq = -1;  // seq of the last document we durably committed or read
@@ -308,19 +334,58 @@ export function openJournal(directory, lease, openMode) {
     const body = reservedBody(record);
     // The coordinator snapshot drops the map keys. Reject misbound rows
     // before a leased boot can treat an existing identity as a new one.
-    if (lease) {
-      const devices = body.doc.devices;
-      if (!devices || typeof devices !== 'object' || Array.isArray(devices)
-          || Object.entries(devices).some(([key, row]) => key !== `d:${row?.deviceId}`)) {
-        throw new Error('journal: invalid device bindings');
-      }
-    }
+    if (lease && !bindsDevices(body.doc)) throw new Error('journal: invalid device bindings');
     head = record.revision;
     lastSeq = body.seq;
     return structuredClone(body.doc);
   }
 
-  async function commit(doc) {
+  /**
+   * Ask the local engine whether `doc` may be appended. Returns when it may, or
+   * when this is a checkout without an engine, and throws for everything else.
+   * `recovery` is the ticket of a reviewed recovery, or `null`.
+   */
+  function clearWithEngine(doc, current, observed, recovery) {
+    const deadline = performance.now() + COMMIT_LIMITS.timeoutMs;
+    const engine = resolveEngineSync(undefined, deadline);
+    if (engine.state === ABSENT) return;
+    if (engine.state !== PRESENT) {
+      throw new Error(`journal: the local engine cannot be used (${engine.reason})`);
+    }
+    const answer = decideCommit({
+      journal: handle,
+      held: current ? structuredClone(reservedBody(current).doc) : null,
+      head: observed,
+      seq: lastSeq,
+      document: doc,
+      expectedHead: head,
+      artifact: engine.artifact,
+      deadline,
+      recovery,
+    });
+    if (answer.decision !== 'commit' || answer.base !== observed || answer.seq !== doc.seq) {
+      throw new Error(`journal: the engine did not permit this commit (${answer.decision})`);
+    }
+    // Asking takes time. A head that moved meanwhile is refused here, before the
+    // store would keep the late write as a conflict.
+    const now = reserved()?.revision ?? 0;
+    if (now !== observed) {
+      throw new Error(`journal: concurrent write rejected, head moved ${observed} -> ${now}`);
+    }
+  }
+
+  /** Whether this very document is the one that first records a revocation. */
+  function recordsRevocation(doc) {
+    const last = Array.isArray(doc.quarantine) ? doc.quarantine.at(-1) : null;
+    return last?.seq === doc.seq && last.deviceStateChanged === true;
+  }
+
+  // Synchronous by contract: the coordinator takes the token in the same turn,
+  // and its callers may release the lease as soon as this returns or throws.
+  function commit(doc) {
+    // First of all, and on the object itself: a recovery belongs to this one
+    // object and to one attempt, so it is used up even when a check below fails.
+    const recovery = takeRecovery(doc);
     assertNoCredentials(doc, true);
     doc = structuredClone(doc);
     if (!doc || typeof doc !== 'object' || !Number.isSafeInteger(doc.seq) || doc.seq < 0) {
@@ -336,31 +401,10 @@ export function openJournal(directory, lease, openMode) {
       throw new Error(`journal: concurrent write rejected, head moved ${head} -> ${observed}`);
     }
 
-    // With no engine at the fixed path this appends the slot exactly
-    // as it always did. With an engine there, only a `commit` decision allows
-    // the write; anything the resolver cannot vouch for refuses here and
-    // appends nothing. The validations, the stale-sequence refusal and the head
-    // check above keep their own messages and all still run first.
-    const engine = await resolveEngine();
-    if (engine.state === UNUSABLE) {
-      throw new Error(`journal: the local engine cannot be used (${engine.reason})`);
-    }
-    if (engine.state === PRESENT) {
-      const decision = await decideCommit({
-        journal: handle,
-        held: current ? structuredClone(reservedBody(current).doc) : null,
-        head,
-        seq: lastSeq,
-        document: doc,
-        expectedHead: head,
-        artifact: engine.artifact,
-      });
-      if (decision.decision !== 'commit') {
-        throw new Error(`journal: the engine did not permit this commit (${decision.decision})`);
-      }
-    }
+    // A leased read refuses these rows, so a leased commit must not write them.
+    if (lease && !bindsDevices(doc)) throw new Error('journal: invalid device bindings');
 
-    const applied = store.apply({
+    const change = () => ({
       changeId: changeIdFor(doc.seq, doc),
       source: META.source,
       kind: META.kind,
@@ -368,6 +412,26 @@ export function openJournal(directory, lease, openMode) {
       base: head,
       body: frame(doc, current?.body),
     });
+    // The store refuses anything but an unchanged saved edit here, before the
+    // engine is asked, and judges it again when it saves.
+    const save = current && inexact(doc) ? revise(change()) : () => store.apply(change());
+
+    // In a checkout without an engine this appends the slot exactly
+    // as it always did. With an engine there, only a `commit` decision allows
+    // the write; anything the resolver cannot vouch for refuses here and
+    // appends nothing. The validations, the stale-sequence refusal and the head
+    // check above keep their own messages and all still run first.
+    try {
+      clearWithEngine(doc, current, observed, recovery);
+    } catch (error) {
+      if (recordsRevocation(doc)) {
+        error.message += '; the revocation is not saved, so mark the device as revoked '
+          + 'in the start configuration before a restart';
+      }
+      throw error;
+    }
+
+    const applied = save();
     if (applied.status !== 'applied' || applied.durable !== true || applied.duplicate !== false) {
       throw new Error(
         `journal: durable apply refused (status ${applied.status}, durable ${applied.durable}, ` +

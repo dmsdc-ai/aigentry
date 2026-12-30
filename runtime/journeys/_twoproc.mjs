@@ -1,9 +1,4 @@
-// The two-process exchange harness, as the journey map reaches it (J14).
-//
-// U8 asked for five `cases.tsv` rows whose runner is
-// `runtime/harness/two-process/peer.mjs`. The journey table only records a row
-// a journey case produces, so the four JS rows are driven from here, with the
-// same calls as `tests/two-process-exchange.test.mjs` cases 1-3 and 6.
+// The two-process exchange harness, as the journey cases reach it.
 //
 // THIS IS A PROTOCOL SUBSTITUTE, never device evidence: two processes of one
 // build on one machine. Every record carries `kind: 'protocol-substitute'` and
@@ -11,47 +6,27 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { tmp } from './_harness.mjs';
+import { newPeer, CUT_POINTS } from '../harness/two-process/peer.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PKG = path.resolve(HERE, '..', '..');
-const HARNESS = path.join(PKG, 'runtime', 'harness', 'two-process');
-
-export const { newPeer, CUT_POINTS, report, PROVISIONAL } =
-  await import(path.join(HARNESS, 'peer.mjs'));
-
-let seq = 0;
-
-/** One fresh owner-only scratch root per case, outside the tree when asked. */
-function scratch(name) {
-  seq += 1;
-  const root = path.join(
-    process.env.AIGENTRY_SAFE_SCRATCH || path.join(PKG, '.harness-scratch'),
-    `j14-${process.pid}-${seq}-${name}`,
-  );
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  return root;
-}
+export { CUT_POINTS };
 
 /** Two peers over one transport directory, each with its own root and home. */
 export function pair(name) {
-  const base = scratch(name);
-  const transportDir = path.join(base, 'transport');
-  const side = (who) => {
-    const own = path.join(base, who);
-    for (const sub of ['root', 'home', 'journal']) {
-      fs.mkdirSync(path.join(own, sub), { recursive: true, mode: 0o700 });
-    }
-    return newPeer({
-      root: path.join(own, 'root'),
-      home: path.join(own, 'home'),
-      journalRoot: path.join(own, 'journal'),
-      transportDir,
-      name: who,
-    });
+  const base = tmp(name);
+  const made = (...parts) => {
+    const dir = path.join(base, ...parts);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
   };
-  fs.mkdirSync(transportDir, { recursive: true, mode: 0o700 });
-  return { base, transportDir, sender: side('sender'), receiver: side('receiver') };
+  const transportDir = made('transport');
+  const side = (who) => newPeer({
+    root: made(who, 'root'),
+    home: made(who, 'home'),
+    journalRoot: made(who, 'journal'),
+    transportDir,
+  });
+  return { sender: side('sender'), receiver: side('receiver') };
 }
 
 /** Every result the journey rows read must carry both labels. */

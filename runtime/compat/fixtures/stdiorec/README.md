@@ -32,9 +32,11 @@ Nothing was written to stderr during the recording.
 **Blocked, and named:** `C9 cached dependency versions differ from
 package.json declarations` cannot be replayed — it reads `<root>/package.json`
 and `<root>/node_modules/*/package.json`, and no third-party bytes are
-redistributed. It is listed in `header.blocked` and stays blocked until a
-hosted job may install the released package (an open decision with the user) or
-those manifests are staged with their licences.
+redistributed. It is listed in `header.blocked`, because this recording can
+never answer it. The case takes a separate root instead, for package metadata
+only: `AIGENTRY_STDIO_METADATA_FIXTURE`, built by
+`.github/fixtures/stdio/stage.mjs` from pinned public archives. Without that
+root it fails in CI and is a named skip elsewhere.
 
 **Re-recording:** `out/scripts/j15_record_stdio.mjs <real-root> <out-dir>`,
 offline, against a staged root. It sends exactly the frames

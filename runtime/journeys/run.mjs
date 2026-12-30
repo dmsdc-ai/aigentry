@@ -86,7 +86,8 @@ for (const line of tap.split('\n')) {
     die(`the case name ${JSON.stringify(name)} contains "/", which TAP readers `
       + 'cannot tell from a file path — rename the case');
   }
-  seen.set(name, m[1] ? 'fail' : 'ok');
+  // A case marked SKIP or TODO was not measured, whatever the line answers.
+  seen.set(name, m[3] ?? (m[1] ? 'fail' : 'ok'));
 }
 
 // --- what the tree is supposed to carry -----------------------------------
@@ -136,6 +137,10 @@ for (const [name, entry] of table) {
     }
   } else if (observed === undefined) {
     rows.push([name, entry.file, 'fail', 'the case did not run']);
+    fail += 1;
+  } else if (observed === 'SKIP' || observed === 'TODO') {
+    // Neither a pass nor proof that a pinned gap is still there.
+    rows.push([name, entry.file, 'fail', `the case is marked ${observed} and was not measured`]);
     fail += 1;
   } else if (entry.expected === 'not reachable') {
     // Never a pass. The case asserts the gap, so `ok` means the gap is still

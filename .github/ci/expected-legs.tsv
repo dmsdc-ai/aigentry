@@ -23,6 +23,7 @@ test	os	ubuntu-latest,macos-latest,windows-latest	ci.yml
 test	node	20.11.0,22	ci.yml
 node-v6	node	20.11.0,22	ci.yml
 compat	os	ubuntu-latest,macos-latest,windows-latest	ci.yml
+compat-nested	os	ubuntu-latest,macos-latest,windows-latest	ci.yml
 compat-all	os	ubuntu-latest,macos-latest,windows-latest	ct.yml
 compat-nested	os	ubuntu-latest,macos-latest,windows-latest	ct.yml
 journeys	os	ubuntu-latest	ct.yml

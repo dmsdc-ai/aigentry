@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Aigentry app icon (task #1366). The brand mark from the approved design,
+  Aigentry app icon. The brand mark from the approved design,
   scaled for the installed app. Full-bleed background and a mark kept inside the
   central 80% safe zone, so the same file serves "any" and "maskable" without a
   second asset: a circular, squircle or rounded-square mask crops only padding.

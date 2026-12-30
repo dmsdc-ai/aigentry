@@ -26,19 +26,23 @@ name: ci
 #       check: it fails on a skipped job for landed content, on a failed detect, on an expired
 #       awaiting row, and on content present while its row still says awaiting.
 on:
+  # Branches only. A tag is the release workflow's event, and that workflow calls this file and
+  # ct.yml; a tag that also started this file directly would run every job twice.
   push:
+    branches:
+      - '**'
   pull_request:
   workflow_dispatch:
-  # The release workflow (it arrives with revision 7; THIS commit carries no release.yml)
-  # will call this file, so the gates it must pass ARE ci's gates, byte for byte: `needs:`
+  # The release workflow calls this file and ct.yml, and a tag publishes nothing until both
+  # have succeeded: the gates it must pass ARE these gates, byte for byte, because `needs:`
   # cannot cross workflows and a copy would drift. Outputs: the content flags, so the caller
-  # does not re-detect them. Until that caller exists, `workflow_call:` adds no run of its own.
+  # does not re-detect them.
   #
   # WHAT A CALL MEANS HERE, checked against GitHub's documented behaviour (ASSUMED until the
   # first hosted run confirms it):
-  #   * `github.ref` inside a called workflow is the CALLER's ref, not this file's — on a tag
-  #     push to that caller every job below sees refs/tags/v*, so the per-job concurrency
-  #     groups below are distinct from the branch push's groups by construction.
+  #   * `github.ref` and `github.workflow` inside a called workflow are the CALLER's, so the
+  #     groups below carry the workflow name as well as the ref: a called run and a direct run
+  #     on one ref never share a group.
   #   * a called run is part of the caller's run, so it has no run of its own to cancel or be
   #     cancelled by: the push run and the tag run can never cancel each other, which is the
   #     property revision 3's review fix was about.
@@ -75,7 +79,7 @@ permissions:
 # here, which reached main's `test` and `readme` jobs on all six legs. The variable appears
 # nowhere in main's tree so it was inert — but it is the same class of change, and main's two
 # jobs must differ from main's file by nothing. Every v6 job that needs it now sets it itself;
-# the three that spawn no engine (detect, awaiting-content, gate) do not.
+# the two that spawn no engine (detect, gate) do not.
 
 jobs:
   # WHICH v6 CONTENT HAS LANDED, measured against the COMMITTED expectations in
@@ -118,10 +122,13 @@ jobs:
       - name: The automation scripts' own cases
         run: |
           shopt -s nullglob
-          suites=(.github/ci/*.test.mjs)
+          suites=(.github/ci/*.test.mjs .github/ct/*.test.mjs .github/fixtures/*/*.test.mjs)
           if [ ${#suites[@]} -eq 0 ]; then echo "::error::no .github/ci/*.test.mjs suite was found"; exit 1; fi
           echo "automation suites: ${suites[*]}"
-          node --test "${suites[@]}"
+          # As TAP, so that what a case prints is a comment and never an error of this run.
+          status=0
+          node --test --test-reporter=tap "${suites[@]}" | tee "$RUNNER_TEMP/automation.tap" || status=$?
+          node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/automation.tap"
       - name: No tracked file is matched by the ignore file
         # MEASURED AT THE PUSH OF THE TESTER'S COMMIT. `dist/` excluded four fixture files that
         # the commit carries: added explicitly, so present, but the next file beside them would
@@ -198,7 +205,7 @@ jobs:
     # the tester (fmt 0, clippy 0, cargo test 1065/0 over 30 binaries) and the tester (1088/0).
     timeout-minutes: 45
     concurrency:
-      group: ci-rust-${{ github.ref }}-${{ matrix.os }}
+      group: ci-rust-${{ github.workflow }}-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
@@ -366,7 +373,8 @@ jobs:
 
   node-v6:
     # CONTENT-DEPENDENT since revision 5b (the review of revision 5). The acceptance and adapter
-    # files that do NOT touch the product entry: 12 + 3 = 15 files (the node split table).
+    # files that do NOT touch the product entry: the test files directly in runtime/acceptance and
+    # runtime/adapter that .github/ci/product-entry.txt does not list. The job prints their number.
     #
     # It used to be unconditionally required, and on the workflow commit it would have gone red
     # for content that has not landed rather than for a defect: bound-session.test.mjs
@@ -378,7 +386,7 @@ jobs:
     if: needs.detect.outputs.v6-acceptance == 'true'
     timeout-minutes: 30
     concurrency:
-      group: ci-node-v6-${{ github.ref }}-${{ matrix.node }}
+      group: ci-node-v6-${{ github.workflow }}-${{ github.ref }}-${{ matrix.node }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
@@ -392,7 +400,18 @@ jobs:
       # reached main's `test` and `readme` jobs. the tester: with this exported, a run leaves
       # the package root clean (0 files) instead of recreating ~138 files under
       # <package-root>/scratch (runtime/acceptance/store.test.mjs:388).
+      #
+      # The rest is ct.yml's measured recipe: the suites refuse to start without the engine's
+      # path, and a file that refuses at import counts as one case instead of its whole set.
+      # The hub and base-tree paths are explained there.
       AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
+      AIGENTRY_RUNTIME_BIN: ${{ github.workspace }}/runtime/target/release/aigentry-runtime
+      AIGENTRY_ADAPTER_DIR: ${{ github.workspace }}/runtime/adapter
+      AIGENTRY_HUB_DIR: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_HUB_FIXTURE: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
+      J9_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
+      AIGENTRY_TEST_FIXTURES: '1'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -418,7 +437,11 @@ jobs:
         run: cargo build --release --locked
         working-directory: runtime
       - name: Prove the engine is at the fixed path
-        run: test -x runtime/target/release/aigentry-runtime
+        # context.test.mjs compares the engine with a digest that is stated outside it, and fails
+        # without one. It is taken here, from the file that the step above has built.
+        run: |
+          test -x runtime/target/release/aigentry-runtime
+          echo "AIGENTRY_RUNTIME_SHA256=$(shasum -a 256 runtime/target/release/aigentry-runtime | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Acceptance + adapter, minus the product-entry files
         run: |
           set -o pipefail
@@ -430,7 +453,9 @@ jobs:
           done
           if [ ${#files[@]} -eq 0 ]; then echo "no files selected"; exit 1; fi
           echo "selected ${#files[@]} files"
-          node --test --test-reporter=tap "${files[@]}"
+          status=0
+          node --test --test-reporter=tap "${files[@]}" | tee "$RUNNER_TEMP/node-v6.tap" || status=$?
+          node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/node-v6.tap"
       - name: The package root is left clean
         # the tester: no scratch or target path inside the tree afterwards.
         run: |
@@ -443,29 +468,35 @@ jobs:
 
   product-entry:
     # REQUIRED IN FORM, CONDITIONAL ON CONTENT. These 27 files spawn, import or resolve
-    # bin/aigentry.js, which on this branch is still main's thin dispatch without the v6 verbs.
-    # The list and the deciding line for every file are in the node split table.
+    # bin/aigentry.js. The list and the deciding line for every file are in the node split table.
     #
     # REVISION 4 CHANGE: revision 3 carried `continue-on-error: true`, which runs the job and
     # then reports a FAILED run as a success — green with no evidence behind it, which is the
     # one thing the plan forbids. It is replaced by `needs: detect` plus `if:` on the
-    # entry-rehomed flag: while the content has not landed the job is SKIPPED and the
-    # awaiting-content job below says so in the summary; the moment commit group 5 of
-    # the landing map lands (lib/serve.js and the rest of the re-homed layout), the flag turns
-    # true and this job is a real required gate whose red is a real red. Nothing has to be
-    # edited at that commit.
+    # entry-rehomed flag: without lib/serve.js and the rest of the re-homed layout the job is
+    # SKIPPED, and the gate below refuses the run, because the row of that content reads landed.
     needs: detect
     if: needs.detect.outputs.entry-rehomed == 'true'
     timeout-minutes: 30
     concurrency:
-      group: ci-product-entry-${{ github.ref }}
+      group: ci-product-entry-${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
     env:
       # Was the workflow-level `env:` until revision 5 (the workflow-level env finding), where it also
       # reached main's `test` and `readme` jobs. the tester: with this exported, a run leaves
       # the package root clean (0 files) instead of recreating ~138 files under
       # <package-root>/scratch (runtime/acceptance/store.test.mjs:388).
+      #
+      # The rest is ct.yml's measured recipe, for the four acceptance files on this list and
+      # for tests/fixtures, which refuses to load without its flag.
       AIGENTRY_SAFE_SCRATCH: ${{ github.workspace }}/.safe-scratch
+      AIGENTRY_RUNTIME_BIN: ${{ github.workspace }}/runtime/target/release/aigentry-runtime
+      AIGENTRY_ADAPTER_DIR: ${{ github.workspace }}/runtime/adapter
+      AIGENTRY_HUB_DIR: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_HUB_FIXTURE: ${{ github.workspace }}/runtime/compat/fixtures/hub
+      AIGENTRY_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
+      J9_BASE_TREE: ${{ github.workspace }}/runtime/acceptance/fixtures/base-tree
+      AIGENTRY_TEST_FIXTURES: '1'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -495,21 +526,22 @@ jobs:
           for f in "${files[@]}"; do
             [ -f "$f" ] || { echo "listed file is absent: $f"; exit 1; }
           done
-          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}"
+          status=0
+          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee "$RUNNER_TEMP/product-entry.tap" || status=$?
+          node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/product-entry.tap"
 
   workbench:
     # CONTENT-DEPENDENT since revision 5b (the review of revision 5). The 139 files of tests/ that
     # touch neither the product entry nor a re-homed verb (the node split table) — the largest
     # body of v6 evidence in the landing, and in NO job of revision 1.
     #
-    # On the workflow commit `all=(tests/*.test.mjs)` under nullglob is EMPTY, the job prints
-    # "no files selected" and exits 1 — red for content that has not landed, with no row to say
-    # so. The `workbench-suites` row says so now, and the job waits for it like the others.
+    # Without tests/ the job would find no file and be red with no row to say why. The
+    # `workbench-suites` row says so, and the job waits for it like the others.
     needs: detect
     if: needs.detect.outputs.workbench-suites == 'true'
     timeout-minutes: 45
     concurrency:
-      group: ci-workbench-${{ github.ref }}
+      group: ci-workbench-${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
     env:
       # Was the workflow-level `env:` until revision 5 (the workflow-level env finding), where it also
@@ -532,6 +564,11 @@ jobs:
       - name: Build the engine into the DEFAULT target dir
         run: cargo build --release --locked
         working-directory: runtime
+      - name: Rebuild the four archived readers, before any suite
+        # Three suites compare this tree with older releases. The script builds those from the bytes
+        # under .github/fixtures/readers, read-only and outside the checkout, and prints one
+        # NAME=folder line for each. On any doubt it prints none and fails, which stops the job.
+        run: node .github/fixtures/readers/stage.mjs "$RUNNER_TEMP/readers" >> "$GITHUB_ENV"
       - name: Workbench suites, serialised
         # Serialised for the same reason as product-entry: tests/ carries fixed-port and
         # loopback-listener suites. One runner, one listener at a time.
@@ -547,29 +584,29 @@ jobs:
           done
           if [ ${#files[@]} -eq 0 ]; then echo "no files selected"; exit 1; fi
           echo "selected ${#files[@]} files"
-          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}"
+          # The readers again, right before they are read: the same bytes, and all four named.
+          node .github/fixtures/readers/stage.mjs --check "$RUNNER_TEMP/readers" > "$RUNNER_TEMP/readers.env"
+          for name in AIGENTRY_TEST_READY46 AIGENTRY_TEST_READY47 AIGENTRY_TEST_READY49 AIGENTRY_TEST_FALLBACK; do
+            grep -qxF "$name=${!name:-}" "$RUNNER_TEMP/readers.env" || { echo "$name does not name its archived reader"; exit 1; }
+          done
+          status=0
+          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee "$RUNNER_TEMP/workbench.tap" || status=$?
+          node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/workbench.tap"
 
   compat:
-    # ALL ELEVEN compat files. the tester corrects the number revision 3 was built on:
-    # runtime/compat/ holds eleven test files, and `304/304 is the eleven-file run with the
-    # full fixture set; run.sh's seven are 233/233`. run.sh globs `$HERE/*.test.mjs`, which is
-    # the seven top-level files only, so the four nested ones (stdio/, http/, sdk/ x2) were
-    # never in revision 3's run at all.
+    # EVERY suite runtime/compat/suites.tsv declares, through the runner a user would call: the
+    # POSIX script on Linux and macOS, its Node half directly on Windows, where `sh` would hand
+    # Node MSYS `/d/a/...` paths it cannot resolve. One table and one policy behind both.
     #
-    # REVISION 5 CHANGES (the nested-compat finding):
-    #   * the nested four moved OUT of this job into `compat-nested` below. They need three
-    #     fixture roots that the staged tree cannot satisfy yet, so they are their own piece of
-    #     content with its own row in expected-content.tsv — awaiting, not red, not green.
-    #   * windows-latest NEVER calls run.sh. `shell: bash` sets the step, but `sh run.sh` then
-    #     runs under Git-Bash and `exec node` is handed the MSYS `/d/a/...` paths its glob
-    #     produced, which Node on Windows will not resolve. That leg calls `node --test`
-    #     directly with native paths and every variable set.
-    #   * the fixture precondition checks all FIVE packages, not three (the tester).
+    # MEASURED ON A HOSTED RUN: this job demanded five fixture packages, two of which are
+    # withheld from the repository, so it stopped before any case ran on every leg; and it
+    # built no engine, which one of the suites reads. Both are supplied below. A suite that
+    # still cannot run is named BLOCKED by the runner, and the leg is red.
     needs: detect
     if: needs.detect.outputs.compat-fixtures == 'true'
     timeout-minutes: 30
     concurrency:
-      group: ci-compat-${{ github.ref }}-${{ matrix.os }}
+      group: ci-compat-${{ github.workflow }}-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
@@ -584,87 +621,64 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
         with: { node-version: '22' }
-      # `shell: bash` is the job default above and so covers every step here, windows-latest
-      # included: each of the three uses POSIX syntax (`for`, `[`, `$(cd ...)`) that cmd.exe,
-      # the Windows default, cannot run.
-      - name: All five fixture packages must be present
+      - name: Pin the toolchain and build the release engine, before any case
+        # runtime/compat/http/u21-admission.test.mjs digests the engine's bytes. The same step
+        # compat-nested runs. No CARGO_TARGET_DIR: the suites read the default path.
         run: |
-          for sub in hub work pty ptymcp logger; do
-            if [ ! -d "runtime/compat/fixtures/$sub" ]; then
-              echo "missing fixture root: runtime/compat/fixtures/$sub"
-              echo "run.sh names hub/, work/ and pty/; surfaces.test.mjs also reads"
-              echo "logger/dist/* and ptymcp/mcp-server/index.mjs from the same root (the tester A)"
-              exit 1
-            fi
-          done
-      - name: The seven top-level compat suites, through run.sh (Linux and macOS only)
-        # runtime/compat/http/handler.test.mjs:38 fixes PORT = 8787, so the directory run is
-        # serialised; run.sh passes extra arguments straight to `node --test`, and the reviewer
-        # confirms they land BEFORE the glob.
-        if: runner.os != 'Windows'
-        run: sh runtime/compat/run.sh runtime/compat/fixtures --test-concurrency=1
-      - name: The same seven, called directly with native paths (windows-latest)
-        # the nested-compat finding: `sh run.sh` under Git-Bash hands `exec node` the MSYS `/d/a/...`
-        # paths its glob produced, which Node on Windows will not resolve. So this leg does
-        # NOT call run.sh; it sets the same four variables run.sh exports (run.sh:26-29) as
-        # NATIVE paths (`pwd -W` is Git-Bash's own "print this as Windows sees it") and lists
-        # the seven files itself. Same suites, same variables, same serialisation.
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup override set 1.94.0
+          cargo build --release --locked
+        working-directory: runtime
+      - name: Prove the engine is at the one path the suites read
+        run: test -x runtime/target/release/aigentry-runtime
+      - name: Stage the fixture root, with the withheld telepty files from the released package
+        # Outside the checkout, so those bytes cannot be committed. One pinned version, its
+        # SHA-512 checked before it is unpacked, nothing installed.
+        run: node .github/ci/stage-telepty.mjs runtime/compat/fixtures "$RUNNER_TEMP/compat-fixtures"
+      - name: Stage the SDK fixture root from published packages
+        # Eight pinned archives, each checked against its SHA-512. If one is missing or differs
+        # the step fails, and no suite runs without its root.
+        run: node .github/fixtures/sdk/stage.mjs "$RUNNER_TEMP/aigentry-sdk"
+      - name: Stage the stdio package metadata
+        # For reading only: no server can run from this root, so it is never AIGENTRY_STDIO_FIXTURE.
+        run: node .github/fixtures/stdio/stage.mjs "$RUNNER_TEMP/aigentry-stdio-metadata"
+      - name: The package root and portable entry suites of the adapter (Windows)
+        # Both state rules for Windows. On Linux they can ask them only under a changed platform
+        # name. Here the system itself answers. The verdict takes no skipped case.
         if: runner.os == 'Windows'
         run: |
-          root=$(cd runtime/compat/fixtures && pwd -W)
-          files=(
-            runtime/compat/legacy.test.mjs
-            runtime/compat/portability.test.mjs
-            runtime/compat/recovery.test.mjs
-            runtime/compat/store-characterization.test.mjs
-            runtime/compat/surfaces.test.mjs
-            runtime/compat/telepty-compat.test.mjs
-            runtime/compat/telepty-plan-cli.test.mjs
-          )
-          for f in "${files[@]}"; do
-            [ -f "$f" ] || { echo "compat file is absent: $f"; exit 1; }
-          done
-          if [ ${#files[@]} -ne 7 ]; then
-            echo "expected 7 top-level compat files, have ${#files[@]}"; exit 1
-          fi
-          AIGENTRY_SURFACE_FIXTURE="$root" \
-          AIGENTRY_HUB_FIXTURE="$root/hub" \
-          AIGENTRY_WORK_FIXTURE="$root/work" \
-          AIGENTRY_PTY_FIXTURE="$root/pty" \
-          node --test --test-reporter=tap --test-concurrency=1 "${files[@]}"
-      - name: The file set must be exactly the seven this job names
-        # So that a NEW top-level compat suite cannot be added and silently never run: the glob
-        # and the committed list have to agree. (The nested four are `compat-nested`'s.)
-        run: |
-          shopt -s nullglob
-          found=(runtime/compat/*.test.mjs)
-          if [ ${#found[@]} -ne 7 ]; then
-            echo "runtime/compat/ holds ${#found[@]} top-level *.test.mjs, expected 7:"
-            printf '  %s\n' "${found[@]}"
-            echo "add it to this job and to the windows list above, or remove it"
-            exit 1
-          fi
+          status=0
+          node --test --test-reporter=tap runtime/adapter/package-root.test.mjs runtime/adapter/portable-entry.test.mjs | tee "$RUNNER_TEMP/adapter-windows.tap" || status=$?
+          node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/adapter-windows.tap"
+      - name: Every compat suite, through run.sh (Linux and macOS)
+        # Serialised: runtime/compat/http/handler.test.mjs fixes PORT = 8787.
+        if: runner.os != 'Windows'
+        env:
+          AIGENTRY_SDK_FIXTURE: ${{ runner.temp }}/aigentry-sdk
+          AIGENTRY_SAFE_SCRATCH: ${{ runner.temp }}/aigentry-sdk/scratch
+          AIGENTRY_STDIO_METADATA_FIXTURE: ${{ runner.temp }}/aigentry-stdio-metadata
+        run: sh runtime/compat/run.sh "$RUNNER_TEMP/compat-fixtures" --test-concurrency=1
+      - name: Every compat suite, through run.mjs (Windows)
+        if: runner.os == 'Windows'
+        env:
+          AIGENTRY_SDK_FIXTURE: ${{ runner.temp }}/aigentry-sdk
+          AIGENTRY_SAFE_SCRATCH: ${{ runner.temp }}/aigentry-sdk/scratch
+          AIGENTRY_STDIO_METADATA_FIXTURE: ${{ runner.temp }}/aigentry-stdio-metadata
+        run: node runtime/compat/run.mjs "$RUNNER_TEMP/compat-fixtures" --test-concurrency=1
 
-  # THE NESTED FOUR (stdio/, http/, sdk/ x2). Their own job and their own content row, because
-  # the nested-compat finding shows the staged fixture tree CANNOT satisfy them yet: they read three
-  # roots beyond run.sh's four —
-  #   AIGENTRY_HTTP_FIXTURE   absolute, must contain apps/server/main.mjs (handler.test.mjs:32-35)
-  #   AIGENTRY_SDK_FIXTURE    exports.test.mjs:24, logger.test.mjs:22, and the suites also read
-  #                           projects/p1, projects/p2 and projects/*/anchor.mjs
-  #                           (exports.test.mjs:28-29, logger.test.mjs:31)
-  #   AIGENTRY_STDIO_FIXTURE  absolute, must contain mcp-server/index.mjs (stdio/harness.mjs:10-14)
-  # and the staged root has no work/apps/server/main.mjs, no sessions.mjs and no projects/p1|p2.
-  # So this is `awaiting` in expected-content.tsv (owner: the tester, who is extending both the
-  # fixture root and runtime/compat/run.mjs) and the job is SKIPPED until that lands — not red
-  # by design, and the `gate` job below says out loud that it is awaiting.
-  #
-  # run.sh is not called here at all, on any OS: it globs only its own directory.
+  # THE NESTED SUITES (stdio/, http/, sdk/, mcp/). Their own job and their own content row: they
+  # read three roots the top-level suites do not —
+  #   AIGENTRY_HTTP_FIXTURE   must contain apps/server/main.mjs: fixtures/http-source does
+  #   AIGENTRY_STDIO_FIXTURE  must contain mcp-server/index.mjs: fixtures/stdiorec does, a replay
+  #   AIGENTRY_SDK_FIXTURE    must contain projects/p1/anchor.mjs: staged below, outside the tree
+  # run.mjs points at the first two itself. A fourth, AIGENTRY_STDIO_METADATA_FIXTURE, holds
+  # package files one stdio case compares.
   compat-nested:
     needs: detect
     if: needs.detect.outputs.compat-nested-fixtures == 'true'
     timeout-minutes: 30
     concurrency:
-      group: ci-compat-nested-${{ github.ref }}-${{ matrix.os }}
+      group: ci-compat-nested-${{ github.workflow }}-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
@@ -679,11 +693,6 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # actions/setup-node v4.4.0
         with: { node-version: '22' }
-      # ONE command once the tester's Node runner lands; it is what the tester is extending to
-      # cover these four, and it resolves its own paths, so it needs none of the variables
-      # below. While it is absent this job is skipped anyway (its content row is awaiting), so
-      # the fallback is reached only in the window where run.mjs exists but has not yet taken
-      # over the nested set.
       - name: Pin the toolchain and build the release engine, before any case
         # MEASURED ON THE FIRST HOSTED RUN, every system: runtime/compat/http/u21-admission.
         # test.mjs failed with ENOENT on runtime/target/release/aigentry-runtime. The nested
@@ -698,57 +707,40 @@ jobs:
         working-directory: runtime
       - name: Prove the engine is at the one path the suites read
         run: test -x runtime/target/release/aigentry-runtime
-      - name: All eleven through the tester's Node runner, when it is there
-        id: runner
-        if: hashFiles('runtime/compat/run.mjs') != ''
-        run: node runtime/compat/run.mjs runtime/compat/fixtures --test-concurrency=1
-      - name: The nested four directly, with all seven fixture roots
-        if: steps.runner.outcome == 'skipped'
-        # `pwd -W` on Windows (Git-Bash prints the native path), plain `pwd` elsewhere: every
-        # one of these roots is documented as absolute, and an MSYS path is what the reviewer
-        # measured Node refusing.
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then root=$(cd runtime/compat/fixtures && pwd -W)
-          else root=$(cd runtime/compat/fixtures && pwd); fi
-          files=(
-            runtime/compat/stdio/mcp-stdio.test.mjs
-            runtime/compat/http/handler.test.mjs
-            runtime/compat/sdk/exports.test.mjs
-            runtime/compat/sdk/logger.test.mjs
-          )
-          for f in "${files[@]}"; do
-            [ -f "$f" ] || { echo "nested compat file is absent: $f"; exit 1; }
-          done
-          if [ ${#files[@]} -ne 4 ]; then
-            echo "expected 4 nested compat files, have ${#files[@]}"; exit 1
-          fi
-          AIGENTRY_SURFACE_FIXTURE="$root" \
-          AIGENTRY_HUB_FIXTURE="$root/hub" \
-          AIGENTRY_WORK_FIXTURE="$root/work" \
-          AIGENTRY_PTY_FIXTURE="$root/pty" \
-          AIGENTRY_HTTP_FIXTURE="$root/work" \
-          AIGENTRY_SDK_FIXTURE="$root/work" \
-          AIGENTRY_STDIO_FIXTURE="$root/ptymcp" \
-          node --test --test-reporter=tap --test-concurrency=1 "${files[@]}"
+      - name: Stage the fixture root, with the withheld telepty files from the released package
+        run: node .github/ci/stage-telepty.mjs runtime/compat/fixtures "$RUNNER_TEMP/compat-fixtures"
+      - name: Stage the SDK fixture root from published packages
+        # Eight pinned archives, each checked against its SHA-512. If one is missing or differs
+        # the step fails, and no suite runs without its root.
+        run: node .github/fixtures/sdk/stage.mjs "$RUNNER_TEMP/aigentry-sdk"
+      - name: Stage the stdio package metadata
+        # For reading only: no server can run from this root, so it is never AIGENTRY_STDIO_FIXTURE.
+        run: node .github/fixtures/stdio/stage.mjs "$RUNNER_TEMP/aigentry-stdio-metadata"
+      - name: Every compat suite, through run.mjs
+        env:
+          AIGENTRY_SDK_FIXTURE: ${{ runner.temp }}/aigentry-sdk
+          AIGENTRY_SAFE_SCRATCH: ${{ runner.temp }}/aigentry-sdk/scratch
+          AIGENTRY_STDIO_METADATA_FIXTURE: ${{ runner.temp }}/aigentry-stdio-metadata
+        run: node runtime/compat/run.mjs "$RUNNER_TEMP/compat-fixtures" --test-concurrency=1
 
   journeys:
-    # The 77-case journey map (the tester Part C, the tester Part D, the tester).
+    # The journey map: every case of runtime/journeys/cases.tsv.
     #
     # REVISION 4 CHANGES:
     #   * the measure is `node runtime/journeys/run.mjs`, the tester's own case runner, not a
-    #     glob over runtime/journeys/*.test.mjs. The runner is what knows about cases.tsv's 77
-    #     rows and the THIRD result a glob cannot express: the tester — 73 pass, 0 fail, 4
-    #     not reachable, exit 0; a not-reachable case is never a pass, and when such a gap
-    #     closes the runner says `the gap closed — update cases.tsv` instead of going green.
+    #     glob over runtime/journeys/*.test.mjs. The runner is what knows about the rows of
+    #     cases.tsv and the THIRD result a glob cannot express, not reachable: such a case is
+    #     never a pass, and when the gap closes the runner says `the gap closed — update
+    #     cases.tsv` instead of going green.
     #     Its exit codes are a contract (the tester): 0 all expected cases ran, 1 an expected
     #     case did not run or a case is absent from cases.tsv, 2 zero cases ran or no engine.
     #   * `needs: detect` + `if:` on the journeys flag, for the same reason as compat: the
-    #     tester owns runtime/journeys/** and it has not landed.
+    #     tester owns runtime/journeys/**.
     needs: detect
     if: needs.detect.outputs.journeys == 'true'
     timeout-minutes: 30
     concurrency:
-      group: ci-journeys-${{ github.ref }}
+      group: ci-journeys-${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     defaults:
@@ -763,7 +755,7 @@ jobs:
         run: |
           for f in runtime/journeys/run.mjs runtime/journeys/cases.tsv; do
             if [ ! -f "$f" ]; then
-              echo "$f is absent: the 77-case journey map cannot be re-measured"
+              echo "$f is absent: the journey map cannot be re-measured"
               exit 1
             fi
           done
@@ -774,11 +766,12 @@ jobs:
         # the tester Part C: "re-measured against the j8qa release binary".
         run: cargo build --release --locked
         working-directory: runtime
-      - name: The journey measure, run from the repository root
+      - name: The journey measure, and the case files as TAP beside it
         # One command, as the tester states it: `node runtime/journeys/run.mjs
         # [output.tsv]`, resolving the tree two levels up and reading the engine only at its
-        # fixed path. The TSV goes to RUNNER_TEMP so the run leaves the checkout clean, and
-        # the runner's own exit status is this step's status — nothing re-interprets it.
+        # fixed path. The TSV goes to RUNNER_TEMP so the run leaves the checkout clean. The step
+        # passes only when the runner does and no case was skipped, which the runner sees for a
+        # top-level case but not for a nested one. So the files run once more, as TAP.
         # EXIT STATUS IS A CONTRACT (the tester, the review of revision 4): 0 every expected case
         # ran, 1 an expected case did not run or a case is absent from cases.tsv, 2 BLOCKED —
         # zero cases ran, or there is no engine. Each of the three is reported by NAME, and 2 is
@@ -794,13 +787,38 @@ jobs:
             2) verdict="BLOCKED — zero cases ran, or there is no engine. Blocked is NOT a pass" ;;
             *) verdict="UNKNOWN exit $rc — not a documented status, so not a pass" ;;
           esac
+          # The runner exits 0 with cases blocked for a file the tree does not hold. Blocked
+          # is honest about scope, but those cases did not run, so this job does not pass.
+          if [ "$rc" -eq 0 ]; then
+            blocked=$(awk -F'\t' '$3 == "blocked" { n += 1 } END { print n + 0 }' "$RUNNER_TEMP/journeys.tsv")
+            if [ "$blocked" -gt 0 ]; then
+              rc=1; verdict="FAIL — $blocked case(s) blocked for an absent file did not run"
+            fi
+          fi
+          # Out of reach is a third result, never a pass and never a skip. Five cases are, each with
+          # its reason in cases.tsv; workflow-order.test.mjs names them. A sixth is refused.
+          unreached=-   # without an engine the runner writes no table
+          cases=-
+          if [ -f "$RUNNER_TEMP/journeys.tsv" ]; then
+            cases=$(awk -F'\t' 'NR > 1 && /[^ \t]/ { n += 1 } END { print n + 0 }' "$RUNNER_TEMP/journeys.tsv")
+            unreached=$(awk -F'\t' '$3 == "not reachable" { n += 1 } END { print n + 0 }' "$RUNNER_TEMP/journeys.tsv")
+          fi
+          if [ "$rc" -eq 0 ] && [ "$unreached" -gt 5 ]; then
+            rc=1; verdict="FAIL — $unreached cases are out of reach, and only 5 may be"
+          fi
           {
-            echo "| journey measure | exit | verdict | rows |"
-            echo "| --- | ---: | --- | ---: |"
-            echo "| runtime/journeys/run.mjs | $rc | $verdict | $(grep -c . "$RUNNER_TEMP/journeys.tsv" 2>/dev/null || echo 0) |"
+            echo "| journey measure | exit | verdict | cases | not reachable |"
+            echo "| --- | ---: | --- | ---: | ---: |"
+            echo "| runtime/journeys/run.mjs | $rc | $verdict | $cases | $unreached |"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "journeys: $verdict"
           [ "$rc" -eq 0 ]
+          shopt -s nullglob
+          files=(runtime/journeys/*.test.mjs)
+          if [ ${#files[@]} -eq 0 ]; then echo "zero journey files is not evidence"; exit 1; fi
+          status=0
+          node --test --test-concurrency=1 --test-reporter=tap "${files[@]}" | tee "$RUNNER_TEMP/journeys.tap" || status=$?
+          node .github/ci/tap-verdict.mjs "$status" "$RUNNER_TEMP/journeys.tap"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # actions/upload-artifact v4.6.2
         if: always()
         with:
@@ -816,7 +834,8 @@ jobs:
   # runs when a job failed, when a job was skipped, and when `detect` itself died — the three
   # states in which revision 4's design would have reported green.
   #
-  # Set THIS job, and only this job, as the branch's required status check. It fails unless:
+  # Set THIS job, and only this job, as the branch's required status check of CI. A branch rule
+  # knows a check by the name it shows: `CI gate` here, `CT gate` in ct.yml. It fails unless:
   #   * detect concluded success (otherwise no flag in the run can be trusted);
   #   * every piece whose row says `landed` is present AND its jobs concluded success — a
   #     SKIPPED job fails the gate, because GitHub counts a skipped required check as
@@ -825,6 +844,7 @@ jobs:
   #   * no piece is present while its row still says awaiting ("update expected-content.tsv").
   # The verdict and the table come from .github/ci/content-gate.mjs, which has its own cases.
   gate:
+    name: CI gate
     if: always()
     needs:
       - detect
@@ -871,7 +891,8 @@ jobs:
       - name: The content gate decides
         # It also reads .github/ci/known-red.tsv when that file exists: a known-red leg is NAMED
         # with its owner and expiry and the run stays RED. Nothing here turns a red job green.
-        run: node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" .
+        # A row names its jobs in BOTH workflows. `ci` says which of them this run answers for.
+        run: node .github/ci/content-gate.mjs gate .github/ci/expected-content.tsv "$RUNNER_TEMP/jobs.json" . ci
       - name: Every job that was required by its own nature must also have succeeded
         # The content gate speaks for the content-dependent jobs. These FOUR depend on no
         # content row at all, so they are required unconditionally and are checked here, by

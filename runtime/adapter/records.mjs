@@ -2,8 +2,8 @@
 // store, with the locally built offline engine deciding what may happen before
 // anything is written.
 //
-// Task 1384: C02 (record store and conflict preservation), P2 contract layer,
-// with REC04 and REC06 as the recovery conditions. This is a private upper
+// The contract layer for the record store and conflict preservation, including
+// the recovery conditions. This is a private upper
 // consumer exactly like `adapter/store.mjs`: not exported from any package
 // manifest, not a CLI, and it changes nothing about the existing CLI / MCP /
 // SDK / HTTP surfaces.
@@ -15,7 +15,7 @@
 //   * all deciding goes to the engine's `record-decide` op, which is pure: it
 //     is handed the facts this adapter read and answers with a typed verdict;
 //   * publishing happens only when the verdict names something to publish, and
-//     only through `handle.apply()`, the operating writer until G05.
+//     only through `handle.apply()`, the operating writer for now.
 //
 // What a success means, and only this: at decision time these facts described
 // the store, and the publish the verdict allowed was accepted by the existing
@@ -36,7 +36,7 @@ import { requestBatch } from './client.mjs';
  * Thrown for every refusal this adapter raises itself. Carries no path, body
  * or id in its message.
  *
- * Wave9 Fix 2: it does carry `published` and, when there is one, `receipt`.
+ * It does carry `published` and, when there is one, `receipt`.
  * A refusal raised *after* a write landed must let the caller see that a write
  * landed — otherwise the one error that matters most is the one that looks
  * like nothing happened. `published` is `false` on every refusal that wrote
@@ -82,7 +82,7 @@ function canonical(value, depth = 0) {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) refuse('body_rejected', 'non-finite number');
-    // store39 / U10. The store refuses an integer outside the exact integer
+    // The store refuses an integer outside the exact integer
     // range (`store.mjs`, "integers must be exactly representable"), because
     // beyond it the digits stored are not provably the digits sent. The
     // pre-write rule has to refuse the same documents as the write rule, by
@@ -93,7 +93,7 @@ function canonical(value, depth = 0) {
     return value;
   }
   if (Array.isArray(value)) {
-    // Wave18 / C2d. The store requires arrays to be dense (`store.mjs:472`).
+    // The store requires arrays to be dense (`store.mjs:472`).
     // `map` skips holes and `JSON.stringify` writes them as `null`, so a sparse
     // array used to be digested here as though the holes were data: the engine
     // decided over a document the store would then refuse to write. The
@@ -113,7 +113,7 @@ function canonical(value, depth = 0) {
   }
   // `Object.create(null)`, not `{}` — and `define`, not assignment.
   //
-  // Wave13 / Sweep1 `records.mjs:94`. A body that came off a wire can carry a
+  // A body that came off a wire can carry a
   // `"__proto__"` key as a real own property (`JSON.parse` makes one; an object
   // literal cannot). Assigning it onto a `{}` literal hits the prototype
   // setter: the key never becomes data, it vanishes from the digested value,
@@ -174,7 +174,7 @@ function checkArguments(options) {
   if (!plain(options.change)) refuse('invalid_arguments', 'change must be a plain object');
   const given = Object.keys(options.change).sort();
   if (given.length !== CHANGE_KEYS.length || !CHANGE_KEYS.every((k, i) => given[i] === k)) {
-    refuse('invalid_arguments', 'change must carry exactly the six C02 fields');
+    refuse('invalid_arguments', 'change must carry exactly the fields base, body, changeId, id, kind and source');
   }
   // The id is required to arrive already normalized: this adapter does not
   // reimplement `normalizeId()`, so it refuses what it cannot speak for.
@@ -222,7 +222,7 @@ function factsOf(snapshot, durability) {
 }
 
 /**
- * What the store reports about the snapshot the facts came from — Wave9 Fix 1.
+ * What the store reports about the snapshot the facts came from.
  *
  * The store module reports no verification status of its own: its whole handle
  * is `dir`, the `apply*` family, `snapshot()`, `compact()` and `recover()`.
@@ -248,7 +248,7 @@ function factsOf(snapshot, durability) {
  * opened and then could not report its snapshot is `not-observed`.
  */
 /**
- * rec5. The change-id namespace the metadata journal mints into
+ * The change-id namespace the metadata journal mints into
  * (`journal.mjs`'s `j<layout>.<seq>.<32 hex>`). Matched on the shape of the
  * namespace, not on one layout number, so a later layout is covered too.
  */
@@ -260,15 +260,15 @@ const RESERVED_CHANGE_ID = /^j\d+\./;
  * The record key is read from `journal.mjs` itself, so there is one definition
  * of it — but *lazily*, inside this call: `journal.mjs` already imports the
  * sync-state adapter, and a load-time edge from here would drag that cycle
- * into every importer of this file (the temporal-dead-zone failure g8e
+ * into every importer of this file (the temporal-dead-zone failure that was
  * measured). The import is cached after the first call.
  */
 /**
- * rec6. Asked of `history`, not of `records`.
+ * Asked of `history`, not of `records`.
  *
  * `records` is the *current* record set. A journal directory whose metadata
- * change is in the store but is not current — the reviewer's "before its first
- * `commit()`", measurable here as a first change whose base the store did not
+ * change is in the store but is not current — for example before its first
+ * `commit()`, measurable here as a first change whose base the store did not
  * accept, which lands as a conflicting slot — answered `false` and let
  * `putRecord` write a foreign record into it. `history` holds every slot ever
  * applied, in any status, so the question asked is the right one: *has this
@@ -390,11 +390,11 @@ export async function putRecord(options) {
   checkArguments(options);
   const { directory, artifact, intent, change, signal, limits } = options;
 
-  // rec5 (Wave22Review Group 1). This function takes the caller's directory
+  // This function takes the caller's directory
   // *and* change id, and the metadata journal shares this store, so without
   // these two refusals an in-tree writer can put a record into the journal's
-  // own directory and can spell its id in the journal's own namespace. g8e
-  // closed the read side; this is the write side, and it is closed outright
+  // own directory and can spell its id in the journal's own namespace. The
+  // read side is closed already; this is the write side, and it is closed outright
   // rather than filtered, because neither is of any use to a records caller.
   if (RESERVED_CHANGE_ID.test(change.changeId)) {
     refuse('reserved_change_id', 'the metadata journal owns this change-id namespace');
@@ -412,7 +412,7 @@ export async function putRecord(options) {
   }
   const digest = predictBodyDigest(change.body);
 
-  // Wave9 Fix 1: when the store could not report a snapshot there is no
+  // When the store could not report a snapshot there is no
   // ledger to send, and the adapter does not invent an empty one — an empty
   // ledger and an unobserved ledger are the two things this fix exists to keep
   // apart. The absence is sent *as* an absence and the kernel decides from it,
@@ -492,7 +492,7 @@ function publishIfAllowed(handle, change, digest, answer, observed) {
       { durability: observed.durability });
   }
   if (verdict === 'unconfirmed-after-publish') {
-    // REC04. The caller is told to look again and nothing is written; this
+    // The caller is told to look again and nothing is written; this
     // adapter does not re-read on its own, because a second read it chose
     // itself would be a retry of an unknown outcome.
     return Object.freeze({
@@ -516,7 +516,7 @@ function publishIfAllowed(handle, change, digest, answer, observed) {
     changeId: change.changeId, source: change.source, kind: change.kind,
     id: change.id, base: change.base, body: change.body,
   });
-  // Wave9 Fix 2. The write has happened by now. A disagreement with the
+  // The write has happened by now. A disagreement with the
   // prediction is still reported — the facts may have gone stale between the
   // read and the write, and smoothing that over would hide it — but the error
   // carries the receipt the store actually returned and `published: true`, so

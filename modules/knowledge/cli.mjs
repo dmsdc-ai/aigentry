@@ -98,7 +98,7 @@ const FLAGS = Object.freeze({
 });
 
 /**
- * w3d. A usage mistake, carried as a **code** and never as a sentence built
+ * A usage mistake, carried as a **code** and never as a sentence built
  * from the caller's own argv: those messages echoed whatever was typed, which
  * is a path or a store value as often as not. The code chooses one fixed
  * sentence below; the usage text still follows it, which is what keeps a fixed
@@ -329,7 +329,7 @@ async function run(verb, options) {
 }
 
 /**
- * w3b — what one refusal looks like to the person who typed the command.
+ * What one refusal looks like to the person who typed the command.
  *
  * One fixed sentence per code, written here and nowhere else. A code this
  * table does not know still prints a code and a sentence, never the thrown
@@ -370,7 +370,7 @@ async function main(argv) {
     parsed = parse(argv);
   } catch (error) {
     if (argv[0] === 'audit-exports') return 2;
-    // w3d: the same rule as the catch path below — a fixed code and one fixed
+    // The same rule as the catch path below — a fixed code and one fixed
     // sentence, never the thrown message, which here was built from the
     // caller's own argv and echoed paths and store values back.
     process.stderr.write(`knowledge: ${refusalLine(error)}\n\n${USAGE}`);
@@ -387,7 +387,7 @@ async function main(argv) {
   } catch (error) {
     if (parsed.verb === 'audit-exports') return 2;
     // Fail closed and say what was refused. No restriction is relaxed on error.
-    // w3b: a fixed code and a fixed sentence, never the thrown message — the
+    // A fixed code and a fixed sentence, never the thrown message — the
     // messages that reach here carry the engine's own refusal text
     // (`records.mjs` `settle()`) and absolute artifact paths
     // (`runtime.mjs`), and neither is the user's business.

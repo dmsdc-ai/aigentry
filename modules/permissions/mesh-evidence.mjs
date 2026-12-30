@@ -7,7 +7,7 @@
  * host OS, and contains no Telepty code. Every fact it reports comes from the supplied evidence
  * bundle; anything the bundle does not prove is reported as unverified, never as verified.
  *
- * Hard invariants (Art. 14 safety gate, "fail secure = deny by default"):
+ * Hard invariants (safety gate, "fail secure = deny by default"):
  *   1. A self-claimed result never counts as verified. Every receipt needs at least one
  *      attestation from a party other than the claimed sender, bound to the receipt digest.
  *   2. Synthetic evidence is never equated to live evidence. A receipt is live only when its
@@ -24,7 +24,7 @@
  *      every attestation, digest, denial, revocation, dedup, expiry, recovery, host-distinctness,
  *      allowlisting and conflict gate below stays exactly as strict.
  *
- * Round policy (user approval v4.1 of 2026-12-15, superseding the fixed cap of 3):
+ * Round policy (no cap by default; the previous revision had a fixed cap of 3):
  *   - `PEER_ROUND_CAP` unset, empty or `'unlimited'` -> unlimited rounds. This is the default.
  *   - `PEER_ROUND_CAP` an explicit positive integer  -> that finite cap, enforced exactly as the
  *     previous revision enforced 3 (`LEGACY_PEER_ROUND_CAP`), so an explicit finite caller keeps
@@ -38,7 +38,7 @@
  * Determinism: no ambient clock. Freshness is evaluated only against `options.evaluatedAt`.
  * With no `evaluatedAt` the expiry field is reported unverified rather than silently accepted.
  *
- * Dependencies: Node builtins only (`node:crypto`), per Art. 17 (zero external dependency).
+ * Dependencies: Node builtins only (`node:crypto`), no external dependency.
  */
 
 import { createHash } from 'node:crypto';
@@ -182,11 +182,11 @@ export const PEER_ROUND_CAP_VARIABLE = 'PEER_ROUND_CAP';
 /** Sentinel accepted (and reported) for "no finite cap". */
 export const PEER_ROUND_CAP_UNLIMITED = 'unlimited';
 
-/** Default when `PEER_ROUND_CAP` is unset or empty: unlimited (user approval v4.1). */
+/** Default when `PEER_ROUND_CAP` is unset or empty: unlimited. */
 export const DEFAULT_PEER_ROUND_CAP = PEER_ROUND_CAP_UNLIMITED;
 
 /**
- * The finite cap the previous revision hard-coded (Rule 49, 3 aggregate rounds per task).
+ * The finite cap the previous revision hard-coded (3 aggregate rounds per task).
  * Kept as an explicit, selectable value so a finite caller reproduces the previous behavior:
  * `verifyMeshEvidence(bundle, { peerRoundCap: LEGACY_PEER_ROUND_CAP })`.
  */
@@ -194,8 +194,8 @@ export const LEGACY_PEER_ROUND_CAP = 3;
 
 export const EVIDENCE_LIMITS = Object.freeze({
   /**
-   * Aggregate query/response rounds per task. `null` means unlimited, which is the default since
-   * user approval v4.1 (2026-12-15); the previous fixed 3 is retained as `legacyPeerRoundCap` and
+   * Aggregate query/response rounds per task. `null` means unlimited, which is the
+   * default; the previous fixed 3 is retained as `legacyPeerRoundCap` and
    * is still enforced verbatim when a caller asks for it explicitly.
    */
   aggregateRoundsPerTask: null,

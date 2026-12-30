@@ -24,25 +24,32 @@
 //! `TMPDIR`, nothing outside those roots is read or written, no network is
 //! touched and no product binary is run.
 
+#[cfg(unix)]
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
+use aigentry_runtime::claim_store::{ClaimStore, StoreFault};
+use aigentry_runtime::isolation::TableFault;
+
+#[cfg(unix)]
 use aigentry_runtime::isolation::{
     AdmitFault, Attempt, Children, ClaimTable, Exposure, Liveness, Observed, Platform, PortPlan,
-    Resource, Separation, ServiceObservation, Surface, TableFault,
+    Resource, Separation, ServiceObservation, Surface,
 };
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(unix)]
-use aigentry_runtime::claim_store::{
-    surface, ClaimStore, StoreFault, FORMAT_TAG, LEASE_NAME, LOCK_NAME, TABLE_NAME,
-};
+use aigentry_runtime::claim_store::{surface, FORMAT_TAG, LEASE_NAME, LOCK_NAME, TABLE_NAME};
 
 // ── fixtures ──────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
 fn all(separation: Separation) -> BTreeMap<Resource, Separation> {
     [
         Resource::Home,
@@ -55,6 +62,7 @@ fn all(separation: Separation) -> BTreeMap<Resource, Separation> {
     .collect()
 }
 
+#[cfg(unix)]
 fn steady_service() -> ServiceObservation {
     ServiceObservation {
         service: "svc-pre".to_string(),
@@ -67,6 +75,7 @@ fn steady_service() -> ServiceObservation {
 
 /// The adopted shape, as `isolation_env` builds it. Copied rather than shared
 /// because that file is the policy owner's and is not edited here.
+#[cfg(unix)]
 fn clean_attempt() -> Attempt {
     Attempt {
         test_id: "h07-a".to_string(),
@@ -92,6 +101,7 @@ fn clean_attempt() -> Attempt {
     }
 }
 
+#[cfg(unix)]
 fn claimant(test_id: &str, claim: &str) -> Attempt {
     let mut attempt = clean_attempt();
     attempt.test_id = test_id.to_string();
@@ -377,7 +387,7 @@ fn the_non_unix_half_is_unsupported_on_platform_and_never_empty() {
         let root = Path::new("C:\\dummy\\claim-store");
         assert_eq!(
             ClaimStore::open(root).err(),
-            Some(TableFault::UnsupportedOnPlatform),
+            Some(StoreFault::Table(TableFault::UnsupportedOnPlatform)),
             "there is no claim table on this platform to open"
         );
     }

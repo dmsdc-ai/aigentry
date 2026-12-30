@@ -21,7 +21,8 @@ it hard-fails when the variable is unset. Intended to live at
 ## Temp, copy and cleanup discipline (preview-review items 1 and 2)
 
 - **One private 0700 root per run** (`mkdtemp` under the real `tmpdir`); every
-  scratch path is a uniquely named child of it. Asserted by `HYG`.
+  scratch path is a uniquely named child of it. Asserted by `HYG`. Windows keeps no
+  such mode, so there `HYG` asks for the real owner and access rules instead.
 - **Imports go through `pathToFileURL`**, never a bare absolute path — see the
   file-URL section below.
 - **Selective copy.** Only `apps/server`, `modules/tasks`, `modules/terminals` are
@@ -56,7 +57,14 @@ specifier is a `file:` URL, asserts the encode/decode round-trip for seven
 reserved-character shapes, and asserts that importing the **bare** path still
 rejects — so the defect cannot silently return.
 
-## Seam limitation (the one deviation, as authorized)
+## Seam limitation (the one deviation off Windows, as authorized)
+
+On Windows there is a second one: the scratch copies of the two store modules import the
+POSIX model in `../support/` for owner, mode, two open flags and directory flush. The model
+also replaces the volume id of an open file, which only the backup code reads. The 38 product
+cases then end in `[POSIX model]` and show the captured logic only. In particular `durable: true` in
+HTTP-04 is no statement about Windows, which refuses the directory flush. Seven more cases run
+there (`WIN-NATIVE`, `WIN-MODEL`, `WIN-LEDGER`). See "Windows" in `../README.md`.
 
 `createHandler` is module-private (`main.mjs:161`). Each run copies the needed WORK
 subtrees to a unique private scratch dir and appends exactly one line —
@@ -76,7 +84,7 @@ seam and should then be deleted.
 | URL-significant characters | round-trip for `#`+digits, `%NN`, `?`, space; naive form must still misresolve |
 | staged module under reserved path | real import from `reserved-#1384-%32`; bare-path import must reject |
 | selective copy, no symlink | only needed subtrees; no `node_modules`; no symlink anywhere |
-| private run root | 0700, every scratch path under it, scratch outside the source |
+| private run root | 0700 (Windows: real owner and access rules), every scratch path under it, scratch outside the source |
 | source untouched | fixture lacks the seam and keeps `sessions.mjs` |
 
 ## Coverage against S4 · HTTP-01–10

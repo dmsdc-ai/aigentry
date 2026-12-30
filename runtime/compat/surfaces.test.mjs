@@ -2,12 +2,19 @@
 // Runs offline with `node --test`. Sources are read-only; AIGENTRY_SURFACE_FIXTURE
 // must point at the staged input root (contains logger/, ptymcp/, work/).
 // No ports are opened, no real HOME is read, no service is started.
-import test from 'node:test';
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { asOtherUser, capturedTree, fs } from './support/legacy-posix.mjs';
+import { windowsEvidence } from './support/windows-evidence.mjs';
+
+// On Windows only the store-api cases load a module that is bound to the POSIX model.
+const STORE_API_CASES = /^B07(-04|-N|-B| a reserved) /;
+const evidence = windowsEvidence('surfaces', nodeTest, name => STORE_API_CASES.test(name));
+const { test } = evidence; // node:test itself, except on Windows
 
 const FIX = process.env.AIGENTRY_SURFACE_FIXTURE;
 assert.ok(FIX && fs.existsSync(FIX), 'AIGENTRY_SURFACE_FIXTURE must point at the staged input root');
@@ -135,7 +142,9 @@ test('B07-10 error body is always { error } and HEAD carries no payload', () => 
 
 // ── B07 · store-api request validation and receipt replay (S4 HTTP-04, store receipt) ──
 
-const api = await import(src('work/apps/server/store-api.mjs'));
+const workUrl = capturedTree(join(FIX, 'work'),
+  ['apps/server/store-api.mjs', 'modules/tasks/store.mjs'], ['apps/server/http.mjs']);
+const api = await import(workUrl('apps/server/store-api.mjs'));
 
 const taskChange = (over = {}) => ({
   changeId: 'c-1', source: 'current', kind: 'task', id: '12', base: 0,
@@ -262,3 +271,33 @@ test('B04 stdout stays protocol-only: no bare console.log in the server source',
 test('B04 runtime limit: the staged fixture cannot be loaded (no SDK, no ../src)', B04, async () => {
   await assert.rejects(() => import(pathToFileURL(mcpPath).href), (e) => e.code === 'ERR_MODULE_NOT_FOUND');
 });
+
+// ── Windows only · what the host itself answers, and what the model must refuse ──
+
+if (evidence.onWindows) {
+  evidence.platformCases({
+    root: () => TMP,
+    made: () => api.openDataStore(join(TMP, 'native-store')).root,
+  });
+
+  evidence.nativeCase('the captured data store as it is does not open', async (native) => {
+    const asItIs = await import(src('work/apps/server/store-api.mjs'));
+    const root = join(TMP, 'as-it-is');
+    native('as it is: data root refused without a numeric owner', () =>
+      assert.throws(() => asItIs.openDataStore(root), /getuid is not a function/));
+    native('as it is: nothing is stored', () => assert.deepEqual(fs.readdirSync(root), []));
+  });
+
+  evidence.modelCase('a data root with a foreign owner or a loose mode is refused', (modelled) => {
+    const foreign = join(TMP, 'control-foreign');
+    asOtherUser(() => fs.mkdirSync(foreign, { mode: 0o700 }));
+    modelled('control: foreign owner refused', () =>
+      assert.throws(() => api.openDataStore(foreign), /data root has a foreign owner/));
+    const loose = join(TMP, 'control-loose');
+    fs.mkdirSync(loose, { mode: 0o750 });
+    modelled('control: loose mode refused', () =>
+      assert.throws(() => api.openDataStore(loose), /data root must be private/));
+  });
+
+  evidence.close();
+}

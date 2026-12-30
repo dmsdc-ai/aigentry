@@ -31,10 +31,16 @@ export function summarize(argv, root = repoRoot()) {
   const total = num(/^# tests (\d+)$/m) ?? pass + fail + skipped;
   const notReachable = Math.max(total - pass - fail - skipped, 0);
 
+  // A journey case that asserts a known gap passes in TAP while its journey stays out of reach.
+  // So this counts assertions there; ct.yml counts the journeys, from the runner's own table.
+  const counts = { passed: pass, failed: fail, skipped };
+  const [label, columns] = suite === 'journeys'
+    ? ['TAP assertions', { ...counts, cancelled: num(/^# cancelled (\d+)$/m) ?? 0, todo: num(/^# todo (\d+)$/m) ?? 0 }]
+    : ['suite', { ...counts, 'not reachable': notReachable }];
   const out = [
-    '| suite | passed | failed | skipped | not reachable |',
-    '| --- | ---: | ---: | ---: | ---: |',
-    `| ${suite} | ${pass} | ${fail} | ${skipped} | ${notReachable} |`,
+    `| ${[label, ...Object.keys(columns)].join(' | ')} |`,
+    `| --- |${' ---: |'.repeat(Object.keys(columns).length)}`,
+    `| ${[suite, ...Object.values(columns)].join(' | ')} |`,
     '',
   ].join('\n');
 

@@ -283,7 +283,7 @@ function worse(a, b) {
 
 function isArchivedTerminal(c) {
   // The 0.1.1 manifest still declares a required, blocking dependency.
-  return c.pkg === '@dmsdc-ai/aterm' && c.required === false && c.declared === null;
+  return c.pkg === '@dmsdc-ai/aterm' && c.required === false;
 }
 
 /** Gate one observed copy against one accepted range. */

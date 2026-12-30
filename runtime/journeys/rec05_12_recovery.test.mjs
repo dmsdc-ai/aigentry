@@ -98,14 +98,36 @@ test('REC06 — a short copy is detected against the external reference', () => 
   assert.equal(light.verified, false, JSON.stringify(light));
 });
 
-test('REC06 — a store missing its last change cannot be restored from', async () => {
+test('REC06 — a copy missing its last change cannot be restored from', async () => {
   const dir = tmp('rec06');
   const source = path.join(dir, 'store');
-  await store(source, 3);
+  // This case is the only writer of its store, and it has stopped writing. That
+  // is the offline window it holds, and this is what the store held then.
+  const window = 'case:rec06';
+  const { slots: slotCount, bytes } = (await store(source, 3)).snapshot();
   const { backupStore, restoreStore } = await load('runtime/adapter/backup.mjs');
   const art = await artifact();
   const copy = path.join(dir, 'copy');
-  await backupStore({ source, destination: copy, intent: 'fresh', artifact: art });
+  const made = await backupStore({
+    source,
+    destination: copy,
+    intent: 'fresh',
+    artifact: art,
+    window,
+    sourceState: { slots: slotCount, bytes },
+  });
+  assert.equal(made.verified, true, JSON.stringify(made));
+
+  // The control: while the copy is whole, this same request restores it.
+  const whole = await restoreStore({
+    source: copy,
+    destination: path.join(dir, 'restored-whole'),
+    intent: 'fresh',
+    artifact: art,
+    window,
+  });
+  assert.equal(whole.verified, true, JSON.stringify(whole));
+
   const slots = fs.readdirSync(copy).filter((name) => name.startsWith('change-')).sort();
   fs.rmSync(path.join(copy, slots[slots.length - 1]), { recursive: true });
   const target = path.join(dir, 'restored');
@@ -116,12 +138,49 @@ test('REC06 — a store missing its last change cannot be restored from', async 
       destination: target,
       intent: 'fresh',
       artifact: art,
+      window,
     });
   } catch (error) {
     selected = { threw: error.message };
   }
   assert.notEqual(selected.verified, true, `a truncated copy was selected: ${JSON.stringify(selected)}`);
+  assert.equal(selected.state, 'refused', JSON.stringify(selected));
+  assert.equal(selected.reason, 'source_unverifiable', 'refused for some other reason');
   assert.deepEqual(listing(dir).includes('restored') ? listing(target) : [], []);
+});
+
+test('REC06 — a change lost from the store before the copy is never called whole', async () => {
+  const dir = tmp('rec06-store');
+  const source = path.join(dir, 'store');
+  const window = 'case:rec06';
+  const { slots, bytes } = (await store(source, 3)).snapshot();
+  const { backupStore, restoreStore } = await load('runtime/adapter/backup.mjs');
+  const request = { source, intent: 'fresh', artifact: await artifact(), window };
+
+  // The control: the same request, while the store still holds what was pinned.
+  const whole = await backupStore(
+    { ...request, destination: path.join(dir, 'whole'), sourceState: { slots, bytes } });
+  assert.equal(whole.state, 'verified', JSON.stringify(whole));
+  assert.equal(whole.completeness, 'counts_pinned');
+
+  fs.rmSync(path.join(source, 'change-3'), { recursive: true });
+  const refused = await backupStore(
+    { ...request, destination: path.join(dir, 'refused'), sourceState: { slots, bytes } });
+  assert.equal(refused.state, 'refused', JSON.stringify(refused));
+  assert.equal(refused.reason, 'source_unverifiable');
+  assert.equal(listing(path.join(dir, 'refused')), null, 'a refused backup left files');
+
+  // Without the pinned state a copy is made, and nobody vouches for it.
+  const copy = path.join(dir, 'copy');
+  const unpinned = await backupStore({ ...request, destination: copy });
+  assert.equal(unpinned.state, 'confirmation-needed', JSON.stringify(unpinned));
+  assert.equal(unpinned.reason, 'copy_unverified');
+
+  // It restores, because its bytes are sound. The answer does not go further.
+  const restored = await restoreStore(
+    { ...request, source: copy, destination: path.join(dir, 'restored') });
+  assert.equal(restored.state, 'verified', JSON.stringify(restored));
+  assert.equal(restored.completeness, 'not_examined');
 });
 
 // ── REC07 · two processes racing for the same base ──────────────────────────

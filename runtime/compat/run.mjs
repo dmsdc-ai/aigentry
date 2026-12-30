@@ -1,41 +1,50 @@
 #!/usr/bin/env node
-// Isolated runner for the compat/ regression suite — the
-// shell-free equivalent of `run.sh`, so the suite can be run on Windows, where
-// `/bin/sh`, `exec` and the `*.test.mjs` glob do not exist.
+// Isolated runner for the compat/ regression suite. `run.sh` hands over to this
+// file; Windows calls it directly. There is no other list and no other policy.
 //
 // Usage:  node compat/run.mjs <staged-input-root> [extra node --test args]
 //
-// Three differences from `run.sh`, each deliberate:
+// <staged-input-root> holds the staged fixture trees (hub/ and work/ at least).
+// Nothing is downloaded, copied, spawned as a service, or read from git: the
+// runner sets the fixture variables and calls `node --test` without a shell,
+// once per suite, so each suite answers for its own number of cases. The output
+// is one TAP document: a suite per entry, the totals of all of them at the end.
 //
-//   1. **It runs all eleven test files, not seven.** `run.sh` globs
-//      `"$HERE"/*.test.mjs`, which the shell expands one level only, so
-//      `http/handler`, `sdk/exports`, `sdk/logger` and `stdio/mcp-stdio` are
-//      silently left out of every run. This walks the directory instead.
-//   2. **It exits non-zero when zero tests ran.** A runner that finds nothing
-//      and reports success is worse than one that fails: that is exactly how a
-//      broken glob or a missing checkout looks from the outside.
-//   3. No shell. `node --test` is spawned directly, with the fixture
-//      variables in the child's environment rather than in a `VAR=x cmd`
-//      prefix, which is shell syntax.
+// Two roots come from outside it, through variables the runner passes on as they are:
+//   AIGENTRY_SDK_FIXTURE             .github/fixtures/sdk/stage.mjs builds it
+//   AIGENTRY_STDIO_METADATA_FIXTURE  .github/fixtures/stdio/stage.mjs builds it
+// Both scripts take `--from <folder>` for a run without downloads.
 //
-// Everything else is held identical on purpose: the same one argument, the
-// same hub/work precondition (`pty/` is withheld from the public tree, so the
-// two suites that read it are reported as not runnable rather than demanded
-// as a precondition), the same fixture variables, the same
-// TAP reporter, and the same pass-through of extra `node --test` arguments.
-// Nothing is downloaded, copied, spawned as a service, or read from git.
+// Which suites exist, and what each one needs, is suites.tsv read by suites.mjs.
+// A suite whose fixture is not staged is BLOCKED: named with the reason, not
+// run, never counted as a pass — and the run exits non-zero, because a run that
+// left a suite out has not measured what it was asked to measure.
+//
+// Exit status:
+//   0  every suite ran with exactly the cases evidence.mjs holds for it, and all passed
+//   2  usage, a missing root, or `node --test` could not start
+//   3  a suite is BLOCKED or did not run, a case was skipped, a suite has another number of
+//      cases than evidence.mjs holds for it, or the Windows evidence is missing, wrong, or on
+//      a host that is not Windows
+//   4  a nested suite nobody declared, or a declared suite that is gone
+//   *  otherwise the status of `node --test`
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { judge, totalsOf } from './evidence.mjs';
+import { collect } from './suites.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROGRAM = `node ${path.relative(process.cwd(), process.argv[1]) || 'run.mjs'}`;
 
-function die(message, code = 2) {
+const say = (line) => process.stderr.write(`${PROGRAM}: ${line}\n`);
+
+function die(message) {
   process.stderr.write(`${message}\n`);
-  process.exit(code);
+  process.exit(2);
 }
 
 const [rootArg, ...rest] = process.argv.slice(2);
@@ -47,79 +56,23 @@ for (const sub of ['hub', 'work']) {
   if (!fs.existsSync(path.join(ROOT, sub))) die(`missing fixture root: ${path.join(ROOT, sub)}`);
 }
 
-/**
- * `pty/` is withheld from the public tree: no LICENSE text at its root and the
- * decision to publish it is not this suite's to make (see `fixtures/NOTICE.md`).
- * The suites that read it are therefore NOT RUNNABLE from the public tree. They
- * are named, excluded and reported — never skipped in silence, and never
- * counted as a pass. Supplying the tree yourself, or pointing
- * AIGENTRY_PTY_FIXTURE at a telepty 0.11.4 root, brings them straight back.
- */
-const WITHHOLDABLE = [
-  {
-    fixture: 'fixtures/pty',
-    root: process.env.AIGENTRY_PTY_FIXTURE || path.join(ROOT, 'pty'),
-    suites: ['telepty-compat.test.mjs', 'telepty-plan-cli.test.mjs'],
-  },
-  {
-    // `fixtures/sdk` is withheld for a second reason as well as its licence
-    // position: it is not self-contained. `aigentry-logger/dist/schema.js`
-    // imports `ajv`, and `exports.test.mjs` needs `@dmsdc-ai/aigentry-
-    // orchestrator`, neither of which is in this set. Point
-    // AIGENTRY_SDK_FIXTURE at a root that resolves both and the suites run.
-    fixture: 'fixtures/sdk',
-    root: process.env.AIGENTRY_SDK_FIXTURE || path.join(ROOT, 'sdk'),
-    suites: ['exports.test.mjs', 'logger.test.mjs'],
-  },
-];
-const PTY_ROOT = WITHHOLDABLE[0].root;
-const PTY_WITHHELD = !fs.existsSync(PTY_ROOT);
-
-/**
- * Every `*.test.mjs` under compat/, at any depth, in a stable order —
- * **except under `fixtures/`**. The staged fixture trees are captured
- * packages and carry test files of their own (`fixtures/work/tests/*.test.mjs`,
- * six of them): they are bytes under test, never suites to run.
- */
-function suites(dir) {
-  return fs.readdirSync(dir, { withFileTypes: true })
-    .sort((a, b) => (a.name < b.name ? -1 : 1))
-    .flatMap((entry) => {
-      const at = path.join(dir, entry.name);
-      if (entry.isDirectory()) return entry.name === 'fixtures' ? [] : suites(at);
-      return entry.isFile() && entry.name.endsWith('.test.mjs') ? [at] : [];
-    });
-}
-
-const all = suites(HERE);
-const withheld = WITHHOLDABLE
-  .filter((entry) => !fs.existsSync(entry.root))
-  .map((entry) => ({
-    fixture: entry.fixture,
-    files: all.filter((f) => entry.suites.includes(path.basename(f))),
-  }))
-  .filter((entry) => entry.files.length > 0);
-const excluded = new Set(withheld.flatMap((entry) => entry.files));
-const files = all.filter((f) => !excluded.has(f));
-if (files.length === 0) die(`${PROGRAM}: no test files found under ${HERE}`);
-function reportWithheld() {
-  for (const entry of withheld) {
-    process.stderr.write(
-      `${PROGRAM}: not runnable from the public tree: fixture withheld — `
-      + `${entry.fixture} (${entry.files.map((f) => path.relative(HERE, f)).join(', ')}). `
-      + 'These suites did not run and are not counted as passing.\n',
-    );
-  }
-}
-reportWithheld();
-
-// The nested suites read three more fixture variables that `run.sh`'s stated
-// contract never mentions, because `run.sh` could not reach those files at all.
-// Two of the three roots now live in `fixtures/` and are set from there; the
-// third cannot be packaged (see `fixtures/NOTICE.md`) and is only honoured from
-// the environment. An explicit value always wins, so a caller can point any of
-// them somewhere else.
-const PACKAGED = {
+const ownScratch = process.env.AIGENTRY_SAFE_SCRATCH
+  ? null
+  : fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aigentry-compat-')));
+const env = {
+  ...process.env,
+  AIGENTRY_SURFACE_FIXTURE: ROOT,
+  AIGENTRY_HUB_FIXTURE: path.join(ROOT, 'hub'),
+  AIGENTRY_WORK_FIXTURE: path.join(ROOT, 'work'),
+  AIGENTRY_ADAPTER_DIR: process.env.AIGENTRY_ADAPTER_DIR || path.join(HERE, '..', 'adapter'),
+  // One scratch directory outside the tree, so a suite never writes into it.
+  AIGENTRY_SAFE_SCRATCH: process.env.AIGENTRY_SAFE_SCRATCH || ownScratch,
+};
+// Roots a staged input may or may not carry. An explicit value always wins, so a
+// caller can point any of them somewhere else.
+const OPTIONAL = {
+  // Withheld from the repository (fixtures/NOTICE.md); CI stages it at run time.
+  AIGENTRY_PTY_FIXTURE: path.join(ROOT, 'pty'),
   AIGENTRY_HTTP_FIXTURE: path.join(ROOT, 'http-source'),
   AIGENTRY_SDK_FIXTURE: path.join(ROOT, 'sdk'),
   // A RECORDED TRANSCRIPT, not an installed telepty: `stdiorec/` answers from
@@ -128,16 +81,24 @@ const PACKAGED = {
   // third-party is redistributed. A case that passes here is REPLAYED.
   AIGENTRY_STDIO_FIXTURE: path.join(ROOT, 'stdiorec'),
 };
-const fixtures = {};
-for (const [name, at] of Object.entries(PACKAGED)) {
-  if (process.env[name]) continue;
-  if (fs.existsSync(at)) fixtures[name] = at;
+for (const [name, at] of Object.entries(OPTIONAL)) {
+  if (!env[name] && fs.existsSync(at)) env[name] = at;
+}
+
+const { run: files, blocked, excluded, undeclared, missing } = collect({ root: HERE, env });
+
+function reportGaps() {
+  for (const e of blocked) say(`BLOCKED ${e.path}: ${e.why}. It did not run and is not a pass.`);
+  for (const e of excluded.filter((x) => x.path.endsWith('.test.mjs'))) say(`excluded ${e.path}: ${e.why}`);
+  for (const p of undeclared) say(`UNDECLARED ${p}: not in suites.tsv, so it did not run`);
+  for (const p of missing) say(`MISSING ${p}: suites.tsv names it and the file is not there`);
 }
 
 // The replay states in its own header what it is, and that header is what this
 // summary prints — so no reader of a CT log can mistake it for a live server.
 const REPLAY = path.join(ROOT, 'stdiorec', 'recording.json');
-if (fixtures.AIGENTRY_STDIO_FIXTURE && fs.existsSync(REPLAY)) {
+function reportReplay() {
+  if (env.AIGENTRY_STDIO_FIXTURE !== OPTIONAL.AIGENTRY_STDIO_FIXTURE || !fs.existsSync(REPLAY)) return;
   const { header } = JSON.parse(fs.readFileSync(REPLAY, 'utf8'));
   process.stderr.write(
     `${PROGRAM}: stdio fixture — ${header.what}\n`
@@ -145,47 +106,91 @@ if (fixtures.AIGENTRY_STDIO_FIXTURE && fs.existsSync(REPLAY)) {
     + `nothing listening, ${header.daemonReach.probeTool} answered `
     + `${JSON.stringify(header.daemonReach.whatTheChildDid)}\n`
     + `${PROGRAM}: cases passing against it are REPLAYED, never live. `
-    + `${(header.blocked ?? []).length} case(s) stay blocked: `
+    + `${(header.blocked ?? []).length} case(s) are not in the recording and need another root: `
     + `${(header.blocked ?? []).map((b) => b.case).join(', ') || 'none'}\n`,
   );
-} else if (!process.env.AIGENTRY_STDIO_FIXTURE) {
-  process.stderr.write(
-    `${PROGRAM}: note — AIGENTRY_STDIO_FIXTURE unset and no recorded transcript is `
-    + 'packaged; stdio/mcp-stdio will fail for want of a telepty 0.11.4 root.\n',
+}
+
+/** One suite by itself, printed as one entry of the document. */
+function runSuite(file, number) {
+  const suite = path.relative(HERE, file).split(path.sep).join('/');
+  const child = spawnSync(
+    process.execPath,
+    ['--test', '--test-reporter=tap', ...rest, file],
+    // The default buffer is 1 MiB, and overflowing it kills the run half way.
+    { stdio: ['inherit', 'pipe', 'inherit'], env, maxBuffer: 64 * 1024 * 1024 },
   );
+  const tap = child.stdout?.toString('utf8') ?? '';
+  const lines = tap.split('\n').filter((line) => line && line !== 'TAP version 13').map((line) => `    ${line}\n`);
+  const held = !child.error && child.status === 0;
+  process.stdout.write(`# Subtest: ${suite}\n${lines.join('')}${held ? 'ok' : 'not ok'} ${number} - ${suite}\n`);
+  return { suite, tap, held, error: child.error, status: child.status };
 }
 
-const child = spawnSync(
-  process.execPath,
-  ['--test', '--test-reporter=tap', ...rest, ...files],
-  {
-    stdio: ['inherit', 'pipe', 'inherit'],
-    env: {
-      ...process.env,
-      AIGENTRY_SURFACE_FIXTURE: ROOT,
-      AIGENTRY_HUB_FIXTURE: path.join(ROOT, 'hub'),
-      AIGENTRY_WORK_FIXTURE: path.join(ROOT, 'work'),
-      ...(PTY_WITHHELD ? {} : { AIGENTRY_PTY_FIXTURE: PTY_ROOT }),
-      ...fixtures,
-    },
-  },
-);
+/** Runs everything there is to run and returns the exit status. */
+function main() {
+  reportGaps();
+  if (files.length === 0) {
+    say(`no runnable suite under ${HERE}`);
+    return 3;
+  }
+  reportReplay();
 
-const tap = child.stdout?.toString('utf8') ?? '';
-process.stdout.write(tap);
+  process.stdout.write('TAP version 13\n');
+  const results = files.map((file, i) => runSuite(file, i + 1));
+  const totals = results.map(({ tap }) => totalsOf(tap));
+  const all = (name) => totals.reduce((sum, one) => sum + (one[name] || 0), 0);
+  process.stdout.write(`1..${files.length}\n${Object.keys(totals[0]).map((name) => `# ${name} ${all(name)}\n`).join('')}`);
 
-if (child.error) die(`${PROGRAM}: could not start node --test: ${child.error.message}`, 2);
+  const stopped = results.filter(({ error }) => error);
+  for (const { suite, error } of stopped) say(`node --test did not complete ${suite}: ${error.message}`);
+  if (stopped.length > 0) return 2;
 
-// "Zero tests ran" is a failure of the runner, not a clean run. Read it from
-// TAP's own plan line rather than from a count this file keeps itself.
-const plan = /^1\.\.(\d+)$/m.exec(tap);
-const ran = plan ? Number(plan[1]) : 0;
-if (ran === 0) {
-  die(`${PROGRAM}: zero tests ran over ${files.length} file(s) — refusing to report success`, 3);
+  // Restate it after the TAP, so a reader of the tail cannot take the totals
+  // for the whole suite.
+  reportGaps();
+
+  const failed = results.filter(({ held }) => !held);
+  for (const { suite, status } of failed) say(`FAILED ${suite}: node --test ended with ${status ?? 'a signal'}`);
+  if (failed.length > 0) return failed[0].status ?? 1;
+  // "Zero tests ran" is a failure of the runner, not a clean run.
+  if (all('tests') === 0) {
+    say(`zero tests ran over ${files.length} file(s) — refusing to report success`);
+    return 3;
+  }
+  if (undeclared.length > 0 || missing.length > 0) return 4;
+  if (blocked.length > 0) {
+    say(`${blocked.length} suite(s) BLOCKED: what ran passed, the blocked ones did not run`);
+    return 3;
+  }
+  // A caller who asked for one group gets one group; only a whole run is counted.
+  if (rest.some((a) => /^--test-(name-pattern|skip-pattern|only|shard)\b/.test(a))) {
+    say('narrowed by the caller, so the totals of a whole run were not checked');
+    return 0;
+  }
+  const LIST = path.join(HERE, 'support', 'windows-evidence.tsv');
+  const { problems, summary } = judge({
+    platform: process.platform,
+    results,
+    list: fs.existsSync(LIST) ? fs.readFileSync(LIST, 'utf8') : '',
+  });
+  if (problems.length > 0) {
+    for (const { suite, tap } of results) {
+      for (const line of tap.split('\n')) {
+        if (/^\s*(not )?ok \d+ .*# (SKIP|TODO)\b/i.test(line)) say(`did not run: ${suite}: ${line.trim()}`);
+      }
+    }
+    for (const problem of problems) say(problem);
+    say(`not a whole run: ${all('pass')} passed, ${problems.length} fault(s)`);
+    return 3;
+  }
+  if (summary) say(summary);
+  return 0;
 }
 
-// Restate it after the TAP, so a reader of the tail cannot take the plan line
-// for the whole suite.
-reportWithheld();
-
-process.exit(child.status === null ? 1 : child.status);
+// Not process.exit: on Windows a pipe is written later, and the end of a long log would be lost.
+try {
+  process.exitCode = main();
+} finally {
+  if (ownScratch) fs.rmSync(ownScratch, { recursive: true, force: true });
+}

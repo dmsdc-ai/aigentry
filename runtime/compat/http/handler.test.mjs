@@ -2,7 +2,9 @@
 //
 // Scope and honesty notes, up front:
 //   * The handler under test is the actual `createHandler(context)` from the WORK
-//     tree at AIGENTRY_HTTP_FIXTURE. Nothing is reimplemented or mocked.
+//     tree at AIGENTRY_HTTP_FIXTURE. The handler and the store are never
+//     reimplemented. The request and response objects are stand-ins, and on
+//     Windows part of the file layer is a model: see WINDOWS ONLY below.
 //   * NOTHING LISTENS. No net.Server, no socket, no port is bound. Requests are
 //     plain objects shaped like IncomingMessage; responses are a recorder shaped
 //     like ServerResponse. The handler is invoked as a function.
@@ -10,8 +12,14 @@
 //     module-private factory, main.mjs:161). To reach it without touching the
 //     product, each run copies the WORK tree to a unique private scratch dir and
 //     appends exactly one line — `export { createHandler };` — to the SCRATCH
-//     copy's main.mjs. The fixture itself is never written to. This is the one
-//     deviation from pristine source and it is recorded in HTTP.md.
+//     copy's main.mjs. The fixture itself is never written to. Off Windows this
+//     is the one deviation from pristine source and it is recorded in HTTP.md.
+//   * WINDOWS ONLY, a second deviation: the SCRATCH copies of the two store
+//     modules import `../support/legacy-posix.mjs` in place of `node:fs`, because
+//     the captured code needs a POSIX owner, permission bits and a directory
+//     flush. The header of that file lists every stand-in. A pass over the model
+//     is marked and counted apart from the WIN-NATIVE cases, which assert what
+//     Windows itself answers. On other hosts nothing is replaced.
 //   * The session provider is removed from the scratch copy so the closed
 //     (no-provider) surface is exercised without launching any real provider.
 //     Provider-present behaviour is therefore NOT covered here.
@@ -21,13 +29,19 @@
 // CH is authoritative: where an in-source comment and the measured result differ,
 // both are recorded and the measured value is asserted. Nothing is rewritten to
 // make a test pass.
-import test, { after } from 'node:test';
+import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { asOtherUser, bindScratchCopy, fs } from '../support/legacy-posix.mjs';
+import { windowsEvidence } from '../support/windows-evidence.mjs';
+
+// The HYG cases judge this harness, not the captured code, so no model answers for them.
+const evidence = windowsEvidence('http', nodeTest, name => !name.startsWith('HYG '));
+const { test } = evidence; // node:test itself, except on Windows
 
 const FIXTURE = process.env.AIGENTRY_HTTP_FIXTURE;
 assert.ok(
@@ -45,8 +59,12 @@ const SEAM = '\nexport { createHandler };\n';
  */
 const OWNED_TEMP = [];
 
-/** One private 0700 root for the whole run; every scratch path lives under it. */
-const TEMP_ROOT = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'aigentry-b07-'));
+/**
+ * One private 0700 root for the whole run; every scratch path lives under it.
+ * `.native` because the store compares paths that way: on Windows the plain form
+ * keeps an 8.3 short name, which the store reads as a symlinked parent.
+ */
+const TEMP_ROOT = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'aigentry-b07-'));
 OWNED_TEMP.push(TEMP_ROOT);
 
 let tempSeq = 0;
@@ -93,6 +111,9 @@ function stageScratch() {
   assert.ok(!/export \{ createHandler \}/.test(before),
     'createHandler is already exported — the seam workaround is obsolete, simplify this test');
   fs.writeFileSync(main, before + SEAM);
+  for (const rel of ['modules/tasks/store.mjs', 'apps/server/store-api.mjs']) {
+    bindScratchCopy(path.join(root, rel));
+  }
   // Remove the optional session provider: exercises the closed surface with no
   // real provider launch. Absence is a documented, supported state.
   fs.rmSync(path.join(root, 'apps/server/sessions.mjs'), { force: true });
@@ -241,12 +262,12 @@ test('HYG URL-significant characters in a path survive encoding', () => {
     const href = pathToFileURL(dir).href;
     // Round-trip is the property that matters: decoding the URL must give back
     // the very path we started from, character for character.
-    assert.equal(decodeURIComponent(new URL(href).pathname), dir, `${label}: round-trip`);
+    assert.equal(fileURLToPath(href), dir, `${label}: round-trip`);
     assert.ok(!href.includes('#'), `${label}: '#' must be encoded, got ${href}`);
     // And the naive form must NOT round-trip, which is why the fix is needed.
     if (name.includes('#') || /%\d/.test(name)) {
-      const naive = new URL(`file://${dir}`).pathname;
-      assert.notEqual(decodeURIComponent(naive), dir,
+      const naive = new URL(`file://${dir}`);
+      assert.notEqual(fileURLToPath(naive), dir,
         `${label}: the unencoded form is expected to misresolve — if this now holds, re-check the fix`);
     }
   }
@@ -282,8 +303,12 @@ test('HYG staging copies only the needed subtrees and no symlink', () => {
   assert.ok(walk(WORK_ROOT).length > 0, 'the staged tree must not be empty');
 });
 
-test('HYG every scratch path lives under this run\'s private 0700 root', () => {
-  assert.equal(fs.statSync(TEMP_ROOT).mode & 0o777, 0o700, 'the run root must be owner-only');
+// Windows keeps no such mode, so there the name does not claim one.
+const ROOT_KIND = evidence.onWindows ? 'owner-only' : '0700';
+test(`HYG every scratch path lives under this run's private ${ROOT_KIND} root`, () => {
+  // Windows keeps no such bits. There the real owner and access rules are asked instead.
+  if (evidence.onWindows) evidence.ownerOnly('HYG run root is owner-only', TEMP_ROOT);
+  else assert.equal(fs.statSync(TEMP_ROOT).mode & 0o777, 0o700, 'the run root must be owner-only');
   for (const dir of OWNED_TEMP) {
     assert.ok(dir === TEMP_ROOT || dir.startsWith(TEMP_ROOT + path.sep),
       `${dir} escapes the run temp root`);
@@ -609,6 +634,7 @@ test('HTTP-04 a valid new task change returns a receipt with the documented fiel
   assert.equal(receipt.source, 'current');
   assert.equal(receipt.kind, 'task');
   assert.equal(receipt.durable, true, 'a returned receipt must follow durable commit');
+  evidence.modelled('HTTP-04 receipt says durable');
   assert.ok(!receipt.duplicate, 'a first application is not a duplicate');
   assert.equal((await slotCount(context)).slots, 1, 'exactly one slot is published');
 });
@@ -919,3 +945,39 @@ test('B07-R a client that disconnects mid-request does not cancel a published ch
   assert.equal(replay.json.receipt.duplicate, true, 'the dropped change is recoverable by id');
   assert.equal((await slotCount(context)).slots, 1, 'no second slot for the same change');
 });
+
+// ── Windows only · what the host itself answers, and what the model must refuse ──
+
+if (evidence.onWindows) {
+  evidence.platformCases({
+    root: () => TEMP_ROOT,
+    made: () => openDataStore(path.join(TEMP_ROOT, 'native-store')).root,
+  });
+
+  evidence.receiptCase(async () => {
+    const context = await freshContext();
+    return async () => (await post(context, '/api/change', task())).json.receipt;
+  });
+
+  evidence.nativeCase('the captured data store as it is does not open', async (native) => {
+    const asItIs = await import(pathToFileURL(path.join(FIXTURE, 'apps/server/store-api.mjs')).href);
+    const root = path.join(ownedTemp('as-it-is'), 'root');
+    native('as it is: data root refused without a numeric owner', () =>
+      assert.throws(() => asItIs.openDataStore(root), /getuid is not a function/));
+    native('as it is: nothing is stored', () => assert.deepEqual(fs.readdirSync(root), []));
+  });
+
+  evidence.modelCase('a data root with a foreign owner or a loose mode is refused', (modelled) => {
+    const parent = ownedTemp('control');
+    const foreign = path.join(parent, 'foreign');
+    asOtherUser(() => fs.mkdirSync(foreign, { mode: 0o700 }));
+    modelled('control: foreign owner refused', () =>
+      assert.throws(() => openDataStore(foreign), /data root has a foreign owner/));
+    const loose = path.join(parent, 'loose');
+    fs.mkdirSync(loose, { mode: 0o750 });
+    modelled('control: loose mode refused', () =>
+      assert.throws(() => openDataStore(loose), /data root must be private/));
+  });
+
+  evidence.close();
+}

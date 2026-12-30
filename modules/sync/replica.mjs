@@ -158,6 +158,16 @@ function emptyDoc() {
   };
 }
 
+/** A copy of a saved document, with the fields an older writer did not have yet. */
+function withDefaults(saved) {
+  const doc = structuredClone(saved);
+  if (doc.version !== DOC_VERSION) throw new Error(`unsupported store document version: ${doc.version}`);
+  for (const field of ['entities', 'changes', 'devices']) doc[field] ??= {};
+  for (const field of ['conflicts', 'quarantine', 'pending', 'held', 'recoveries']) doc[field] ??= [];
+  doc.refusalsDropped ??= 0;
+  return doc;
+}
+
 /** Entity key keeps the original id and its original type distinguishable. */
 function entityKey({ source, kind, id }) {
   return `${source}/${kind}/${typeof id === 'number' ? 'n' : 's'}:${id}`;
@@ -176,6 +186,15 @@ function validateDelivery(d) {
   if (!d.body || typeof d.body !== 'object' || Array.isArray(d.body)) return 'bad-body';
   if (typeof d.device !== 'string' || d.device.length === 0) return 'bad-device';
   return null;
+}
+
+/**
+ * Whether plain data holds no whole number beyond 2^53 - 1 in either direction.
+ * Such a number may have been rounded when it was parsed, so the store refuses it.
+ */
+function exactIntegers(value) {
+  if (typeof value === 'number') return !Number.isInteger(value) || Number.isSafeInteger(value);
+  return value === null || typeof value !== 'object' || Object.values(value).every(exactIntegers);
 }
 
 /** Shape check shared by the approval and the boot attachment paths. */
@@ -252,6 +271,81 @@ function requireSafe(value, replica = false) {
   }
 }
 
+/**
+ * The whole change a reviewed recovery makes, on `next` itself: the quarantine
+ * is lifted, held edits go back into the queue in their original order, and the
+ * review is recorded. Returns how many edits were released.
+ */
+function recover(next, deviceId, { reviewedBy, note, replayHeld }) {
+  mapGet(next.devices, deviceKey(deviceId)).quarantined = false;
+  let released = 0;
+  if (replayHeld) {
+    const keep = [];
+    const release = [];
+    for (const entry of next.held) (entry.device === deviceId ? release : keep).push(entry);
+    release.sort((a, b) => a.queuedAt - b.queuedAt);
+    for (const entry of release) {
+      const { heldAtSeq, reason, ...queued } = entry;
+      next.pending.push(queued);
+    }
+    released = release.length;
+    next.held = keep;
+  }
+  next.recoveries.push({ seq: next.seq, deviceId, reviewedBy, note, released });
+  return released;
+}
+
+/**
+ * A reviewed recovery is the only commit that may lift a block the store holds,
+ * so the store must be able to tell it from every other document. Nothing
+ * written in a document can show that, because anybody can write a `recoveries`
+ * row. `recoverDevice` therefore enters the very object it hands to
+ * `store.commit` here, for the time of that call only.
+ *
+ * `offers` holds the object until it is taken, `tickets` what was taken. An
+ * entry is gone at its first use, and neither map leaves this module.
+ */
+const offers = new WeakMap();
+const tickets = new WeakMap();
+
+/** One document as text that can no longer change, with its sequence. */
+const stated = (doc) => Object.freeze({ seq: doc.seq, text: canonical(doc) });
+
+/**
+ * Take the recovery that `document` is being offered as. Every other object, an
+ * equal copy included, gives `null`. The ticket is empty: only
+ * `rebuildRecovery` can open it.
+ */
+export function takeRecovery(document) {
+  const recovery = offers.get(document);
+  if (recovery === undefined) return null;
+  offers.delete(document);
+  const ticket = Object.freeze({});
+  tickets.set(ticket, recovery);
+  return ticket;
+}
+
+/**
+ * Open a ticket, once, and make the only document it allows again from the one
+ * the store `held`, with the coordinator's own steps. This compares nothing and
+ * decides nothing. It gives `null` for anything that is not an unopened ticket
+ * and for a held document without the device.
+ */
+export function rebuildRecovery(ticket, held) {
+  const recovery = tickets.get(ticket);
+  if (recovery === undefined) return null;
+  tickets.delete(ticket);
+  if (held === null) return null;
+  const { deviceId, review, startedFrom, produced } = recovery;
+  const from = withDefaults(held);
+  const next = structuredClone(from);
+  next.seq += 1;
+  const device = deviceKey(deviceId);
+  if (!mapGet(next.devices, device)) return null;
+  recover(next, deviceId, review);
+  return Object.freeze({ device, startedFrom, held: stated(from), produced, rebuilt: stated(next) });
+}
+
 export function createCoordinator({ store, identities = [] } = {}) {
   if (!store || typeof store.read !== 'function' || typeof store.commit !== 'function') {
     throw new TypeError('createCoordinator requires an openStore(dir) instance with read()/commit()');
@@ -259,11 +353,7 @@ export function createCoordinator({ store, identities = [] } = {}) {
 
   const saved = store.read() ?? emptyDoc();
   requireSafe(saved, true);
-  let doc = structuredClone(saved);
-  if (doc.version !== DOC_VERSION) throw new Error(`unsupported store document version: ${doc.version}`);
-  for (const field of ['entities', 'changes', 'devices']) doc[field] ??= {};
-  for (const field of ['conflicts', 'quarantine', 'pending', 'held', 'recoveries']) doc[field] ??= [];
-  doc.refusalsDropped ??= 0;
+  let doc = withDefaults(saved);
 
   const issued = new Map(); // fallback for injected stores without historical lookup
   const verifiers = new Map(); // deviceId -> verify(payload, proof); in-process only
@@ -316,8 +406,12 @@ export function createCoordinator({ store, identities = [] } = {}) {
     });
   }
 
-  /** Single serialized writer: one durable commit, fail fast on reentrancy. */
-  function write(mutate) {
+  /**
+   * Single serialized writer: one durable commit, fail fast on reentrancy.
+   * `offer` sees the object the store is about to get. What it enters in
+   * `offers` is withdrawn when the store returns or throws.
+   */
+  function write(mutate, offer = () => {}) {
     if (writing) throw new Error('concurrent write rejected: store has a single writer');
     writing = true;
     try {
@@ -327,7 +421,14 @@ export function createCoordinator({ store, identities = [] } = {}) {
       // A refusal has no durable effect: discard the clone, consume no slot.
       if (result && typeof result === 'object' && result[NO_COMMIT] === true) return result;
       requireSafe(next, true);
-      const commit = store.commit(structuredClone(next));
+      const document = structuredClone(next);
+      offer(document, next);
+      let commit;
+      try {
+        commit = store.commit(document);
+      } finally {
+        offers.delete(document);
+      }
       if (typeof commit !== 'string' || commit.length === 0) {
         throw new Error('store.commit() did not return a durability token');
       }
@@ -530,6 +631,21 @@ export function createCoordinator({ store, identities = [] } = {}) {
     };
   }
 
+  /**
+   * Refuses a new edit with a whole number the store cannot keep exactly. The
+   * store itself would only throw, and the device would send the edit again and
+   * again. An edit that is already saved, queued or held is not new: telling its
+   * device that it is refused for good could be wrong, so it keeps its own path.
+   */
+  function refuseInexact(next, delivery) {
+    const payload = proofPayload(delivery);
+    if (exactIntegers(payload) || mapGet(next.changes, changeKey(delivery.changeId))) return null;
+    const payloadDigest = digestOf(payload);
+    if ([...next.pending, ...next.held].some((entry) => entry.payloadDigest === payloadDigest)) return null;
+    requireSafe(delivery);
+    return noCommit({ status: 'rejected', reason: 'invalid-body', ack: null });
+  }
+
   /** Push: replica -> coordinator. Offline pushes are durably queued, unacked. */
   function apply(delivery) {
     const closed = failClosed();
@@ -574,11 +690,15 @@ export function createCoordinator({ store, identities = [] } = {}) {
           }
           return noCommit(land(next, delivery));
         }
+        const inexact = refuseInexact(next, delivery);
+        if (inexact) return inexact;
         requireSafe(delivery);
         next.pending.push(queueEntry(next, delivery, payloadDigest));
         // No ack while offline: acks are only emitted on a durable commit of the change.
         return { status: 'queued', changeId: delivery.changeId, ack: null };
       }
+      const inexact = refuseInexact(next, delivery);
+      if (inexact) return inexact;
       const result = landWithAck(next, delivery);
       // Reconnect must still persist removal of a previously held queue entry.
       return result.replayed ? noCommit(result) : result;
@@ -770,28 +890,23 @@ export function createCoordinator({ store, identities = [] } = {}) {
       }
       const closed = failClosed();
       if (closed) return closed;
+      const decision = { reviewedBy, note, replayHeld: Boolean(replayHeld) };
+      let lifts = false;
       return write((next) => {
         const device = deviceRecord(next, deviceId);
         if (!device) return noCommit({ status: 'unknown-device', deviceId });
         if (device.status !== 'approved') {
           return noCommit({ status: 'not-approved', deviceId, quarantined: !!device.quarantined });
         }
-        device.quarantined = false;
-        let released = 0;
-        if (replayHeld) {
-          const keep = [];
-          const release = [];
-          for (const entry of next.held) (entry.device === deviceId ? release : keep).push(entry);
-          release.sort((a, b) => a.queuedAt - b.queuedAt);
-          for (const entry of release) {
-            const { heldAtSeq, reason, ...queued } = entry;
-            next.pending.push(queued);
-          }
-          released = release.length;
-          next.held = keep;
-        }
-        next.recoveries.push({ seq: next.seq, deviceId, reviewedBy, note, released });
+        lifts = Boolean(device.quarantined);
+        const released = recover(next, deviceId, decision);
         return { status: 'recovered', deviceId, reviewedBy, released };
+      }, (document, next) => {
+        // Without a quarantine there is no block to lift, and nothing to offer.
+        if (!lifts) return;
+        offers.set(document, Object.freeze({
+          deviceId, review: structuredClone(decision), startedFrom: stated(doc), produced: stated(next),
+        }));
       });
     },
 

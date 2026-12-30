@@ -25,13 +25,17 @@ E2E06 step 5 — an item with no estimate is refused, never counted as zero	e2e0
 E2E06 step 6 — a restarted caller asking again gets the same answer	e2e06_context_recall.test.mjs	measured		
 E2E07 — the candidate kernel is reached under one name only	e2e07_deliberation.test.mjs	measured		
 E2E07 (gap) — the kernel is compiled but unrouted	e2e07_deliberation.test.mjs	not reachable	as above; nothing records a deliberation result at all	
-E2E08 step 1 (gap) — the generation of a session is not part of any answer	e2e08_session_targeting.test.mjs	not reachable	no surface reports a session generation: session-link answers a stated and an unstated generation identically	
+E2E08 step 1 (gap) — the generation of a session is not part of any answer	e2e08_session_targeting.test.mjs	not reachable	live delivery is missing: a new generation of a running session, the exact target receiving once and a service refusing the earlier input and stop need a Telepty daemon and two test machines; the plain session-link view also names no generation	
+E2E08 step 1 (missing generation) — a target without a usable generation is refused, never filled in	e2e08_session_targeting.test.mjs	measured		
+E2E08 step 1 (exact target) — only the same machine, session and generation match	e2e08_session_targeting.test.mjs	measured		
+E2E08 step 1 (generation change) — an earlier input and an earlier stop are refused	e2e08_session_targeting.test.mjs	measured		
+E2E08 step 1 (no restart) — a new generation without a journal starts nothing and writes nothing	e2e08_session_targeting.test.mjs	measured		
 E2E08 step 2 — two similarly named sessions are two different answers	e2e08_session_targeting.test.mjs	measured		
 E2E08 step 3 — a label the contract does not permit is never echoed back	e2e08_session_targeting.test.mjs	measured		
 E2E08 step 4 — legal and illegal handoff transitions are different answers	e2e08_session_targeting.test.mjs	measured		
 E2E09 step 1 — channel, exit and "runs" are decided together, not guessed	e2e09_old_callers.test.mjs	measured		
 E2E09 step 2 — attachment is not one of the allowed differences	e2e09_old_callers.test.mjs	measured		
-E2E09 (gap) — the engine router and the product CLI are different vocabularies	e2e09_old_callers.test.mjs	not reachable	the two vocabularies still do not meet, but the verb that showed it has moved: the kernel refuses backup as UnknownCommand and the product CLI no longer offers backup either, so the case now pins a verb the kernel routes and the product does not name	
+E2E09 (gap) — the engine router and the product CLI are different vocabularies	e2e09_old_callers.test.mjs	not reachable	the two vocabularies still do not meet: the product CLI offers backup and answers it, while the kernel refuses the same word as UnknownCommand	
 E2E09 step 3 — the product exit-code contract holds for an old caller	e2e09_old_callers.test.mjs	measured		
 E2E09 step 4 — the allowed-difference evidence is the recorded fixtures	e2e09_old_callers.test.mjs	measured		
 E2E10 step 1 — the core work needs no optional app at all	e2e10_optional_apps.test.mjs	measured		modules/tasks/store.mjs
@@ -47,7 +51,7 @@ E2E12 step 2 — an unproven way back only blocks what is really there	e2e12_con
 E2E12 step 3 — content the reader cannot read blocks the conversion	e2e12_conversion.test.mjs	measured		
 E2E12 step 4 — a plan never switches the active store by itself	e2e12_conversion.test.mjs	measured		
 E2E12 step 6 — a half-built fact sheet is refused, not read as an absence	e2e12_conversion.test.mjs	measured		
-E2E13 — the package now ships GUI surfaces, and the CLI half still cannot be compared with them	e2e13_gui_cli.test.mjs	measured	gap closed on cand2, shown by runtime/journeys/run.mjs: apps/ is a shipped root and carries web/index.html, desktop/launcher.mjs and obsidian-plugin/; preflight now reports apps/server/main.mjs present. Driving any of them still needs a browser, an Electron shell or Obsidian, so no GUI behaviour is asserted.	
+E2E13 — the package now ships GUI surfaces, and the CLI half still cannot be compared with them	e2e13_gui_cli.test.mjs	measured	holds when package.json ships apps/ and the CLI has preflight. Showing any of the surfaces needs a browser, an Electron shell or Obsidian, so no GUI behaviour is asserted	
 E2E13 (gap) — the CLI half alone cannot be compared with anything	e2e13_gui_cli.test.mjs	measured		
 E2E14 step 1 — an unconfirmed identity is unknown, not a pass	e2e14_authorization.test.mjs	measured		
 E2E14 step 2 — a different identity is refused, never executed	e2e14_authorization.test.mjs	measured		
@@ -66,7 +70,8 @@ REC04 — a lost response is reconciled by receipt, with zero extra writes	rec01
 REC05 — a damaged body fails the check and is never read as empty	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
 REC05 — a copy whose body differs from its manifest is refused	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
 REC06 — a short copy is detected against the external reference	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
-REC06 — a store missing its last change cannot be restored from	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
+REC06 — a copy missing its last change cannot be restored from	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
+REC06 — a change lost from the store before the copy is never called whole	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
 REC07 — writers still running put stopping them into the plan	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
 REC07 — an occupied destination is its own fact, not a failure	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
 REC09 — changes after the reference point are identified	rec05_12_recovery.test.mjs	measured		modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
@@ -81,6 +86,6 @@ REC04 step 3 — the same logical id re-sent after a cut adds zero writes	rec01_
 REC08 step 1 — a cut before sending is reported as not sent	rec05_12_recovery.test.mjs	measured	protocol substitute; a real second machine is not supplied	modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
 REC08 step 2 — a cut after the receipt point is unknown, never sent	rec05_12_recovery.test.mjs	measured	protocol substitute; a real second machine is not supplied	modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
 REC08 step 3 — a cut before confirming keeps the local committed rows and tombstones	rec05_12_recovery.test.mjs	measured	protocol substitute; a real second machine is not supplied	modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
-REC07 step 3 — a lost lease publishes zero times and the new owner re-plans	rec05_12_recovery.test.mjs	not reachable	measured instead by cargo test --test writer_exclusivity (5/5, unix-only, #![cfg(unix)]); the journey table has no Rust runner	modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
-E2E14 step 5 — a refused request restarts nothing	e2e14_authorization.test.mjs	measured	re-measured: the engine answers credential-gate, so the refusal half of this step is observable; the HTTP origin half is still absent and is a tripwire in the case	
-E2E14 step 6 — the refusal vocabulary is one meaning across the surfaces	e2e14_authorization.test.mjs	not reachable	refusal substitute; no real account, no listener	
+REC07 step 3 — a lost lease publishes zero times and the new owner re-plans	rec05_12_recovery.test.mjs	not reachable	no op or adapter exposes the writer lease, and the journey table has no Rust runner; the case also requires runtime/tests/writer_exclusivity.rs to be in the tree	modules/tasks/store.mjs,runtime/harness/two-process/peer.mjs
+E2E14 step 5 — a refused request restarts nothing	e2e14_authorization.test.mjs	measured	measured on the credential-gate and http-request ops; no listener is opened	
+E2E14 step 6 — the refusal vocabulary is one meaning across the surfaces	e2e14_authorization.test.mjs	measured	measured on the http-request op and the app server request guards; no real account and no listener	

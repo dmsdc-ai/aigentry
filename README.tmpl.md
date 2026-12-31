@@ -1,198 +1,426 @@
 <div align="center">
 
-# aigentry
+<img src="https://raw.githubusercontent.com/dmsdc-ai/aigentry/v0.3.0-next.0/apps/web/icon.svg" width="72" height="72" alt="Aigentry icon">
 
-**An AI Development Runtime.** One meta-package installs the ecosystem that transports prompts across terminals and machines, deliberates across models, persists memory, and scaffolds the whole AI dev environment.
+# Aigentry
 
-[![npm](https://img.shields.io/npm/v/@dmsdc-ai/aigentry?style=flat-square&color=d4a574)](https://www.npmjs.com/package/@dmsdc-ai/aigentry)
-[![License: MIT](https://img.shields.io/badge/License-MIT-d4a574?style=flat-square)](LICENSE)
+**English** · [한국어](docs/README.ko.md) · [npm](https://www.npmjs.com/package/@dmsdc-ai/aigentry) · [MIT](LICENSE)
+
+One command for AI coding sessions that work together.
+
+[Choose a version](#choose-a-version) · [Quickstart](#quickstart) · [Web UI](#try-the-preview-web-ui) · [Practice](#practice-with-one-ui-306) · [How it works](#how-it-works) · [Troubleshooting](#troubleshooting)
 
 </div>
 
----
+Aigentry is for people who already use an AI client in the terminal and want to split work between sessions. For example, one Claude Code session can coordinate a change while another reviews it, each in its own terminal.
 
-`@dmsdc-ai/aigentry` is the **ecosystem meta-installer** — one command pulls in the working modules and reports their status behind a single CLI. Each module is **independently published and independently useful**; the hub just wires them together. The flagship, **telepty**, is shipping and runs standalone (it does not depend on the hub or the orchestrator). The rest are earlier — see [Maturity](#maturity-honest-scope).
+> **Only want to look around?** [Practice with One UI 306](#practice-with-one-ui-306) in your browser. It needs no installation and no AI account.
+
+## Choose a version
+
+These were the published versions on 2026-12-31. Both need [Node.js](https://nodejs.org/) 20.11.0 or newer and npm.
+
+| | Stable | Preview |
+| --- | --- | --- |
+| Version | [0.2.0](https://www.npmjs.com/package/@dmsdc-ai/aigentry/v/0.2.0) | [0.3.0-next.0](https://www.npmjs.com/package/@dmsdc-ai/aigentry/v/0.3.0-next.0) |
+| npm tag | `latest` | `next` |
+| Includes | Health checks, starting telepty, launching an orchestrator | The same, plus a local web UI and installs from local files |
+| Choose it for | The version npm installs by default | Features that may still change |
+| Source | This branch | [Tag `v0.3.0-next.0`](https://github.com/dmsdc-ai/aigentry/tree/v0.3.0-next.0) |
+
+### Before you install
+
+> **Are AI sessions running on this computer?** Save your work and plan some downtime first. A normal install can run setup scripts of the packages it brings along. If the script of telepty 0.8.5 runs during a global install, it may restart a running telepty service of a different version. Sessions that depend on that service can then end.
+
+- **Which scripts run.** Aigentry has none of its own, but telepty, brain, devkit and aterm [each have one](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/tools/release/README.md#install-scripts).
+- **Installing without them.** The release checks used npm's `--ignore-scripts`, which skips the setup scripts of all packages. A component that needs its script may then be incomplete.
+- **AI accounts.** You install your AI client and sign in yourself. Its provider may charge you.
+
+### Install
+
+Choose only one of these three commands.
+
+Stable
+
+```sh
+npm i -g @dmsdc-ai/aigentry@latest
+```
+
+Preview
+
+```sh
+npm i -g @dmsdc-ai/aigentry@next
+```
+
+Exactly this preview, even after `next` moves on
+
+```sh
+npm i -g @dmsdc-ai/aigentry@0.3.0-next.0
+```
+
+The version you install last replaces the other. Some preview messages suggest reinstalling without a tag, which would install stable. Add `@next` or the exact version to stay on the preview.
+
+<details>
+<summary>Going back to stable</summary>
+
+npm changes the program and leaves your data where it is. Stable 0.2.0 has no web UI and cannot show tasks or notes from the preview.
+
+1. Open the web UI at the same address in the same browser. On the `동기화` (Sync) page, wait until nothing is queued and settle every `충돌` (Conflict).
+2. Press Ctrl+C in the terminal that runs `aigentry serve`.
+3. Copy the whole data folder to a new place. This example for macOS and Linux keeps the permissions and stops if the new name is taken.
+
+   ```sh
+   mkdir -m 700 "$HOME/aigentry-demo-copy" &&
+     cp -pR "$HOME/aigentry-demo/." "$HOME/aigentry-demo-copy/"
+   ```
+
+4. Read [Before you install](#before-you-install) again, then install `@dmsdc-ai/aigentry@latest`.
+
+Keep both folders. To see the data again, start the preview with the original folder.
+
+</details>
 
 ## Quickstart
 
-> **CLI version scope.** Version 0.2.0 includes the `doctor`, `start`, `restart` and component commands below. Older versions may offer only `status`, `version` and `help`. Check available npm registry versions to determine whether 0.2.0 can be installed.
+These commands work in both versions and only read. They start and repair nothing.
 
-```bash
-# Install the hub (Node.js >= 20.11.0)
-npm i -g @dmsdc-ai/aigentry
-
-aigentry status              # what's installed, where it resolves from, telepty service state
-aigentry doctor              # health checks: exit 0 ok · 1 required check failed · 7 inconclusive
-aigentry doctor --timeout 3000   # the same, finishing within one 3-second budget
-aigentry doctor --json       # the same, as one JSON document on stdout
-aigentry start               # start telepty if it isn't running (= aigentry start telepty)
-aigentry restart telepty     # restart the daemon; lists sessions that won't survive and asks first
-aigentry help                # commands and components
-aigentry telepty list        # run a component's own CLI through the hub
-aigentry devkit              # no arguments: prints help for devkit, runs nothing
+```sh
+aigentry --version
+aigentry status --json
+aigentry doctor --json
 ```
 
-| Command | What it does |
+- `--version` prints `0.2.0` or `0.3.0-next.0`.
+- `status --json` prints one `aigentry.status/v1` document and ends with 0 even when a component is missing.
+- `doctor --json` prints one `aigentry.doctor/v1` document. It ends with 0 when no required check failed, 1 when one failed and 7 when one could not be decided.
+
+Leave out `--json` for an easier list. On a new computer `telepty.daemon` is normally `stopped`, which does not make `doctor` fail.
+
+### Optional first session
+
+telepty is the background service that connects terminal sessions. This example opens Claude Code through it. Use a computer you trust, with Claude Code installed and signed in. Continue only if `aigentry doctor` does not mark telepty as `incompatible`.
+
+> **Is this computer on Tailscale?** telepty 0.8.5 can automatically make its service reachable from other devices that your tailnet allows. According to its guide, devices allowed by your Tailscale access rules need no separate telepty token in this default mode. Before you start it on a shared network, review your Tailscale access rules and the [telepty 0.8.5 guide](https://www.npmjs.com/package/@dmsdc-ai/aigentry-telepty/v/0.8.5). For local use only, the guide documents `TELEPTY_NO_TAILNET_AUTO=1`, which has to be set before telepty starts. The web UI for tasks and notes is separate from this.
+
+1. Start the service. If a healthy one is running, nothing changes.
+
+   ```sh
+   aigentry start
+   ```
+
+2. Open Claude Code as a session named `reviewer`.
+
+   ```sh
+   aigentry telepty allow --id reviewer claude
+   ```
+
+3. In another terminal, list the sessions.
+
+   ```sh
+   aigentry telepty list
+   ```
+
+Claude Code opens in the first terminal, and `reviewer` appears in the list, along with sessions from any other computer you registered with telepty. Keep passwords and keys out of the session. You do not need the orchestrator for this.
+
+Commands that begin with `aigentry telepty` are not read-only. telepty may start or restart its local service when it finds it missing or outdated.
+
+### If telepty is already installed
+
+Aigentry uses the copy of a component on your `PATH` first and its own bundled copy second. Both versions need telepty `^0.8.5`, which means 0.8.5 or a later 0.8 release.
+
+A separately installed telepty 0.11.x is outside that range. `doctor` then reports it as `incompatible`, and `aigentry start` refuses to run it. `aigentry telepty` forwards your command without checking the range, so a list of sessions does not show that this copy is compatible. Find out which copy your sessions depend on before you change either one. The install checks of the release did not cover two telepty versions side by side.
+
+## Try the preview web UI
+
+> **Preview on macOS and Linux only.** The server always asks for a POSIX user ID with `process.getuid`, so it cannot start on native Windows. The dry run does not reveal this. The install checks of the release did not launch the web UI and did not cover WSL.
+
+`aigentry serve` runs a workbench for tasks and notes on your own computer. Its screens are in Korean, with the meaning given here in English. Install Aigentry as your normal user, without `sudo`.
+
+1. Create a new folder for the data.
+
+   ```sh
+   mkdir -m 700 "$HOME/aigentry-demo"
+   ```
+
+   The folder must belong to you, and mode 0700 means that only you can open it. No part of its path may be a symbolic link, which rules out `/tmp` on macOS. If the name is taken, choose a new one.
+
+2. Check the settings without starting anything.
+
+   ```sh
+   aigentry serve --data "$HOME/aigentry-demo" --port 4310 --dry-run
+   ```
+
+   You should see `plan only (nothing was started)`. A wrong folder mode, a link higher up in the path or a busy port only shows up in the next step.
+
+3. Start the server and leave this terminal open.
+
+   ```sh
+   aigentry serve --data "$HOME/aigentry-demo" --port 4310
+   ```
+
+4. Open <http://127.0.0.1:4310> yourself in a browser on the same computer.
+5. On `작업대` (Workbench), choose `새 작업` (New task). Enter a new `식별자` (ID) such as `weekly-brief`, using lowercase letters, digits and hyphens. Enter `Weekly brief` as the `제목` (Title) and press `만들기` (Create). If the ID is already in use, choose another one. Wait for the message with `저장됨` (Saved).
+6. Reload the page. The task should still be there.
+7. Press Ctrl+C in the terminal to stop. Use the same folder, port and browser address when you continue.
+
+### Where your work is kept
+
+| Label | Where the change is |
 | --- | --- |
-| `aigentry` · `aigentry status [--json]` | Each module's version, whether it resolves from your `PATH` or the hub's bundled copy, and telepty's service state. Always exits 0. `--json` prints one `aigentry.status/v1` document. |
-| `aigentry doctor [--json] [--timeout <ms>]` | Health checks. Exit **0** = healthy · **1** = a required check failed · **7** = inconclusive (a required check could not be decided, e.g. the daemon did not answer in time). `--timeout` is one budget for the whole run (default 10000 ms, max 60000; each daemon probe gets at most 1500 ms of it). `--json` prints exactly one JSON document (`aigentry.doctor/v1`) on stdout. |
-| `aigentry start [telepty] [--port <n>]` | `telepty` is the default. Already running → exit 0. If telepty's service supervisor is installed for that port, the hub asks it to start the daemon (for a root systemd unit it only prints the `sudo` command); otherwise it runs telepty's own `telepty daemon start`. Then it waits for the daemon's health check. If a supervisor is installed but the port it serves cannot be determined (see **Supervisor ports** below), it starts nothing and exits 1. |
-| `aigentry restart telepty [--port <n>] [--yes]` | Restarts the daemon. Sessions made with `telepty spawn` die with it (wrapped `telepty allow` sessions survive), so it lists those first and asks for confirmation — pass `--yes` when there is no terminal to ask in. Refused inside an agent session (advisory), when the daemon's state is unknown, when the supervisor's port is unknown, when telepty's restart lease is held or unreadable, and when the running daemon cannot be identified by its authenticated `/api/meta` on that port (no token, token refused, no or malformed answer, another port, no pid) — `--yes` or answering `y` does not override this. A refusal makes no lifecycle change; a read-only supervisor query may run (exit 4 inside an agent session, or when the restart is not confirmed: no terminal and no `--yes`, or an answer other than `y`; otherwise 1). Once the restart action has run, it reports success (exit 0) only when `/api/meta` on that port shows a new pid; otherwise it exits 1 (UNCONFIRMED): the daemon may already have been restarted, so exit 1 alone does not mean nothing happened — check `aigentry doctor` before retrying. |
-| `aigentry start orchestrator [--workspace <path>]`<br>`aigentry restart orchestrator [--workspace <path>]` | Runs your control workspace's boot in this terminal — see [Orchestrator launch](#orchestrator-launch-macos--linux). macOS / Linux only. |
-| `aigentry <component> [args…]` | Runs that component's own CLI with your arguments; its exit code is returned unchanged. With **no** arguments it prints help for the component and runs nothing. Components: `telepty`, `orchestrator` (if on `PATH`), `devkit`, `brain`, `deliberation` (`doctor`, `install`), `aterm`, `logger` (if `aigentry-logger` is on `PATH`). |
-| `aigentry version` · `aigentry help [topic]` | Hub version · usage. |
+| `저장됨` (Saved) | In the `store` folder inside your data folder |
+| `대기열` (Queue) | Only in this browser, for example because the server was not reachable |
 
-`restart` always needs an explicit target (`telepty` or `orchestrator`). There is no `stop`, `repair` or `--all` in this version: stop the daemon with `telepty daemon stop` (a launchd/systemd-supervised daemon is brought back by its supervisor). Passthrough has the component's own side effects — e.g. `aigentry brain …` may self-update brain, exactly like `aigentry-brain …`.
+A copy of the data folder misses queued changes. To send them, start the server with the same folder and open the same address in the same browser. `localhost` counts as a different address. The `동기화` (Sync) page shows what is still queued or in conflict. Check it before you copy the folder or change versions.
 
-**Supervisor ports.** `start`/`restart telepty` hand the daemon to its supervisor only when that supervisor's job serves the addressed port; when the port it serves is unknown they refuse and make no lifecycle change; a read-only supervisor query may run. The port is read from the launchd plist or the systemd unit file. A systemd unit with any `EnvironmentFile=` line, or with a nonempty or unreadable `<unit>.d/` drop-in directory next to it, counts as unknown; other systemd configuration locations (for example `/etc/systemd/user/` or `/run/systemd/`) are not inspected. In the unit file the port is read only from `Environment=` lines made of plain or fully double-quoted `NAME=VALUE` words; any unfamiliar or conflicting port form counts as unknown, never as 3848: another line that names `TELEPTY_PORT` or `PORT` (for example `ExecStart=/usr/bin/env TELEPTY_PORT=…`), single-quoted words, any `Environment=` line containing a backslash, an `Environment=` line following an active line continuation, different values for one key, or an empty `Environment=` reset. Comment lines are ignored but do not end a preceding continuation. The Windows scheduled task names no port: like telepty, the hub assumes it serves the default 3848, and it is never used for any other port.
+The server listens on this computer only. It neither connects your devices nor runs AI sessions, so the `세션` (Sessions) page says `세션 이용 불가` (Sessions unavailable).
 
-**`status` and `doctor` are passive, local diagnostics.** They read local files and ask the local telepty daemon on `127.0.0.1` for its health. `status` sends **no** telepty token, so it reports the token and orchestrator-session checks as *skipped* (run `aigentry doctor`). `doctor` also checks the daemon's metadata and session list when a telepty token is configured; the token is only sent as a request header, never printed. They start **no** subprocesses: no component commands, no installs, no repairs. `doctor` lists the component doctors (`aigentry deliberation doctor`, `aigentry devkit doctor`, `aigentry brain doctor`) for you to run; it does not run them. On Windows the telepty scheduled task is not queried, so the supervisor may be reported as unknown.
+## Practice with One UI 306
 
-**Versions are checked against this package's own ranges.** `doctor` reports a component whose running copy (the `PATH` copy wins over the bundled one) is outside the range this package declares as a failed required check, an unreadable version as inconclusive, and a `PATH` copy that differs from the bundled copy — or a daemon whose version differs from the CLI — as an advisory. `start`/`restart telepty` never run a telepty CLI outside the supported range.
+One UI 306 is an offline page for practicing how to hand work to a team of AI sessions.
 
-**Optional or unsupported is not broken.** Only required checks decide `doctor`'s exit code. A stopped telepty daemon is a warning (`aigentry start` fixes it). A running daemon that this machine has no token for is a failure. Absent optional pieces — the orchestrator, its control workspace, aterm (optional everywhere; its app is macOS arm64 only), the logger — are reported as missing or unsupported, not as failures.
+> **Everything here is simulated.** The page contacts no AI and sends no work to a real computer. Never enter passwords, keys or private text.
+
+1. Open the [raw HTML file](https://raw.githubusercontent.com/dmsdc-ai/aigentry/v0.3.0-next.0/examples/one-ui/Aigentry-One-UI-306.html) and save it from the browser as `Aigentry-One-UI-306.html`. It is about 10 MB and appears as source text until you save it.
+2. Before you open the saved file, compare its SHA-256 with this value from the pinned [SHA256SUMS](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/examples/one-ui/SHA256SUMS) file. If they differ, do not open it. The [guide](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/examples/one-ui/README.md) has the commands for macOS, Linux and Windows.
+
+   ```text
+   d63dbd178061c73f6d3ce9c8b8304fd56aeb1388e7f0055fa6e019b9a62ba1a4
+   ```
+
+3. Open the file in a desktop browser that supports WebAssembly. The page and its guide are in Korean.
+
+### Complete the weekly brief
+
+The page opens this example automatically, with the heading `주간 브리핑 작성` (Write the weekly brief) and three preset roles. Keep them as they are.
+
+1. If you do not see the list of roles, choose `지시 작성` (Write instructions). For each role, choose `지시 입력` (Enter instruction), type one line and choose `지시 적용` (Apply instruction).
+
+   | Role | Example instruction |
+   | --- | --- |
+   | `총괄` Codex (Coordinator) | Combine both results into one short brief |
+   | `조사` Gemini (Research) | List three public events from this week |
+   | `작성` Claude (Writing) | Draft five plain sentences for the team |
+
+2. Choose `기기별 연결 검토` (Review connections by device). You should see two existing sessions and one new one.
+3. Choose `연결 확정` (Confirm connections). The selected dashed box becomes solid. No work has been sent yet.
+4. Choose `작업 시작` (Start work), read the coordinator's request and choose `배정 승인` (Approve assignment).
+5. Choose `모의 완료` (Simulate completion) once for each worker. The count goes from 0/2 to 1/2 and then 2/2, and the coordinator shows `종합 보고 완료` (Combined report complete).
+6. Select a solid box to open `프롬프트 기록` (Prompt history) and read what that session received.
+
+```text
+You ──── goal ────▶ Coordinator ── instructions ──▶ Workers
+You ◀── summary ─── Coordinator ◀──── results ───── Workers
+```
+
+Solid boxes are sessions that exist in the example. A dashed box is a place for a new one, and selecting it shows why it fits.
+
+To resize a box, select it and drag a corner, turn the mouse wheel while holding Alt (Option on a Mac) or press `+` and `-`. `0` restores the size. Shift+Click selects several boxes. The browser keeps only the box sizes, so instructions and history disappear when you reload or close the page. The terminal exercise that the page mentions is not included.
+
+## How it works
+
+The `aigentry` command is a small hub. It finds and checks the components, which are separate packages, and passes your request to the right one.
+
+### Ecosystem
+
+| Component | What it does | How you get it |
+| --- | --- | --- |
+| [telepty](https://github.com/dmsdc-ai/aigentry-telepty) | Connects terminal sessions and carries prompts between them | With Aigentry |
+| [brain](https://www.npmjs.com/package/@dmsdc-ai/aigentry-brain) | Keeps shared memory for AI clients through MCP | With Aigentry |
+| [deliberation](https://github.com/dmsdc-ai/aigentry-deliberation) | Lets several AI models debate through MCP | With Aigentry |
+| [devkit](https://github.com/dmsdc-ai/aigentry-devkit) | Sets up an AI development environment | With Aigentry |
+| [aterm](https://www.npmjs.com/package/@dmsdc-ai/aterm) | Terminal app for Macs with Apple silicon | With Aigentry, optional to use, archived in the preview |
+| [orchestrator](https://github.com/dmsdc-ai/aigentry-orchestrator) | Internal tool that coordinates work between sessions | Separately, from npm |
+| logger | Records telemetry | Separately, as `aigentry-logger` on your `PATH` |
+
+MCP (Model Context Protocol) is a standard way for AI clients to use tools from other programs. An installed component is not necessarily running or connected to your AI client.
+
+`aigentry <component> [arguments]` runs the component itself with all its effects. Some brain commands may update brain. Without arguments you only see help.
+
+macOS and Linux are the main targets. On Windows, `aigentry status` labels telepty as beta, reports a known defect in brain and marks deliberation and devkit as not measured.
+
+### Splitting work between sessions
+
+Give each session one role, such as coordinating, writing or reviewing. Tell it the goal, the files it may change, its limits and how to report back. The [telepty 0.8.5 guide](https://www.npmjs.com/package/@dmsdc-ai/aigentry-telepty/v/0.8.5) explains how sessions exchange prompts.
+
+The web UI, `status` and `doctor` talk only to services on this computer. `doctor` may send your telepty token to the local service and never prints it. telepty has its own network configuration on Tailscale. Read the guide for your telepty version before you allow sessions or connect devices. That configuration does not expose the web UI, which stays on 127.0.0.1.
+
+### Restarting telepty
+
+`aigentry restart telepty` lists the sessions that will end and asks before it continues. Sessions opened with `telepty allow` reconnect. All others end, including those made with `telepty spawn`.
+
+Scripts need `--yes`, and all other checks still apply. If the result is `UNCONFIRMED`, run `aigentry doctor` before you try again, because the service may already have restarted.
+
+<details>
+<summary>Refused restarts and system services</summary>
+
+Exit code 4 means that you did not confirm, or that you were inside a telepty session or a marked Aigentry worker session. With 5, a system service runs telepty and you run the printed `sudo` command yourself.
+
+If launchd, systemd or a Windows task manages telepty, Aigentry asks it to start the service, but only if it uses the port you asked for. If that port cannot be read with certainty, nothing is started or restarted.
+
+- A systemd unit is unclear if it uses `EnvironmentFile=`, has files in its `.d` folder or sets the port in an unusual way.
+- The Windows task counts only for port 3848. `status` and `doctor` do not query it.
+
+To stop telepty, use `aigentry telepty daemon stop`. A service manager may start it again.
+
+</details>
 
 ### Orchestrator launch (macOS / Linux)
 
-`aigentry start orchestrator` and `aigentry restart orchestrator` run the control workspace's own `bin/orchestrator-boot.sh` as a **foreground child in the terminal you typed them in**, sharing that terminal's stdin/stdout/stderr — the boot wizard needs a human at the keyboard. Before running anything the hub checks:
+The orchestrator is an internal coordination tool that is published on npm and installed separately. It is optional, and none of the examples above need it. It has its own [setup guide on npm](https://www.npmjs.com/package/@dmsdc-ai/aigentry-orchestrator). For version 0.2.9 that guide asks for the latest telepty, which is outside the range this hub accepts. Do not mix the two sets of instructions, because a newer standalone setup may not work through this hub.
 
-- the control workspace — `--workspace <path>`, else `$AIGENTRY_CONTROL_WORKSPACE`, else `~/aigentry/_orchestrator` — already exists (create it with `aigentry-orchestrator init`) and contains `bin/orchestrator-boot.sh`;
-- the standalone orchestrator package's `aigentry-orchestrator` command is on your `PATH` — the hub does **not** bundle or install it;
-- the telepty daemon is running (`aigentry start` first), the orchestrator session's state can be read with your telepty token, and the terminal is interactive.
+> **Check the permission defaults first.** According to the 0.2.9 guide, `aigentry-orchestrator init` can set flags that skip AI permission prompts if no defaults have been configured. Review `defaults.cli_flags` in `~/.aigentry/config.json` before you start.
 
-`start` refuses if an orchestrator is already live under the default session id (`$ORCHESTRATOR_SID`, else `orchestrator`) (use `restart`); on `restart`, the boot asks you to type `YES` before it replaces the running orchestrator. Both refuse when run from inside an agent session. That refusal is an advisory safety net, **not a security boundary**: the boot script and component commands stay directly runnable (and a bridge whose path contains spaces is not recognised by it). While the boot runs, Ctrl-C and Ctrl-\ reach the boot from your terminal; the hub forwards no signal and never kills anything itself. Orchestrator `start`/`restart` are **not supported on native Windows**.
+With a prepared control workspace and a running telepty in the supported range, this command launches the orchestrator in your current terminal.
 
-**Platforms.** macOS and Linux are the primary targets. On native Windows, the portable parts — `status`, `doctor`, `help`/`version` and component passthrough — are meant to work wherever the component itself works, and `status`/`doctor` label each component: telepty is **beta**, brain has a **known defect**, devkit and deliberation are **unmeasured**; aterm's app is macOS arm64 only. Not every component works on every platform today.
-
-You don't have to install everything — **any module can be installed on its own** (see each section below).
-
-## Ecosystem
-
+```sh
+aigentry start orchestrator
 ```
-                 ┌──────────────────────────────────────────────┐
-                 │  orchestrator — control tower (internal)      │
-                 │  drives sessions, dispatches work             │
-                 └───────────────────┬──────────────────────────┘
-                                     │  inject / broadcast
-                                     ▼
-   ┌───────────────────────────────────────────────────────────────────┐
-   │  telepty — PTY orchestration daemon (:3848)                        │
-   │  transports prompts across terminals & machines   <id>@<host>      │
-   └───┬────────────────────┬─────────────────────┬────────────────────┘
-       │                    │                     │
-       ▼                    ▼                     ▼
-  AI-CLI sessions      deliberation            brain
-  (claude / codex /    (MCP: multi-AI          (MCP: cross-session
-   gemini / aterm)      debate + synthesis)     memory, 26 tools)
 
-  devkit — installs the dev environment (skills · hooks · MCP · HUD/statusline)
+<details>
+<summary>Workspace choice, exit codes and restart</summary>
+
+Aigentry runs `bin/orchestrator-boot.sh` from the workspace in `--workspace PATH`, else `AIGENTRY_CONTROL_WORKSPACE`, else `~/aigentry/_orchestrator`. It never assumes the current folder.
+
+| Exit code | Why it did not launch |
+| --- | --- |
+| 1 | It is already running, its state is unclear or the workspace is not valid |
+| 3 | The package, the workspace or `bash` is missing |
+| 4 | The terminal is not interactive, or you are inside a telepty session or a marked Aigentry worker session |
+| 6 | Native Windows is not supported |
+
+After that, the exit code comes from the workspace script. `aigentry restart orchestrator` replaces a running orchestrator once you type `YES`. The session check does not recognize every AI client. It prevents accidents and is not a security boundary.
+
+</details>
+
+### Command reference
+
+<details>
+<summary>Commands in both versions</summary>
+
+| Command | Effect |
+| --- | --- |
+| `aigentry status [--json]` | Reads versions and service state |
+| `aigentry doctor [--json] [--timeout MS]` | Also checks what needs your telepty token. The limit is 10000 ms unless you set up to 60000 |
+| `aigentry start [telepty\|orchestrator]` | Starts telepty unless you name the orchestrator |
+| `aigentry restart telepty\|orchestrator` | Restarts what you name |
+| `aigentry help [command\|component]` | Prints help |
+
+`--port N` selects another telepty port for that one command only. Without it, Aigentry uses `TELEPTY_PORT` or 3848. The option does not set the port for later commands such as `aigentry telepty list`, so a different port needs the same setting in every terminal and tool. There is no `stop`, `repair` or `--all`.
+
+Exit codes are 0 for success, 1 for failed or blocked, 2 for wrong usage, 3 for not installed, 4 for refused, 5 for an administrator step, 6 for an unsupported system and 7 for undecided. Components return their own codes.
+
+</details>
+
+<details>
+<summary>Commands in preview 0.3.0-next.0 only</summary>
+
+| Command | Effect |
+| --- | --- |
+| `aigentry serve --data DIR --port N [--dry-run] [--json]` | Runs the web UI and writes to the data folder. Ports 1024 to 65535 |
+| `aigentry status --terminal` | Shows your kind of terminal |
+| `aigentry compat [--json]` | Compares components with the supported ranges. Read-only |
+| `aigentry preflight [--prefix DIR] [--artifacts DIR]` | Checks whether a local install could proceed. Read-only |
+| `aigentry install --prefix DIR --artifacts DIR` | Plans a local install. Writes only with `--apply` |
+| `aigentry update --prefix DIR --artifacts DIR` | Plans a local update. Writes only with `--apply` |
+| `aigentry rollback --prefix DIR --list` | Lists applied local installs. `--transaction ID` in place of `--list` reverts one |
+| `aigentry context select --project P --role R --items FILE` | Shows which context from your file would be sent and why. Sends nothing |
+| `aigentry sync --store DIR` | Counts entries in a sync journal. Does not sync |
+| `aigentry devices --store DIR` | Counts devices in a sync journal. Connects nothing |
+| `aigentry peer <operation> --dir DIR` | Runs one operation of an existing device-sync setup and may write. `DIR` must be an absolute path |
+| `aigentry backup SOURCE NEW_DIRECTORY --window TEXT --source-slots N --source-bytes N` | Copies a store. With `--restore` it restores one |
+| `aigentry runtime --help` | Explains the optional engine command |
+
+Without its two folders, `preflight` ends with 7 even on a healthy computer. Use `doctor` for a first health check. This guide leaves out `--force`, which overrides a blocked check.
+
+</details>
+
+<details>
+<summary>Local installs, rollback and backup (preview)</summary>
+
+`preflight`, `install` and `update` use two folders that you prepare. `--prefix` is where the components go. It must exist, belong to you, be writable and have no symbolic link in its path. `--artifacts` holds the packages and an `index.json` that lists them. Nothing is downloaded. Read the plan, then repeat `install` or `update` with `--apply`. `preflight` only checks and does not accept that option.
+
+`aigentry rollback` undoes one applied local install or update. It changes neither the Aigentry version that npm installed nor your data. For the version use [npm](#install), and for tasks and notes use your own copy of the data folder.
+
+`aigentry backup` needs all three values shown above. Record them yourself while nothing writes to the store. `NEW_DIRECTORY` must not exist yet. After exit code 7, do not rely on the copy, because it was not confirmed.
+
+</details>
+
+<details>
+<summary>The optional Rust engine (preview)</summary>
+
+The `aigentry` command still runs on Node.js. The preview adds a ready-built engine for Macs with Apple silicon, Windows on x64, and Linux on x64 and arm64 with glibc 2.35 or newer. Intel Macs have none.
+
+`aigentry runtime` sends it one JSON request and needs the SHA-256 of the engine file for your system. Find it in `@dmsdc-ai/aigentry/runtime/engines/index.json` below the folder that `npm root -g` prints. The checksum of the npm package does not work here.
+
+This example for macOS and Linux asks which tasks are ready. Replace `ENGINE_SHA256` with your value.
+
+```sh
+echo '{"tasks":[{"id":"t1","status":"pending","deps":[]}]}' | aigentry runtime ready --sha256 ENGINE_SHA256
 ```
+
+The answer looks like this.
+
+```json
+{"kind":"ready","ready":["t1"]}
+```
+
+`aigentry runtime --help` lists the other operations. A matching checksum shows only that the file is the expected one. The engines are not code-signed. To build one, see the [offline build notes](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/runtime/OFFLINE.md) in Korean.
+
+</details>
+
+<details>
+<summary>Older ecosystem snapshot</summary>
+
+This table comes from [ecosystem.json](ecosystem.json), last checked on 2026-07-26. It shows neither current versions nor what npm will install. It still lists the orchestrator as unpublished, although that package has since appeared on npm. The accepted ranges are in [package.json](package.json).
 
 {{ecosystem_table}}
 
-> The table is a snapshot generated from `ecosystem.json` (vendored from aigentry-devkit, last refreshed 2026-07-26). Its versions and publication flags — and the versions quoted in the module sections below — can lag npm. Run `aigentry status` to see what is actually installed.
+</details>
 
-How they relate: the **orchestrator** drives terminal sessions by pushing prompts through **telepty**, which transports them across machines; **deliberation** arbitrates when multiple sessions need to agree; **brain** carries memory across resets; **devkit** installs and configures the whole thing; **aterm** is one of the terminals sessions can run in.
+## Troubleshooting
 
----
+| What you see | What to do |
+| --- | --- |
+| `aigentry` is not found | Put npm's global command folder on your `PATH` |
+| `meta.path` is `shadowed` | Another `aigentry` comes first on your `PATH`. Put npm's folder ahead of it |
+| npm stops with `EACCES` | Use a Node.js installation or npm prefix that your user owns |
+| `node.engine` is `broken` | Install Node.js 20.11.0 or newer |
+| `Unknown command: serve` | You have stable 0.2.0. [Install](#install) the preview |
+| `telepty.auth` is `broken` | The token was missing or not accepted. Follow the advice that `doctor` prints |
+| A component is `incompatible` | The copy on your `PATH` is outside the supported range. [Read this first](#if-telepty-is-already-installed) |
+| A version is marked `skew` | Two versions differ. This is a notice, not a failure |
+| `doctor` ends with 7 | Read the lines marked `?`, wait a moment and run it again |
+| Another program uses the telepty port | Choose a different port and set it in every terminal and tool. `--port` covers one command only |
+| `serve` refuses the data folder or reports `has a foreign owner` | Use a [new folder](#try-the-preview-web-ui) and an installation that belong to your user |
+| `serve` stops right away | Read the message above it. If the port is busy, use another one. The new address has its own queue |
+| The page opens although the server is stopped | The browser shows a stored copy. New changes wait in its queue |
 
-## telepty — the flagship (shipping)
+## Release scope
 
-`@dmsdc-ai/aigentry-telepty` · **0.6.9** · MIT
+The preview was published on 2026-12-31. [Release run 52773782371](https://github.com/dmsdc-ai/aigentry/actions/runs/52773782371) installed the package before and after publishing on macOS arm64, Linux arm64, Linux x64 and Windows x64.
 
-A PTY orchestration daemon and session bridge for AI-CLI workflows: spawn, attach to, and inject prompts into terminal sessions — locally or **across machines over a Tailscale tailnet** with `<session>@<host>` addressing. A daemon/bridge split lets wrapped sessions survive daemon restarts; a render-gated `submit` presses Enter reliably across Claude Code, Codex, and Gemini CLI. Runs standalone — telepty-only users need nothing else in this list.
+- Each copy answered questions about its version, help and status, and its engine answered one request.
+- All these installs used `--ignore-scripts`. A normal install with dependency scripts was not checked.
+- A [test job of the same run](https://github.com/dmsdc-ai/aigentry/actions/runs/52773782371/job/163701148583) reports 90 user scenarios. 85 passed, none failed or was blocked, and 5 could not be reached.
+- This record does not certify your computer, your AI accounts or work between real devices.
 
-```bash
-npm install -g @dmsdc-ai/aigentry-telepty      # or the curl/PowerShell installer
+**Large numbers.** Earlier releases may have rounded whole numbers beyond ±9007199254740991. The preview can read such records but may refuse to save changes to them. Enter exact digits as text. Before you switch a local release, read the [release notes](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/tools/release/README.md#what-users-should-know).
 
-telepty daemon start                           # start the daemon in the background (:3848)
-telepty allow --id claude-main claude          # wrap a CLI for remote inject
-telepty list                                   # sessions across the tailnet
-telepty inject claude-main "refactor auth"     # inject a prompt
-telepty inject --submit claude-main "run it"   # inject + gated Enter
-telepty broadcast "status report"              # fan out to every session
-```
-
-telepty is deliberately **not** a terminal multiplexer — it does no VT emulation, cell grid, or copy-mode; screen reads are buffered bytes plus heuristic state, and it requires a background daemon on an auth-gated port (:3848). Use tmux for terminal fidelity; use telepty when software needs to operate many sessions over an API. Full command surface, honest limitations, and the cross-machine trust model are in its [README](https://github.com/dmsdc-ai/aigentry-telepty).
-
-## brain — persistent memory (early)
-
-`@dmsdc-ai/aigentry-brain` · **0.2.8** · MIT
-
-An MCP server giving agents structured memory that survives context resets. Exposes 26 MCP tools so Claude Code (and any MCP client) can read/write memories, sync them across machines via Git, and attach policy metadata for scope and retention. Local-first by default; cross-device sync is opt-in after explicit consent.
-
-```bash
-npm install -g @dmsdc-ai/aigentry-brain        # registers the MCP server automatically
-aigentry-brain-mcp                             # run the MCP server manually
-```
-
-Known gaps (from its README): team-scope access control isn't enforced yet, and the `retention_ttl` auto-expiry sweeper isn't implemented (expired entries are filtered at read time, not physically removed).
-
-## deliberation — multi-AI debate (early)
-
-`@dmsdc-ai/aigentry-deliberation` · **0.0.47** · MIT
-
-An MCP server for structured multi-AI discussions: pose a topic, route turns across CLI agents (Claude Code, Codex, Gemini) and browser LLMs (ChatGPT, Claude Web, Gemini Web), collect `[AGREE]`/`[DISAGREE]`/`[CONDITIONAL]` votes, and synthesize a typed decision envelope — with full audit trails.
-
-```bash
-npx --yes --package @dmsdc-ai/aigentry-deliberation deliberation-install   # register with Claude Code / Gemini
-npx --yes --package @dmsdc-ai/aigentry-deliberation deliberation-doctor    # diagnostics
-```
-
-## devkit — dev-environment installer (early)
-
-`@dmsdc-ai/aigentry-devkit` · **0.0.22** · MIT
-
-One installer for your AI dev environment: bundles skills, session hooks, MCP servers, HUD/statusline, and config templates for Claude Code, Codex CLI, and other MCP-compatible CLIs.
-
-```bash
-npx --yes --package @dmsdc-ai/aigentry-devkit aigentry-devkit install
-npx --yes --package @dmsdc-ai/aigentry-devkit aigentry-devkit profiles     # list install profiles
-```
-
-## aterm — terminal launcher (early)
-
-`@dmsdc-ai/aterm` · **0.2.14** · *license: UNLICENSED*
-
-A native terminal launcher with session IPC that integrates with the telepty bus. Bundled by the hub so sessions have a terminal to run in; also installable on its own.
-
-```bash
-npm install -g @dmsdc-ai/aterm
-```
-
-> Note: unlike the rest of the ecosystem (MIT), the published `@dmsdc-ai/aterm` package is marked **UNLICENSED**.
-
-## orchestrator — control tower (internal)
-
-Repo: [`dmsdc-ai/aigentry-orchestrator`](https://github.com/dmsdc-ai/aigentry-orchestrator) · package `@dmsdc-ai/aigentry-orchestrator` (command `aigentry-orchestrator`) · *not bundled by the hub — installed separately*
-
-The conductor that drives multi-session AI dispatch — it decides what work runs where and pushes prompts into sessions through telepty. The repository is public, but it is **ecosystem-internal orchestration infrastructure, not a public product**: the hub does not install it and there's no supported public API. `aigentry start orchestrator` only launches an existing control workspace (see [Orchestrator launch](#orchestrator-launch-macos--linux)).
-
----
-
-## Maturity (honest scope)
-
-The differentiator here is candor, not gloss. Real state today:
-
-- **Shipping** — **telepty** (0.6.9). Battle-tested, standalone, cross-machine, with a documented "Limitations" section it stands behind.
-- **Early** — **brain** (0.2.8), **deliberation** (0.0.47), **devkit** (0.0.22), **aterm** (0.2.14). Functional and published, but pre-1.0: surfaces and internals still move, and some features are explicitly unfinished (see each module's own README).
-- **Internal** — **orchestrator**. Public repo, not bundled by the hub, no supported public API.
-
-If a capability isn't listed above, assume it isn't there yet.
-
-## Links
-
-- npm: [`@dmsdc-ai/aigentry`](https://www.npmjs.com/package/@dmsdc-ai/aigentry) · [telepty](https://www.npmjs.com/package/@dmsdc-ai/aigentry-telepty) · [brain](https://www.npmjs.com/package/@dmsdc-ai/aigentry-brain) · [deliberation](https://www.npmjs.com/package/@dmsdc-ai/aigentry-deliberation) · [devkit](https://www.npmjs.com/package/@dmsdc-ai/aigentry-devkit) · [aterm](https://www.npmjs.com/package/@dmsdc-ai/aterm)
-- GitHub: [aigentry](https://github.com/dmsdc-ai/aigentry) · [telepty](https://github.com/dmsdc-ai/aigentry-telepty) · [brain](https://github.com/dmsdc-ai/aigentry-brain) · [deliberation](https://github.com/dmsdc-ai/aigentry-deliberation) · [devkit](https://github.com/dmsdc-ai/aigentry-devkit) · [orchestrator](https://github.com/dmsdc-ai/aigentry-orchestrator)
-
-## Brand Assets
-
-Logos, mascot, color palette, and social media assets are in [`/brand`](./brand/).
+Preview code for [commands](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/lib/registry.js) · [serve](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/lib/serve.js) · [the local server](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/apps/server/main.mjs) · [local installs](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/modules/installer/index.mjs)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Report problems with the `aigentry` command or this guide in [GitHub Issues](https://github.com/dmsdc-ai/aigentry/issues) and include the output of `aigentry doctor`. Report problems with a component as that component's own instructions describe. Remove tokens and personal paths first. For security reports read [SECURITY.md](SECURITY.md), and otherwise [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The English README is generated. Edit [README.tmpl.md](README.tmpl.md), then create the page and check it.
+
+```sh
+node scripts/gen-readme.mjs
+node scripts/gen-readme.mjs --check
+```
+
+Commit the template and `README.md` together. Update the [Korean guide](docs/README.ko.md) by hand in the same pull request.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Individual modules carry their own licenses (all MIT except `@dmsdc-ai/aterm`, which is UNLICENSED).
+Aigentry is available under the [MIT License](LICENSE). The published `@dmsdc-ai/aterm` package is an exception and is marked `UNLICENSED` in [ecosystem.json](ecosystem.json). One UI 306 has its own [license](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/examples/one-ui/LICENSE) and [third-party notices](https://github.com/dmsdc-ai/aigentry/blob/v0.3.0-next.0/examples/one-ui/THIRD_PARTY_NOTICES). The [brand guide](brand/README.md) describes colors and type.

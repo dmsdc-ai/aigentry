@@ -8,13 +8,17 @@
 
 One command for AI coding sessions that work together.
 
-[Choose a version](#choose-a-version) · [Quickstart](#quickstart) · [Web UI](#try-the-preview-web-ui) · [Practice](#practice-with-one-ui-306) · [How it works](#how-it-works) · [Troubleshooting](#troubleshooting)
+[Choose a version](#choose-a-version) · [Quickstart](#quickstart) · [How it works](#how-it-works) · [Troubleshooting](#troubleshooting)
 
 </div>
 
-Aigentry is for people who already use an AI client in the terminal and want to split work between sessions. For example, one Claude Code session can coordinate a change while another reviews it, each in its own terminal.
+<p align="center">
+<a href="#optional-first-session"><img src="docs/visuals/sessions.en.svg" width="32%" alt="Optional first session. Open a real AI session in your terminal with the stable or preview version."></a>
+<a href="#try-the-preview-web-ui"><img src="docs/visuals/notes.en.svg" width="32%" alt="Preview web UI. Keep tasks and notes on your own macOS or Linux computer."></a>
+<a href="#practice-with-one-ui-306"><img src="docs/visuals/practice.en.svg" width="32%" alt="Practice with One UI 306. Try a simulated team offline without installation or an AI account."></a>
+</p>
 
-> **Only want to look around?** [Practice with One UI 306](#practice-with-one-ui-306) in your browser. It needs no installation and no AI account.
+Aigentry is for people who already use an AI client in the terminal and want to split work between sessions. For example, one Claude Code session can coordinate a change while another reviews it, each in its own terminal. Offline practice is simulated and needs no AI sign-in and no Aigentry installation.
 
 ## Choose a version
 
@@ -102,6 +106,8 @@ telepty is the background service that connects terminal sessions. This example 
 
 > **Is this computer on Tailscale?** telepty 0.8.5 can automatically make its service reachable from other devices that your tailnet allows. According to its guide, devices allowed by your Tailscale access rules need no separate telepty token in this default mode. Before you start it on a shared network, review your Tailscale access rules and the [telepty 0.8.5 guide](https://www.npmjs.com/package/@dmsdc-ai/aigentry-telepty/v/0.8.5). For local use only, the guide documents `TELEPTY_NO_TAILNET_AUTO=1`, which has to be set before telepty starts. The web UI for tasks and notes is separate from this.
 
+![Terminal 1 starts telepty and opens Claude Code as reviewer. Terminal 2 lists the same reviewer session.](docs/visuals/terminals.en.svg)
+
 1. Start the service. If a healthy one is running, nothing changes.
 
    ```sh
@@ -163,12 +169,16 @@ A separately installed telepty 0.11.x is outside that range. `doctor` then repor
 6. Reload the page. The task should still be there.
 7. Press Ctrl+C in the terminal to stop. Use the same folder, port and browser address when you continue.
 
+![The sample task weekly-brief is either saved in the data folder (저장됨) or queued only in this browser (대기열).](docs/visuals/workbench.en.svg)
+
+Simplified example with the Korean labels you will see on the page.
+
 ### Where your work is kept
 
 | Label | Where the change is |
 | --- | --- |
 | `저장됨` (Saved) | In the `store` folder inside your data folder |
-| `대기열` (Queue) | Only in this browser, for example because the server was not reachable |
+| `대기열` (Queued) | Only in this browser, for example because the server was not reachable |
 
 A copy of the data folder misses queued changes. To send them, start the server with the same folder and open the same address in the same browser. `localhost` counts as a different address. The `동기화` (Sync) page shows what is still queued or in conflict. Check it before you copy the folder or change versions.
 
@@ -193,6 +203,12 @@ One UI 306 is an offline page for practicing how to hand work to a team of AI se
 
 The page opens this example automatically, with the heading `주간 브리핑 작성` (Write the weekly brief) and three preset roles. Keep them as they are.
 
+![Coordinator Codex points to Gemini for research and Claude for writing. Claude is dashed, the other two are solid.](docs/visuals/weekly.png)
+
+This diagram, labeled `직접 연결` (Direct connection), shows the offline simulation before you confirm the connections. No real AI is connected. `지시 입력 필요` means that an instruction is needed, and the role table has the role names in English.
+
+A solid box is a `기존 세션` (existing session) in the example. A dashed box is a `추천 자리` (suggested slot) for a new session, and selecting it shows why it fits.
+
 1. If you do not see the list of roles, choose `지시 작성` (Write instructions). For each role, choose `지시 입력` (Enter instruction), type one line and choose `지시 적용` (Apply instruction).
 
    | Role | Example instruction |
@@ -207,12 +223,9 @@ The page opens this example automatically, with the heading `주간 브리핑 �
 5. Choose `모의 완료` (Simulate completion) once for each worker. The count goes from 0/2 to 1/2 and then 2/2, and the coordinator shows `종합 보고 완료` (Combined report complete).
 6. Select a solid box to open `프롬프트 기록` (Prompt history) and read what that session received.
 
-```text
-You ──── goal ────▶ Coordinator ── instructions ──▶ Workers
-You ◀── summary ─── Coordinator ◀──── results ───── Workers
-```
+![Simulated reports arrive one at a time. The count goes from 0/2 to 1/2 and 2/2, then you get one combined report.](docs/visuals/report.en.svg)
 
-Solid boxes are sessions that exist in the example. A dashed box is a place for a new one, and selecting it shows why it fits.
+The coordinator turns your goal into instructions for both workers, then combines their results into one summary for you.
 
 To resize a box, select it and drag a corner, turn the mouse wheel while holding Alt (Option on a Mac) or press `+` and `-`. `0` restores the size. Shift+Click selects several boxes. The browser keeps only the box sizes, so instructions and history disappear when you reload or close the page. The terminal exercise that the page mentions is not included.
 

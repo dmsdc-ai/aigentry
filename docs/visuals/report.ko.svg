@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="244" viewBox="0 0 840 244" role="img" aria-labelledby="title desc" lang="ko">
+  <title id="title">결과 보고가 0/2에서 2/2로 늘어나는 과정</title>
+  <desc id="desc">모의 연습의 진행 표시입니다. 배정을 승인하면 결과 보고가 0/2이고, 첫 결과가 보고되면 1/2, 둘 다 보고하면 2/2가 됩니다. 조사와 작성이 총괄 Codex에게 결과를 보고합니다. 총괄은 두 결과를 모아 나에게 종합 보고 하나를 전합니다. 실제 AI는 부르지 않습니다.</desc>
+  <rect x="1" y="1" width="838" height="242" rx="20" fill="#F5F8FE" stroke="#D9E3F2" stroke-width="2"/>
+
+  <g fill="none" stroke-linecap="round">
+    <circle cx="67" cy="66" r="34" fill="#FFFFFF"/>
+    <path d="M74 32.7A34 34 0 0 1 74 99.3" stroke="#425876" stroke-width="10"/>
+    <path d="M74 32.7A34 34 0 0 1 74 99.3" stroke="#FFFFFF" stroke-width="6"/>
+    <path d="M60 99.3A34 34 0 0 1 60 32.7" stroke="#425876" stroke-width="10"/>
+    <path d="M60 99.3A34 34 0 0 1 60 32.7" stroke="#FFFFFF" stroke-width="6"/>
+
+    <circle cx="340" cy="66" r="34" fill="#FFFFFF"/>
+    <path d="M347 32.7A34 34 0 0 1 347 99.3" stroke="#1D68F5" stroke-width="10"/>
+    <path d="M333 99.3A34 34 0 0 1 333 32.7" stroke="#425876" stroke-width="10"/>
+    <path d="M333 99.3A34 34 0 0 1 333 32.7" stroke="#FFFFFF" stroke-width="6"/>
+
+    <circle cx="613" cy="66" r="34" fill="#FFFFFF"/>
+    <path d="M620 32.7A34 34 0 0 1 620 99.3" stroke="#1D68F5" stroke-width="10"/>
+    <path d="M606 99.3A34 34 0 0 1 606 32.7" stroke="#1D68F5" stroke-width="10"/>
+  </g>
+
+  <g fill="none" stroke="#1D68F5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M281 58L289 66L281 74"/>
+    <path d="M554 58L562 66L554 74"/>
+  </g>
+
+  <g font-family="Arial, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif">
+    <g font-size="28" font-weight="700" fill="#10233D" text-anchor="middle">
+      <text x="67" y="76">0/2</text>
+      <text x="340" y="76">1/2</text>
+      <text x="613" y="76">2/2</text>
+    </g>
+    <g font-size="24" font-weight="700" fill="#10233D">
+      <text x="118" y="60">배정 승인</text>
+      <text x="391" y="60">첫 결과 보고</text>
+      <text x="664" y="60">둘 다 보고</text>
+    </g>
+    <g font-size="21" fill="#425876">
+      <text x="118" y="88">모의 작업</text>
+      <text x="391" y="88">한쪽 모의 완료</text>
+      <text x="664" y="88">양쪽 모의 완료</text>
+    </g>
+  </g>
+
+  <path d="M40 132H601L613 120L625 132H800A20 20 0 0 1 820 152V204A20 20 0 0 1 800 224H40A20 20 0 0 1 20 204V152A20 20 0 0 1 40 132Z" fill="#FFFFFF" stroke="#1D68F5" stroke-width="2" stroke-linejoin="round"/>
+
+  <g fill="#F5F8FE" stroke="#D9E3F2" stroke-width="2">
+    <rect x="36" y="139" width="136" height="36" rx="9"/>
+    <rect x="36" y="181" width="136" height="36" rx="9"/>
+    <rect x="246" y="146" width="354" height="64" rx="14"/>
+  </g>
+
+  <g fill="#FFFFFF" stroke="#1D68F5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48 148H57L62 153V166H48Z"/>
+    <path d="M52 157H58M52 161.5H58"/>
+    <path d="M48 190H57L62 195V208H48Z"/>
+    <path d="M52 199H58M52 203.5H58"/>
+  </g>
+
+  <g fill="none" stroke="#1D68F5" stroke-width="3" stroke-linecap="round">
+    <path d="M179 157H184C204 157 198 178 220 178"/>
+    <path d="M179 199H184C204 199 198 178 220 178"/>
+    <path d="M220 178H228"/>
+    <path d="M611 178H635"/>
+    <path d="M691 178H710"/>
+  </g>
+  <g fill="#1D68F5">
+    <path d="M228 170L240 178L228 186Z"/>
+    <path d="M710 170L722 178L710 186Z"/>
+  </g>
+
+  <rect x="258" y="156" width="44" height="44" rx="12" fill="#1D68F5"/>
+  <path d="M270 165H283L290 172V191H270Z" fill="#FFFFFF"/>
+  <path d="M275 176H285M275 182H282" fill="none" stroke="#1D68F5" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="299" cy="197" r="10" fill="#08796A" stroke="#F5F8FE" stroke-width="3"/>
+  <path d="M294.5 197L298 200.5L304 193.5" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g stroke="#1D68F5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M649 160H667L677 170V196H649Z" fill="#FFFFFF"/>
+    <path d="M656 176H670M656 183H670M656 190H665" fill="none" stroke-width="2"/>
+  </g>
+
+  <g fill="#10233D">
+    <circle cx="768" cy="155" r="9"/>
+    <path d="M750 184C750 173 757 168 768 168C779 168 786 173 786 184Z"/>
+  </g>
+
+  <g font-family="Arial, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif" text-anchor="middle">
+    <g font-size="21" fill="#10233D">
+      <text x="117" y="164">조사</text>
+      <text x="117" y="206">작성</text>
+    </g>
+    <text x="455" y="172" font-size="24" fill="#10233D"><tspan font-weight="700">총괄</tspan> Codex</text>
+    <text x="455" y="199" font-size="21" fill="#08796A">종합 보고 완료</text>
+    <text x="768" y="211" font-size="24" font-weight="700" fill="#10233D">나</text>
+  </g>
+</svg>

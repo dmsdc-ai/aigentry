@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="en" width="280" height="234" viewBox="0 0 280 234" role="img" aria-labelledby="title desc">
+  <title id="title">Practice offline</title>
+  <desc id="desc">Practice handing work to a simulated AI team. The One UI page opens in a browser and needs no installation.</desc>
+
+  <rect x="0.5" y="0.5" width="279" height="233" rx="16" fill="#F5F8FE" stroke="#D9E3F2"/>
+  <path d="M234 34H256M247 25L256 34L247 43" fill="none" stroke="#1D68F5" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g transform="translate(-560 0)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M704 49.5L740 33.3L776 49.5L740 65.7Z" fill="#E1EAF7"/>
+    <path d="M624 85.5L660 69.3L696 85.5L660 101.7Z" fill="#E1EAF7"/>
+    <path d="M704 121.5L740 105.3L776 121.5L740 137.7Z" fill="#E1EAF7"/>
+    <path d="M688 68.2L722.9 52.5M677.1 88.5L712 104.2" fill="none" stroke="#1D68F5" stroke-width="2.5"/>
+
+    <g transform="translate(740 31)">
+      <path d="M-28 0L0 12.6V29.16L-25.6 17.64Q-28 16.56 -28 14.16Z" fill="#E6EEFA"/>
+      <path d="M28 0L0 12.6V29.16L25.6 17.64Q28 16.56 28 14.16Z" fill="#D0DDF0"/>
+      <path d="M-25.6 -2.12L-2.8 -12.38Q0 -13.64 2.8 -12.38L25.6 -2.12Q30.32 0 25.6 2.12L2.8 12.38Q0 13.64 -2.8 12.38L-25.6 2.12Q-30.32 0 -25.6 -2.12Z" fill="#FFFFFF"/>
+      <path d="M-28 0Q-28 1.04 -25.6 2.12L-2.8 12.38Q0 13.64 2.8 12.38L25.6 2.12Q28 1.04 28 0M0 13V28.3" fill="none" stroke="#B4C6E2" stroke-width="1.2"/>
+      <path d="M-28 0Q-28 -1.04 -25.6 -2.12L-2.8 -12.38Q0 -13.64 2.8 -12.38L25.6 -2.12Q28 -1.04 28 0V14.16Q28 16.56 25.6 17.64L2.8 27.9Q0 29.16 -2.8 27.9L-25.6 17.64Q-28 16.56 -28 14.16Z" fill="none" stroke="#6C8ABA" stroke-width="1.5"/>
+      <path d="M0 -4.05L9 0L0 4.05L-9 0Z" fill="#1D68F5" stroke="#1D68F5" stroke-width="1.8"/>
+    </g>
+
+    <g transform="translate(660 67)">
+      <path d="M-28 0L0 12.6V29.16L-25.6 17.64Q-28 16.56 -28 14.16Z" fill="#E6EEFA"/>
+      <path d="M28 0L0 12.6V29.16L25.6 17.64Q28 16.56 28 14.16Z" fill="#D0DDF0"/>
+      <path d="M-25.6 -2.12L-2.8 -12.38Q0 -13.64 2.8 -12.38L25.6 -2.12Q30.32 0 25.6 2.12L2.8 12.38Q0 13.64 -2.8 12.38L-25.6 2.12Q-30.32 0 -25.6 -2.12Z" fill="#FFFFFF"/>
+      <path d="M-28 0Q-28 1.04 -25.6 2.12L-2.8 12.38Q0 13.64 2.8 12.38L25.6 2.12Q28 1.04 28 0M0 13V28.3" fill="none" stroke="#B4C6E2" stroke-width="1.2"/>
+      <path d="M-28 0Q-28 -1.04 -25.6 -2.12L-2.8 -12.38Q0 -13.64 2.8 -12.38L25.6 -2.12Q28 -1.04 28 0V14.16Q28 16.56 25.6 17.64L2.8 27.9Q0 29.16 -2.8 27.9L-25.6 17.64Q-28 16.56 -28 14.16Z" fill="none" stroke="#6C8ABA" stroke-width="1.5"/>
+      <path d="M0 -4.05L9 0L0 4.05L-9 0Z" fill="#1D68F5" stroke="#1D68F5" stroke-width="1.8"/>
+    </g>
+
+    <g transform="translate(740 103)">
+      <path d="M-28 0L0 12.6V29.16L-25.6 17.64Q-28 16.56 -28 14.16Z" fill="#F2F6FD"/>
+      <path d="M28 0L0 12.6V29.16L25.6 17.64Q28 16.56 28 14.16Z" fill="#E6EEFA"/>
+      <path d="M-25.6 -2.12L-2.8 -12.38Q0 -13.64 2.8 -12.38L25.6 -2.12Q30.32 0 25.6 2.12L2.8 12.38Q0 13.64 -2.8 12.38L-25.6 2.12Q-30.32 0 -25.6 -2.12Z" fill="#FFFFFF"/>
+      <path d="M-28 0Q-28 1.04 -25.6 2.12L-2.8 12.38Q0 13.64 2.8 12.38L25.6 2.12Q28 1.04 28 0M0 13V28.3" fill="none" stroke="#CBD8EC" stroke-width="1.2"/>
+      <path d="M-28 0Q-28 -1.04 -25.6 -2.12L-2.8 -12.38Q0 -13.64 2.8 -12.38L25.6 -2.12Q28 -1.04 28 0V14.16Q28 16.56 25.6 17.64L2.8 27.9Q0 29.16 -2.8 27.9L-25.6 17.64Q-28 16.56 -28 14.16Z" fill="none" stroke="#4F74B3" stroke-width="1.8" stroke-dasharray="4.5 4"/>
+      <path d="M0 -4.05L9 0L0 4.05L-9 0Z" fill="#FFFFFF" stroke="#1D68F5" stroke-width="1.8"/>
+    </g>
+  </g>
+
+  <g font-family="Arial, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif" text-anchor="middle" fill="#10233D">
+    <text x="140" y="172" font-size="28" font-weight="700">Practice offline</text>
+    <text x="140" y="204" font-size="22">One UI · No install</text>
+  </g>
+</svg>

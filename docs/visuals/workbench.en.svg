@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="352" viewBox="0 0 840 352" role="img" aria-labelledby="title desc" lang="en" font-family="Arial, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <title id="title">Saved or queued after you create a task</title>
+  <desc id="desc">A simplified form shows the ID weekly-brief, the title Weekly brief and the blue button 만들기 (Create). Two alternative results follow. With the message weekly-brief 저장됨 (Saved) the task is in your data folder. With the badge 대기열 (Queued) the task is only in this browser.</desc>
+
+  <rect x="1" y="1" width="838" height="350" rx="20" fill="#F5F8FE" stroke="#D9E3F2" stroke-width="2"/>
+
+  <g id="form">
+    <rect x="28" y="28" width="290" height="296" rx="14" fill="#FFFFFF" stroke="#D9E3F2" stroke-width="2"/>
+    <text x="50" y="70" font-size="24" font-weight="700" fill="#10233D" lang="ko">식별자</text>
+    <text x="134" y="70" font-size="21" fill="#425876">ID</text>
+    <rect x="50" y="82" width="246" height="46" rx="8" fill="#FFFFFF" stroke="#425876" stroke-width="2"/>
+    <text x="66" y="112" font-size="21" fill="#10233D">weekly-brief</text>
+    <text x="50" y="166" font-size="24" font-weight="700" fill="#10233D" lang="ko">제목</text>
+    <text x="110" y="166" font-size="21" fill="#425876">Title</text>
+    <rect x="50" y="178" width="246" height="46" rx="8" fill="#FFFFFF" stroke="#425876" stroke-width="2"/>
+    <text x="66" y="208" font-size="21" fill="#10233D">Weekly brief</text>
+    <rect x="50" y="250" width="126" height="52" rx="10" fill="#1D68F5"/>
+    <text x="113" y="285" font-size="24" font-weight="700" fill="#FFFFFF" text-anchor="middle" lang="ko">만들기</text>
+    <path d="M160 280 V304 L166 298.5 L170.5 309 L176 306.5 L171.5 296.5 H179.5 Z" fill="#10233D" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+    <text x="196" y="284" font-size="21" fill="#425876">Create</text>
+  </g>
+
+  <g id="choice" fill="none" stroke-width="4" stroke-linecap="round">
+    <path d="M320 176 H334" stroke="#425876"/>
+    <path d="M366 143 V115 Q366 97 384 97 H404" stroke="#08796A"/>
+    <path d="M420 97 L403 87 V107 Z" fill="#08796A" stroke="none"/>
+    <path d="M366 209 V237 Q366 255 384 255 H404" stroke="#955000"/>
+    <path d="M420 255 L403 245 V265 Z" fill="#955000" stroke="none"/>
+    <circle cx="366" cy="176" r="31" fill="#FFFFFF" stroke="#425876" stroke-width="3"/>
+    <text x="366" y="183" font-size="22" font-weight="700" fill="#10233D" stroke="none" text-anchor="middle">or</text>
+  </g>
+
+  <g id="saved">
+    <rect x="424" y="28" width="388" height="138" rx="14" fill="#FFFFFF" stroke="#D9E3F2" stroke-width="2"/>
+    <path d="M438 28 A14 14 0 0 0 424 42 V152 A14 14 0 0 0 438 166 Z" fill="#08796A"/>
+    <path d="M454 78 Q454 72 460 72 H480 L488 81 H522 Q528 81 528 87 V126 Q528 132 522 132 H460 Q454 132 454 126 Z" fill="#08796A"/>
+    <rect x="471" y="60" width="40" height="50" rx="4" fill="#FFFFFF" stroke="#08796A" stroke-width="3"/>
+    <path d="M480 72 H502 M480 81 H495" fill="none" stroke="#08796A" stroke-width="3" stroke-linecap="round"/>
+    <path d="M454 93 H528 V126 Q528 132 522 132 H460 Q454 132 454 126 Z" fill="#FFFFFF" stroke="#08796A" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M479 112 L488 121 L504 105" fill="none" stroke="#08796A" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="544" y="44" width="250" height="42" rx="9" fill="#10233D"/>
+    <path d="M553 44 A9 9 0 0 0 544 53 V77 A9 9 0 0 0 553 86 Z" fill="#1D68F5"/>
+    <text x="562" y="73" font-size="22" font-weight="700" fill="#FFFFFF">weekly-brief 저장됨</text>
+    <text x="544" y="117" font-size="24" font-weight="700" fill="#08796A">Saved</text>
+    <text x="544" y="145" font-size="21" fill="#425876">In your data folder</text>
+  </g>
+
+  <g id="queued">
+    <rect x="424" y="186" width="388" height="138" rx="14" fill="#FFFFFF" stroke="#D9E3F2" stroke-width="2"/>
+    <path d="M438 186 A14 14 0 0 0 424 200 V310 A14 14 0 0 0 438 324 Z" fill="#955000"/>
+    <rect x="454" y="220" width="74" height="70" rx="9" fill="#FFFFFF" stroke="#955000" stroke-width="3"/>
+    <path d="M454 236 V229 Q454 220 463 220 H519 Q528 220 528 229 V236 Z" fill="#955000"/>
+    <circle cx="465" cy="228" r="2.5" fill="#FFFFFF"/>
+    <circle cx="475" cy="228" r="2.5" fill="#FFFFFF"/>
+    <circle cx="485" cy="228" r="2.5" fill="#FFFFFF"/>
+    <rect x="475" y="245" width="32" height="37" rx="4" fill="#FFFFFF" stroke="#955000" stroke-width="3"/>
+    <path d="M483 257 H499 M483 266 H493" fill="none" stroke="#955000" stroke-width="3" stroke-linecap="round"/>
+    <rect x="544" y="202" width="138" height="42" rx="11" fill="#FFFFFF" stroke="#955000" stroke-width="2"/>
+    <circle cx="568" cy="223" r="10" fill="none" stroke="#955000" stroke-width="3"/>
+    <path d="M568 217 V223 L572 226" fill="none" stroke="#955000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="588" y="232" font-size="24" font-weight="700" fill="#955000" lang="ko">대기열</text>
+    <text x="544" y="275" font-size="24" font-weight="700" fill="#955000">Queued</text>
+    <text x="544" y="303" font-size="21" fill="#425876">Only in this browser</text>
+  </g>
+</svg>

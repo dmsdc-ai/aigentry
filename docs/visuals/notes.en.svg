@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="en" width="280" height="234" viewBox="0 0 280 234" role="img" aria-labelledby="title desc">
+  <title id="title">Tasks and notes</title>
+  <desc id="desc">The local web workbench for tasks and notes on your own computer. It comes with the next version and runs on macOS and Linux.</desc>
+
+  <rect x="0.5" y="0.5" width="279" height="233" rx="16" fill="#F5F8FE" stroke="#D9E3F2"/>
+  <path d="M234 34H256M247 25L256 34L247 43" fill="none" stroke="#1D68F5" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g transform="translate(-282.5 0)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M350.5 119.5L454.5 72.7L494.5 90.7L390.5 137.5Z" fill="#E1EAF7"/>
+    <g transform="matrix(1 -0.45 0.25 0.95 373 62)">
+      <path d="M82.24 1.76L75.94 -5.04A6 6 0 0 0 71.7 -6.8H-0.3A6 6 0 0 0 -6.3 -0.8V57.2A6 6 0 0 0 -4.54 61.44L1.76 68.24Z" fill="#D0DDF0" stroke="#6C8ABA" stroke-width="1.5"/>
+      <path d="M82.24 1.76L75.94 -5.04A6 6 0 0 0 71.7 -6.8H-0.3A6 6 0 0 0 -4.54 -5.04L1.76 1.76Z" fill="#EEF4FD" stroke="#6C8ABA" stroke-width="1.5"/>
+      <rect x="0" y="0" width="84" height="70" rx="6" fill="#FFFFFF" stroke="#6C8ABA" stroke-width="1.5"/>
+      <rect x="9" y="7.5" width="15" height="15" rx="3" fill="#1D68F5" stroke="#1D68F5" stroke-width="1.5"/>
+      <path d="M12.6 15.2L15.6 18.4L20.6 11.8" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+      <rect x="9" y="27.5" width="15" height="15" rx="3" fill="#FFFFFF" stroke="#6C8ABA" stroke-width="1.8"/>
+      <rect x="9" y="47.5" width="15" height="15" rx="3" fill="#FFFFFF" stroke="#6C8ABA" stroke-width="1.8"/>
+      <path d="M33 15H73" fill="none" stroke="#425876" stroke-width="4"/>
+      <path d="M33 35H66M33 55H71" fill="none" stroke="#B4C6E2" stroke-width="4"/>
+    </g>
+  </g>
+
+  <g font-family="Arial, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif" text-anchor="middle" fill="#10233D">
+    <text x="140" y="172" font-size="28" font-weight="700">Tasks &amp; notes</text>
+    <text x="140" y="204" font-size="22">next · macOS / Linux</text>
+  </g>
+</svg>
